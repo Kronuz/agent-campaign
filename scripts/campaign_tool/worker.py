@@ -551,10 +551,18 @@ def plan(
             took.setdefault(run_kind(j["spec"]), []).append(float(st["ended"]) - float(st["started"]))
     # a drain's wait counts from the last drain that ran: one cancelled or skipped while queued
     # never held the machine, so it must not restart the wait
-    last_drain = max(
-        (float(j["state"].get("ended") or 0) for j in jobs if drains(j) and j["state"].get("started")),
-        default=0.0,
-    )
+    drain_ends = sorted(float(j["state"].get("ended") or 0) for j in jobs if drains(j) and j["state"].get("started"))
+    last_drain = drain_ends[-1] if drain_ends else 0.0
+
+    def first_due(j: Json) -> float:
+        """When drain J first fell due: DRAIN_WAIT after its submit, a drain ending before then restarting
+        the wait; one ending after it never moves it again."""
+        due = float(j["spec"].get("submitted") or 0) + drain_wait
+        for end in drain_ends:
+            if end >= due:
+                break
+            due = max(due, end + drain_wait)
+        return due
 
     # deferred drains wait for work of higher priority: the priorities waiting now, and when each last did
     def prio(j: Json) -> int:
@@ -570,6 +578,25 @@ def plan(
             stop = float(j["state"].get("claimed") or j["state"].get("ended") or 0)
             waited[prio(j)] = max(waited.get(prio(j), 0.0), stop)
 
+    def mine(j: Json) -> bool:
+        """Whether view J is a drain's: its build, or its hold."""
+        return drains(j.get("job", j))
+
+    def starving(j: Json, at: float) -> bool:
+        """Whether J is direct-path light work that had waited a whole turn at AT."""
+        level, submitted = j["spec"].get("level"), float(j["spec"].get("submitted") or at)
+        return level not in (*HEAVY, "none") and not mine(j) and prio(j) >= 1 and at - submitted > drain_turn
+
+    # the light work the starved rule ended a turn for when the last drain ended: until it has started
+    # (or waits only for its slot), its stretch lasts, at most DRAIN_WAIT from that drain's end
+    gave_way = [
+        j
+        for j in jobs
+        if starving(j, last_drain)
+        and (states[j["id"]] == "queued" or float(j["state"].get("claimed") or 0) >= last_drain)
+    ]
+    stretch = any(states[j["id"]] == "queued" and ready(j) and not held(j) for j in gave_way)
+
     def eligible(j: Json) -> bool:
         """Whether drain J may be claimed: a deferred one only while no work of higher priority waits."""
         return prio(j) >= 0 or top is None or top <= prio(j)
@@ -578,6 +605,8 @@ def plan(
         since = max(float(j["spec"].get("submitted") or 0), last_drain)
         if prio(j) < 0:  # a stretch with no work of higher priority waiting
             since = max([since, *(t for p, t in waited.items() if p > prio(j))])
+        elif gave_way and not stretch and first_due(j) <= last_drain:
+            return first_due(j)  # overdue when the starved rule ended its turn: it keeps its due
         return since + drain_wait
 
     # one drain at a time in a lull, from its claim (its build, or its wait for admission) to its end; a deferred
@@ -598,10 +627,6 @@ def plan(
     def outlasts(j: Json) -> bool:
         """Whether light job J would run past the queued drain's due by more than DRAIN_HOLD."""
         return bool(due) and now + expected_seconds(j["spec"], took) > max(due, now) + drain_hold
-
-    def mine(j: Json) -> bool:
-        """Whether view J is a drain's: its build, or its hold."""
-        return drains(j.get("job", j))
 
     # light work its slot or a queued drain holds back (a built drain's, a soak's) is not waiting for the
     # machine, nor is a drain's own build
@@ -627,15 +652,7 @@ def plan(
     # an overdue drain also waits for a running strict job, which light work may share
     free_at = max([lights_end, *(ends(r) for r in running if r["spec"].get("level") == "strict")])
     drain_ok = lights_end - now <= drain_slack
-    starved = [
-        j
-        for j in queued
-        if j["spec"].get("level") not in (*HEAVY, "none")
-        and not mine(j)
-        and int(j["spec"].get("priority", 0)) >= 1
-        and now - float(j["spec"].get("submitted") or now) > drain_turn
-        and all(states.get(x) == "done" for x in j["spec"].get("after", []))
-    ]
+    starved = [j for j in queued if starving(j, now) and ready(j)]
     if (
         starved
         and turn.get("for") == "drain turn"
@@ -661,8 +678,34 @@ def plan(
     if batch:
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
+    # drains admitted by campaign in the turn, or since the drain overdue longest fell due: a turn the
+    # starved rule ended early keeps its share
+    since = min([float(turn.get("opened") or now), *(first_due(j) for j in ready_drains if j["id"] in overdue)])
+    taken = Counter(
+        camp(j)
+        for j in jobs
+        if drains(j) and float(j["state"].get("admitted") or j["state"].get("started") or 0) >= since
+    )
+
+    def built(of: Json) -> bool:
+        """Whether drain OF is ready for its hold: built, or with nothing to build."""
+        return of["state"].get("phase") == "built" or not of["spec"].get("build")
+
+    def drain_order(j: Json) -> tuple[Any, ...]:
+        """Overdue drains first: a built one before one still to build, then the campaign with fewer drains
+        admitted in the turn, then submit order; the rest keep their order."""
+        of = j.get("job", j)
+        if not (mine(j) and of["id"] in overdue):
+            return (1,)
+        return (0, not built(of), -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
+
+    # an overdue drain ready for its hold goes before another drain's build: one that would end after the
+    # work the drain waits for starts once it is admitted
+    first = {
+        j.get("job", j)["id"] for j in queued if j["spec"].get("level") in HEAVY and drain_order(j)[:2] == (0, False)
+    }
     if not full:  # a due drain's turn: its build takes the first free light slot
-        queued.sort(key=lambda j: not (mine(j) and j.get("job", j)["id"] in overdue))
+        queued.sort(key=drain_order)
     yielded = False  # a full batch's light work started this tick
     start: list[Json] = []
     skip: list[Json] = []
@@ -690,6 +733,8 @@ def plan(
             lull = prio(of) >= 0 and not wanting and (drain_ok or of["state"].get("state") == "running")
             if of["id"] not in overdue and not lull:
                 continue
+            if not is_heavy and first and now + expected_seconds(j["spec"], took) > free_at:
+                continue  # a built drain waits for its hold: this build would hold it back longer
         if (
             overdue
             and (weight or is_heavy)
@@ -720,6 +765,7 @@ def plan(
             batch = {"since": batch["since"], "jobs": batch["jobs"] + 1} if room else {"since": now, "jobs": 1}
             slots = light_slots(True)  # light work beside it keeps to a heavy job's share from now on
             share = math.ceil(slots / sharing)
+        first.discard(of["id"])
         state = {**of["state"], **({"batch": batch} if is_heavy else {})}
         start.append({**of, "state": {**state, "phase": "run" if is_heavy else "build"} if of is not j else state})
         busy |= {slot_of(j["spec"])} - {""}

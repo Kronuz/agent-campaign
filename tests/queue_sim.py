@@ -4,7 +4,8 @@ plan, each claimed job taking its hold as quiet grants it (light holds up to the
 running or waiting exclusive hold unless the light request waited QUIET_STARVE_MIN; an exclusive hold
 once no light hold runs and no starving light request waits; one heavy hold at a time).
 
-  python3 queue_sim.py BEFORE AFTER   # today's queue shape through two revisions of the tool, as a table
+  python3 queue_sim.py BEFORE AFTER              # today's queue shape through two revisions, as a table
+  python3 queue_sim.py --incident BEFORE AFTER   # 2026-11-30's queue: when xapiand's drain was admitted
 
 BEFORE and AFTER are scripts/campaign_tool (the package) or an older revision's campaign_tool.py.
 
@@ -77,12 +78,33 @@ def job(q: dict[str, Any]) -> dict[str, Any]:
     }
     if "build" in q:
         spec["build"] = f"build {q['id']}"
+    if q.get("slot"):  # a build slot: one job at a time in it
+        spec.update(commit="c0ffee", slot=q["slot"])
+    if q.get("cpus"):
+        spec["cpus"] = q["cpus"]
     return {"id": f"{q['id']:06d}", "spec": spec, "state": {"state": "queued"}}
 
 
-def simulate(module: ModuleType, queue: list[dict[str, Any]], tick: float = 30.0) -> dict[str, Any]:
+def history(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A run a day before of each command (and build) in QUEUE, as long as it takes here: the host knew
+    how long its commands took. A "none" job takes no hold, so it is never a drain nor waited work."""
+    seen: list[dict[str, Any]] = []
+    for q in queue:
+        for cmd, took in ((f"job {q['id']}", q["took"]), *([(f"build {q['id']}", q["build"])] if "build" in q else [])):
+            spec: dict[str, Any] = {"level": "none", "minutes": q["minutes"], "priority": 0, "after": []}
+            spec.update(submitted=BASE - 86400)
+            spec.update(cmd=cmd, cwd="", campaign=str(q["campaign"]), repo="")
+            st = {"state": "done", "claimed": BASE - 86400, "started": BASE - 86400, "ended": BASE - 86400 + took}
+            seen.append({"id": f"h{len(seen):05d}", "spec": spec, "state": st})
+    return seen
+
+
+def simulate(
+    module: ModuleType, queue: list[dict[str, Any]], tick: float = 30.0, known: bool = False
+) -> dict[str, Any]:
     """QUEUE through MODULE's plan: the jobs at the end, the holds ((id, level, granted, ended)) and the
-    claims ((id, level, at)), with the measures `metrics` reads."""
+    claims ((id, level, at)), with the measures `metrics` reads. KNOWN: the plan knows how long each
+    command takes (`history`)."""
     slots = 8
     env = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "cpu_count", lambda: 16):
@@ -90,6 +112,7 @@ def simulate(module: ModuleType, queue: list[dict[str, Any]], tick: float = 30.0
         took = {f"{q['id']:06d}": float(q["took"]) for q in queue}
         built = {f"{q['id']:06d}": float(q["build"]) for q in queue if "build" in q}
         jobs: dict[str, dict[str, Any]] = {}
+        seen = history(queue) if known else []
         asks: dict[str, tuple[str, float]] = {}  # hold requests waiting: (level, since)
         holds: dict[str, tuple[str, float]] = {}  # live holds: (level, granted)
         log: list[tuple[str, str, float, float]] = []
@@ -140,7 +163,7 @@ def simulate(module: ModuleType, queue: list[dict[str, Any]], tick: float = 30.0
                     for j in jobs.values()
                 )
                 idle += tick * min(ready, slots - live.count("light"))
-            start, skip, turn = module.plan(list(jobs.values()), now, turn)
+            start, skip, turn = module.plan([*seen, *jobs.values()], now, turn)
             for j in skip:
                 jobs[j["id"]]["state"] = {"state": "skipped", "ended": now}
             for n, j in enumerate(start):  # claims within a tick keep their order
@@ -152,6 +175,8 @@ def simulate(module: ModuleType, queue: list[dict[str, Any]], tick: float = 30.0
                 elif st.get("phase") == "build":
                     st.update(claimed=at, build={"started": at})
                     asks[f"{j['id']}:build"] = ("light", at)
+                elif st.get("phase") == "built":  # claimed: it waits for its admission
+                    st.update(claimed=at)
                 else:
                     st.update(claimed=at, started=at)
                     asks[j["id"]] = (j["spec"]["level"], at)
@@ -202,6 +227,118 @@ def metrics(run: dict[str, Any]) -> dict[str, float]:
     }
 
 
+# 2026-11-30 08:15-10:45 from the host's job records (261130-*): each job that held the machine, as
+# (record id, campaign d(etent) or x(apiand), level, priority, minutes, submitted in seconds from 08:15,
+# seconds its command ran, seconds its build ran, build slot, cpus). Cancelled drains and jobs that never
+# started are left out, as are dependencies; a job still running has half its minutes (a drain 5).
+INCIDENT = (
+    ("082027-ed2478", "x", "e", 0, 10, 328, 456, None, "x0", 0),
+    ("082035-e00abc", "d", "e", 0, 10, 335, 705, 348, "", 0),
+    ("082037-55c841", "d", "e", 0, 10, 337, 228, 441, "", 0),
+    ("082430-3292ee", "d", "l", 1, 30, 570, 6, None, "d0", 0),
+    ("082431-54c3a6", "d", "l", 1, 30, 572, 7, None, "d0", 0),
+    ("082713-da65e5", "d", "l", 1, 30, 733, 245, None, "d1", 0),
+    ("082910-580d15", "d", "e", 0, 10, 851, 228, 164, "d2", 0),
+    ("082925-9f712c", "d", "l", 1, 30, 865, 928, None, "d2", 4),
+    ("082942-363c80", "d", "s", 0, 10, 882, 29, 67, "d0", 0),
+    ("082945-07ccb5", "d", "s", 0, 10, 886, 240, 125, "d0", 0),
+    ("082946-a2fae0", "d", "l", 1, 30, 886, 73, None, "d0", 0),
+    ("082946-0114ef", "d", "l", 1, 30, 887, 72, None, "d0", 0),
+    ("082947-a0614e", "d", "l", 1, 30, 887, 87, None, "d0", 0),
+    ("082948-03f224", "d", "s", 0, 10, 888, 600, 291, "d0", 0),
+    ("082948-adffe9", "d", "l", 1, 5, 889, 54, None, "d0", 0),
+    ("083013-7f1891", "d", "e", 0, 10, 914, 143, 585, "d0", 0),
+    ("083014-0689c5", "d", "e", 0, 10, 914, 169, 85, "d0", 0),
+    ("083014-2adb70", "d", "e", 0, 10, 915, 374, 113, "d0", 0),
+    ("083015-562a80", "d", "e", 0, 10, 916, 300, 353, "d0", 0),
+    ("083016-e0ca08", "d", "s", 0, 10, 916, 265, 177, "d0", 0),
+    ("083016-68752d", "d", "s", 0, 10, 917, 23, 47, "d0", 0),
+    ("083017-851f2e", "d", "s", 0, 10, 917, 75, 140, "d0", 0),
+    ("083136-aee306", "d", "l", 0, 30, 996, 1041, None, "", 0),
+    ("083235-1ce080", "x", "e", 0, 10, 1056, 98, 327, "x0", 0),
+    ("083257-794f7f", "d", "l", 1, 30, 1077, 326, None, "d1", 0),
+    ("083702-8b9256", "d", "l", 1, 30, 1322, 520, None, "d2", 0),
+    ("083705-da65b6", "d", "l", 1, 30, 1326, 140, None, "d2", 0),
+    ("084038-345aa0", "x", "l", 1, 30, 1539, 692, None, "x0", 0),
+    ("084459-e36961", "d", "l", 1, 20, 1800, 441, None, "d3", 0),
+    ("084503-27aef7", "d", "l", 1, 20, 1803, 253, None, "d3", 0),
+    ("084506-8a67ef", "d", "l", 1, 20, 1807, 44, None, "d3", 0),
+    ("084509-f17734", "d", "l", 1, 20, 1810, 43, None, "d3", 0),
+    ("084512-0e7b3c", "d", "l", 1, 20, 1812, 76, None, "d3", 0),
+    ("084516-4f825b", "d", "l", 2, 30, 1817, 1338, None, "d3", 0),
+    ("084547-cec1d2", "d", "l", 1, 30, 1848, 98, None, "d3", 0),
+    ("084550-12512e", "d", "l", 1, 30, 1850, 962, None, "d3", 0),
+    ("084553-f904df", "d", "l", 1, 30, 1853, 960, None, "d3", 0),
+    ("084556-823e4c", "d", "l", 1, 30, 1856, 588, None, "d3", 0),
+    ("090034-4531ef", "x", "l", 1, 40, 2735, 353, None, "x1", 0),
+    ("090035-cac12a", "x", "l", 1, 30, 2735, 654, None, "x1", 0),
+    ("090540-263d6e", "x", "l", 1, 60, 3040, 485, None, "x2", 0),
+    ("092011-da5270", "d", "l", 1, 20, 3912, 30, None, "d4", 0),
+    ("092013-7d8c6c", "d", "l", 1, 20, 3913, 232, None, "", 0),
+    ("092014-b3059c", "d", "l", 1, 30, 3915, 401, None, "d4", 0),
+    ("092016-fa0ad9", "d", "l", 1, 30, 3917, 279, None, "d4", 0),
+    ("092018-55a72d", "d", "l", 1, 30, 3918, 228, None, "d4", 0),
+    ("092020-e24c85", "d", "l", 1, 30, 3920, 201, None, "d4", 0),
+    ("092021-b483b4", "d", "l", 1, 30, 3922, 117, None, "d4", 0),
+    ("092023-65f15e", "d", "l", 1, 30, 3923, 9, None, "d4", 0),
+    ("092025-323153", "d", "l", 1, 30, 3925, 97, None, "d4", 0),
+    ("092026-c6d7dc", "d", "l", 1, 30, 3927, 57, None, "d4", 0),
+    ("092028-ef8835", "d", "l", 1, 30, 3928, 163, None, "d4", 0),
+    ("092030-496412", "d", "l", 1, 30, 3930, 237, None, "d4", 0),
+    ("092031-fb6010", "d", "l", 1, 30, 3932, 171, None, "d4", 0),
+    ("092033-2dd9a3", "d", "l", 1, 30, 3934, 164, None, "d4", 0),
+    ("092035-f0a5cc", "d", "l", 1, 30, 3935, 318, None, "d4", 0),
+    ("093515-8eeee4", "x", "l", 1, 60, 4815, 195, None, "x3", 0),
+    ("093517-9b021e", "x", "l", 1, 60, 4817, 175, None, "x3", 0),
+    ("093518-ec9c52", "x", "l", 1, 60, 4819, 159, None, "x3", 0),
+    ("093535-a5899f", "x", "l", 1, 60, 4836, 137, None, "x3", 0),
+    ("093538-068009", "x", "l", 1, 60, 4838, 158, None, "x3", 0),
+    ("093637-35a056", "x", "l", 2, 40, 4897, 869, None, "x3", 0),
+    ("094043-4fe64d", "x", "l", 1, 30, 5143, 48, None, "x4", 0),
+    ("094104-6d4fd5", "x", "l", 1, 30, 5165, 123, None, "x5", 0),
+    ("094109-029984", "x", "l", 1, 30, 5169, 74, None, "x5", 0),
+    ("094112-157d2a", "x", "l", 1, 30, 5173, 67, None, "x5", 0),
+    ("094121-f2fa49", "x", "l", 2, 90, 5181, 714, None, "x5", 0),
+    ("094132-f096d5", "x", "l", 1, 30, 5193, 315, None, "x4", 0),
+    ("094135-176732", "x", "l", 1, 30, 5196, 241, None, "x4", 0),
+    ("094138-4d6a22", "x", "l", 1, 30, 5199, 99, None, "x4", 0),
+    ("094142-adbb7d", "x", "l", 1, 30, 5202, 84, None, "x4", 0),
+    ("094145-ec1b13", "x", "l", 1, 30, 5205, 86, None, "x4", 0),
+    ("094148-2d731f", "x", "l", 1, 30, 5208, 73, None, "x4", 0),
+    ("094151-0d89ed", "x", "l", 1, 30, 5211, 76, None, "x4", 0),
+    ("094154-bd4be0", "x", "l", 1, 30, 5215, 153, None, "x4", 0),
+    ("094158-e10d3c", "x", "l", 1, 30, 5218, 160, None, "x4", 0),
+    ("094201-bdc519", "x", "l", 1, 30, 5221, 200, None, "x4", 0),
+    ("101406-48c0d8", "x", "l", 1, 40, 7146, 136, None, "x3", 0),
+    ("101947-66fca4", "x", "l", 1, 40, 7488, 166, None, "x3", 0),
+    ("102425-4244bc", "x", "l", 1, 60, 7766, 80, None, "x3", 0),
+    ("102909-209fe0", "x", "l", 1, 25, 8050, 641, None, "x6", 0),
+    ("103242-50a3ef", "d", "e", 0, 10, 8263, 300, 9, "d2", 0),
+    ("103503-4a2a16", "d", "l", 1, 20, 8403, 1201, None, "d5", 4),
+    ("103510-32f73f", "d", "l", 2, 30, 8411, 1254, None, "d3", 0),
+    ("103622-f7694b", "d", "e", 0, 10, 8483, 300, 1307, "d6", 0),
+)
+XAPIAND_DRAIN = "083235-1ce080"  # due 08:52, built 08:57, admitted 10:40 behind detent's seven drains
+
+
+def incident_queue() -> list[dict[str, Any]]:
+    """The queue of 2026-11-30 08:15 (INCIDENT): ids in submit order, XAPIAND_DRAIN's under its record id."""
+    queue: list[dict[str, Any]] = []
+    levels = {"l": "light", "s": "strict", "e": "exclusive"}
+    for n, (rid, c, lv, priority, minutes, submitted, took, build, slot, cpus) in enumerate(INCIDENT):
+        q: dict[str, Any] = {"id": n, "record": rid, "level": levels[lv], "priority": priority, "minutes": minutes}
+        q.update(campaign={"d": "detent", "x": "xapiand"}[c], submitted=float(submitted), after=[], took=float(took))
+        q.update(slot=slot, cpus=cpus, **({"build": float(build)} if build is not None else {}))
+        queue.append(q)
+    return queue
+
+
+def admitted(run: dict[str, Any], queue: list[dict[str, Any]], record: str) -> float:
+    """When the job of RECORD took its hold in RUN, in seconds from the queue's start (BASE)."""
+    jid = next(f"{q['id']:06d}" for q in queue if q.get("record") == record)
+    return next(a for key, _, a, _ in run["holds"] if key == jid) - BASE
+
+
 def recorded_queue(staged: bool = True) -> list[dict[str, Any]]:
     """The host's queue of 12 h to 2026-11-18 07:38 (tests/fixtures/queue-12h.json): 719 jobs, 67 strict
     and 14 exclusive, each with its recorded length. Unless STAGED, a heavy job builds inside its hold."""
@@ -213,7 +350,30 @@ def recorded_queue(staged: bool = True) -> list[dict[str, Any]]:
     return [{**q, "took": q["took"] + q["build"]} if "build" in q else q for q in queue]
 
 
+def incident(paths: list[str]) -> int:
+    """Each revision's drains on 2026-11-30's queue: when each took its hold, and xapiand's past its due."""
+    queue = incident_queue()
+    rows = {f"{q['id']:06d}": q for q in queue}
+    clock = 8 * 3600 + 15 * 60  # BASE stands for 08:15
+    for name, path in zip(("before", "after"), paths):
+        run = simulate(load(Path(path)), queue, known=True)
+        print(f"{name} ({path}):")
+        for key, level, granted, ended in sorted(run["holds"], key=lambda h: h[2]):
+            if level == "exclusive":
+                q = rows[key]
+                at, to = (int(clock + t - BASE) // 60 for t in (granted, ended))
+                print(
+                    f"  {q['record']} {q['campaign']:8} hold {at // 60:02d}:{at % 60:02d}-{to // 60:02d}:{to % 60:02d}"
+                )
+        due = next(q["submitted"] for q in queue if q["record"] == XAPIAND_DRAIN) + 1200
+        past = admitted(run, queue, XAPIAND_DRAIN) - due
+        print(f"  xapiand's {XAPIAND_DRAIN}: admitted {past / 60:.0f} minutes past its due (08:52:35)", flush=True)
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[1] == "--incident":
+        return incident(sys.argv[2:])
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
