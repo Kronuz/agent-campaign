@@ -25,6 +25,11 @@ NCPU = os.cpu_count() or 1
 HANG = 120  # seconds that end a hung test only: under load, starved quiet processes take tens
 
 
+def therm(limit: int) -> str:
+    """What `pmset -g therm` prints on a Mac whose CPU speed limit is LIMIT."""
+    return f"2026-11-30 14:49:03 -0800 CPU Power notify\n\tCPU_Scheduler_Limit \t= 100\n\tCPU_Speed_Limit \t= {limit}\n"
+
+
 def affinity(pid: int) -> list[int]:
     if sys.platform == "linux":
         return sorted(os.sched_getaffinity(pid))
@@ -51,6 +56,14 @@ class Quiet(unittest.TestCase):
             QUIET_MIN_MEM_GB="0",  # a CI runner has less free memory than the default floor
             QUIET_STARVE_MIN="2",
         )
+        # every test reads the CPU speed limit from this stub, never the host's own temperature
+        self.therm, self.pmset_calls = self.dir / "therm", self.dir / "pmset-calls"
+        self.therm.write_text(therm(100))
+        stub = self.dir / "pmset-bin"
+        stub.mkdir()
+        (stub / "pmset").write_text(f'#!/bin/sh\necho "$*" >> {self.pmset_calls}\ncat {self.therm}\n')
+        (stub / "pmset").chmod(0o755)
+        self.env["PATH"] = f"{stub}:{self.env['PATH']}"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -83,7 +96,7 @@ class Quiet(unittest.TestCase):
     def test_check_and_list_say_when_the_machine_is_free(self) -> None:
         p = self.quiet("check", QUIET_DISK_WARN_GB="0")
         out, _ = p.communicate(timeout=HANG)
-        self.assertEqual((p.returncode, out), (0, "free\n"))
+        self.assertEqual((p.returncode, out), (0, "cpu: speed limit 100%\nfree\n"))
         self.assertEqual(self.listed(), "no holds and no waiting requests\n")
 
     def test_a_name_is_one_hold(self) -> None:
@@ -184,7 +197,7 @@ class Quiet(unittest.TestCase):
         listed = self.listed()
         for p in (a, b):
             p.communicate(timeout=HANG)
-        self.assertIn("B.pending [waiting, strict]: the benchmark", listed)
+        self.assertIn("B.pending [waiting, strict: behind a strict hold]: the benchmark", listed)
 
     def test_a_starving_build_goes_before_a_queued_measurement(self) -> None:
         go = self.dir / "go"
@@ -355,6 +368,65 @@ class Quiet(unittest.TestCase):
                 f.kill()
                 f.wait()
 
+    def test_a_measurement_waits_for_the_cpu_speed_limit(self) -> None:
+        self.therm.write_text(therm(60))
+        p = self.quiet("strict", "S", "10", "measure", "--", "bash", "-c", self.mark("S", 0), QUIET_THERMAL_WAIT="60")
+        self.until(lambda: "S.pending" in self.listed() or self.log.exists())
+        time.sleep(1)  # five polls at 60%
+        self.assertFalse(self.log.exists(), "a measurement started at a CPU speed limit of 60%")
+        self.assertIn("S.pending [waiting, strict: CPU speed limit 60%]: measure", self.listed())
+        self.therm.write_text(therm(100))
+        _, err = p.communicate(timeout=HANG)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(self.events(), ["S-start", "S-end"])
+        self.assertNotIn("invalid", err)
+
+    def test_a_measurement_that_waited_out_its_wait_still_throttled_is_invalid(self) -> None:
+        self.therm.write_text(therm(70))
+        p = self.quiet("exclusive", "X", "10", "measure", "--", "true", QUIET_THERMAL_WAIT="0")
+        _, err = p.communicate(timeout=HANG)
+        self.assertEqual(p.returncode, 124, err)
+        self.assertIn("X starts at CPU speed limit 70% after waiting", err)
+        self.assertRegex(
+            err, r"X met CPU speed limit 70% at \d\d:\d\d:\d\d; its result is invalid \(exit 124; the command's was 0\)"
+        )
+
+    def test_a_run_that_meets_a_cpu_speed_limit_is_invalid(self) -> None:
+        # the limit is back at 100 when the command ends: only a sample taken during the run sees 55
+        dip = f"printf '{therm(55)}' > {self.therm}; sleep 1.5; printf '{therm(100)}' > {self.therm}"
+        for level in ("strict", "exclusive"):
+            with self.subTest(level):
+                p = self.quiet(level, "M", "10", "measure", "--", "bash", "-c", dip, QUIET_THERMAL_SAMPLE="0.2")
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, 124, err)
+                self.assertRegex(err, r"M met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
+
+    def test_a_run_at_full_speed_keeps_its_exit(self) -> None:
+        for level in ("strict", "exclusive"):
+            with self.subTest(level):
+                self.pmset_calls.unlink(missing_ok=True)
+                p = self.quiet(
+                    level, "M", "10", "measure", "--", "bash", "-c", "sleep 1.5; exit 3", QUIET_THERMAL_SAMPLE="0.2"
+                )
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, 3, err)
+                self.assertGreaterEqual(len(self.pmset_calls.read_text().splitlines()), 3)  # sampled, not skipped
+                self.assertNotIn("invalid", err)
+
+    def test_a_light_hold_never_reads_or_waits_for_the_cpu_speed_limit(self) -> None:
+        self.therm.write_text(therm(50))
+        p = self.quiet("light", "L", "10", "build", "--", "bash", "-c", "exit 5", QUIET_THERMAL_WAIT="60")
+        _, err = p.communicate(timeout=HANG)
+        self.assertEqual(p.returncode, 5, err)
+        self.assertFalse(self.pmset_calls.exists(), "a light hold read the CPU speed limit")
+
+    def test_a_host_without_a_speed_limit_says_so_once_and_runs(self) -> None:
+        self.therm.write_text("Note: No CPU power status has been recorded\n")
+        p = self.quiet("strict", "S", "10", "measure", "--", "sleep", "1", QUIET_THERMAL_SAMPLE="0.2")
+        _, err = p.communicate(timeout=HANG)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(err.count("reports no CPU speed limit"), 1, err)
+
     def test_a_light_hold_waits_for_memory(self) -> None:
         p = self.quiet("light", "mem", "1", "build", "--", "true", QUIET_MIN_MEM_GB="100000", QUIET_LIGHT_WAIT="0")
         time.sleep(3)
@@ -402,6 +474,31 @@ class ExclusiveIsolation(unittest.TestCase):
         self.marker("X.pending", "strict")  # waiting, not held: only the long-waiting light request goes first
         self.assertEqual(quiet.try_hold("N", "light", False, now), (None, "a strict hold has the machine"))
         self.assertEqual(quiet.try_hold("M", "light", False, now), (("", ""), ""))
+
+
+class SpeedLimit(unittest.TestCase):
+    """Linux's throttle counters read as a limit, and a waiting request's reason keeps its place."""
+
+    @mock.patch.object(quiet.shutil, "which", mock.Mock(return_value=None))  # no pmset: Linux
+    def test_a_rise_in_the_throttle_counters_reads_as_throttled(self) -> None:
+        counts = iter([5, 5, 8, 8])
+        with mock.patch.object(quiet, "throttle_count", lambda: next(counts)):
+            thermal = quiet.Thermal("t")
+            self.assertEqual(thermal.source, "counters")
+            self.assertEqual(thermal.read(), (100, "no throttling"))
+            self.assertEqual(thermal.read(), (0, "3 thermal throttle events"))
+            self.assertEqual(thermal.read(), (100, "no throttling"))
+
+    def test_a_waiting_reason_keeps_the_request_in_its_place(self) -> None:
+        with tempfile.TemporaryDirectory(dir=scratch()) as tmp, mock.patch.object(quiet, "DIR", Path(tmp)):
+            path = quiet.DIR / "S.pending"
+            quiet.put(path, [("pid", os.getpid()), ("until", int(time.time()) + 600), ("level", "strict")])
+            os.utime(path, (1000, 1000))
+            quiet.note_why("S", "CPU speed limit 60%")
+            quiet.note_why("S", "CPU speed limit 62%")
+            self.assertEqual(path.stat().st_mtime, 1000)
+            self.assertEqual(quiet.read(path)["why"], ["CPU speed limit 62%"])
+            self.assertEqual(quiet.get(quiet.read(path), "level"), "strict")
 
 
 class LightSlots(unittest.TestCase):
