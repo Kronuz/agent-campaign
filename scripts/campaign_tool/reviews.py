@@ -15,7 +15,15 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from .ci import check_evidence, ci_carried, ci_covers, ci_gate
 from .core import FAILED, CampaignError, Json, csv, die, git, jobs_dir, plural, section, table_cells, warm_fingerprint
-from .evidence import criteria_evidence, evidence_shape, iterating, job_problem, rerun_hint, unmet_why
+from .evidence import (
+    criteria_evidence,
+    evidence_shape,
+    held_by,
+    holders_of,
+    job_problem,
+    rerun_hint,
+    unmet_why,
+)
 from .jobs import job_summary, load_job, quest_jobs
 from .journals import id_ranges, journal_gaps, journal_state, journals_at, landing_journals
 from .mail import answered, inbox
@@ -297,12 +305,14 @@ def landing_gap_kinds(
             )
         )
     stale = sorted({w.split()[0] for x in unproven for e in rows[x] for w in e["why"] if w.endswith("ran other code")})
-    if stale:  # the hint is what the hold allows (`iterating`, the one State decision)
-        hint = f"reruns held: {why}" if (why := iterating(c, pid)) else rerun_hint(repo, stale)
-        gaps.append(Gap("stale", f"evidence jobs ran other code than {target[:12]}: {hint}", tuple(stale)))
+    if stale:  # each job's hint is what its own rerun's hold answers (`held_by`)
+        gaps.append(
+            Gap("stale", f"evidence jobs ran other code than {target[:12]}: {rerun_hints(c, stale)}", tuple(stale))
+        )
     for missing in check_evidence(c, p, target, ci=ci and ci_covers(c))[0]:
         name, _, why = missing.partition(": ")
-        hint = f"verify held: {hold}" if (hold := iterating(c, pid, verify=True)) else f"`campaign verify {pid}`"
+        hold = held_by([(c, pid, True)], {"quest": pid, "campaign": c.ident})
+        hint = f"verify held: {hold}" if hold else f"`campaign verify {pid}`"
         gaps.append(Gap("check", f"check {name} is not green at {target[:12]}: {why} ({hint})"))
     gaps += [Gap("review", x) for x in review_gaps(c, pid, target, main_head)] if final else []
     if ci and c.state.get("ci") == "github":
@@ -311,6 +321,19 @@ def landing_gap_kinds(
             at = f"{gate.commit[:12]} (carried to {target[:12]} across clean merges)" if gate.carried else target[:12]
             gaps.append(Gap("ci", f"CI at {at}: {gate.state} (--no-ci REASON to land without it)"))
     return gaps
+
+
+def rerun_hints(c: Campaign, jids: list[str]) -> str:
+    """What reruns JIDS, each by its own hold (`held_by`): the command for those that queue, then each
+    reason's held jobs."""
+    held: dict[str, list[str]] = {}
+    for jid in jids:
+        job = load_job(jobs_dir() / jid)
+        held.setdefault(held_by(holders_of(job, c), job["spec"]), []).append(jid)
+    free = held.pop("", [])
+    return "; ".join(
+        [rerun_hint(c.home, free)] * bool(free) + [f"reruns of {' '.join(j)} held: {w}" for w, j in held.items()]
+    )
 
 
 def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]:
@@ -426,12 +449,13 @@ def task_gaps(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[str]:
             f"no jobs of its own at its head: run its tests as `campaign job submit --quest {pid} --task {task} -- CMD`"
         ]
     gaps: list[str] = []
-    hold = iterating(c, pid, task)  # the one State decision: a held rerun's hint says why
     for j in newest.values():
         twin = None
         with contextlib.suppress(CampaignError, KeyError):
             twin = job_at(j["spec"], head, merged=True, files=p["files"])
         state = twin["state"].get("state") if twin else None
+        rerun = twin or j  # the job the hint reruns, held by its own hold (`held_by`)
+        hold = held_by(holders_of(rerun, c), rerun["spec"])
         if twin is None:
             gaps.append(
                 f"{j['id']} ran other code than {head[:12]}: "

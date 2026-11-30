@@ -130,6 +130,57 @@ def iterating(c: Campaign, pid: str, task: str = "", *, verify: bool = False) ->
     )
 
 
+Holder = tuple["Campaign", str, bool]  # a lifecycle table that governs a job: campaign, quest, a gate check
+_campaigns: dict[str, Campaign | None] = {}
+
+
+def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
+    """The campaign whose directory is IDENT (how jobs and tags name it): C when it is that one."""
+    from .campaign import Campaign  # noqa: PLC0415  # campaign.py imports this module: a cycle at import
+
+    if c is not None and c.ident == ident:
+        return c
+    if ident and ident not in _campaigns:
+        _campaigns[ident] = None
+        with contextlib.suppress(CampaignError, OSError, IndexError):
+            _campaigns[ident] = Campaign(Path(ident).parents[1], Path(ident).name)
+    return _campaigns.get(ident)
+
+
+def gate_check(spec: Json, quest: Json) -> str:
+    """The name of QUEST's check that SPEC's job is (`verify` and `land` queue them), else ""."""
+    m = re.match(rf"{re.escape(spec.get('quest') or '')} (?:deferred )?check (\S+) at ", spec.get("what", ""))
+    return m[1] if m and any(x["name"] == m[1] for x in quest.get("checks", [])) else ""
+
+
+def holders_of(job: Json, c: Campaign | None) -> list[Holder]:
+    """The lifecycle tables a rerun of JOB answers to, one per quest: the quest whose gate check it is,
+    as a gate check (tagged or not, as `verify` decides it), and each quest it is tagged as evidence
+    for, in the campaign its tag names."""
+    out: dict[tuple[str, str], Holder] = {}
+    spec = job["spec"]
+    h = campaign_at(spec.get("campaign") or "", c)
+    if h is not None and spec.get("quest") in h.quests and gate_check(spec, h.quests[spec["quest"]]):
+        out[h.ident, spec["quest"]] = (h, spec["quest"], True)
+    for t in job.get("tags", []):
+        if (h := campaign_at(t["campaign"], c)) is not None and t["quest"] in h.quests:
+            out.setdefault((h.ident, t["quest"]), (h, t["quest"], False))
+    return list(out.values())
+
+
+def held_by(holders: list[Holder], spec: Json) -> str:
+    """The hold's question for one job SPEC (references/host.md, "When evidence runs"): why the first
+    of HOLDERS whose round is open (`iterating`) holds it, else "". SPEC's task is asked of its own
+    quest only, and another quest's reason names that quest. Every reader that queues a job, or names
+    or holds its rerun or verify, asks this."""
+    own, mine = spec.get("quest") or "", spec.get("campaign") or ""
+    for h, pid, gate in holders:
+        same = pid == own and (not mine or h.ident == mine)
+        if why := iterating(h, pid, spec.get("task", "") if same else "", verify=gate):
+            return why if same else f"{pid}'s round: {why}"
+    return ""
+
+
 PROOF = ("job", "artifact", "decision", "manual", "ci")  # what a criterion's evidence must be; job by default
 
 

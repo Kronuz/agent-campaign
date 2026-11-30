@@ -201,7 +201,9 @@ def landing_reruns(c: Campaign, pid: str) -> tuple[str, set[str], set[str]]:
 
 
 HINT = re.compile(r":? \(?`campaign [^`]*`\)?")  # a gap's command, which `land` ran itself
-HELD = re.compile(r"(?::| \() ?(?:reruns|verify) held: .*$", re.S)  # a held gap's why, which `land` ran past
+HELD = re.compile(
+    r"(?::|;| \() ?(?:reruns of [^:]* |verify )held: .*$", re.S
+)  # a held gap's why, which `land` ran past
 
 
 def landing_refusal(c: Campaign, pid: str, gaps: list[Gap], *, merged: bool) -> str:

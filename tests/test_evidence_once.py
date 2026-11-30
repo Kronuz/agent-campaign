@@ -64,7 +64,8 @@ sys.path.insert(0, sys.argv[1])
 from campaign_tool.campaign import find_campaign
 from campaign_tool.checks import landing_refusal
 from campaign_tool.evidence import committed_state, iterating
-from campaign_tool.jobcmds import evidence_hold, holders_of
+from campaign_tool.evidence import holders_of
+from campaign_tool.jobcmds import evidence_hold
 from campaign_tool.jobs import all_jobs, jobs_dir, load_job
 from campaign_tool.repo import rev
 from campaign_tool.reviews import landing_gap_kinds
@@ -105,6 +106,7 @@ class Hold(CampaignCase):
         super().setUp()
         self.env.pop("CAMPAIGN_EVIDENCE_HOLD")
         self.env.pop("CAMPAIGN", None)
+        self.env["CAMPAIGN_STRACE"] = ""  # whole-tree identity on every platform: a rerun's count holds
 
     def iterating(self) -> Path:
         wt = self.started("fix", files="app.py,lib/**")
@@ -319,7 +321,7 @@ class Hold(CampaignCase):
         refused = self.fails(self.home, "land", "fix", "--merge-main", match="merged main into quest/demo/fix at ")
         queued = re.search(rf"queued at landing priority 3: reruns ({ID}); landing checks ({ID})", refused.text)
         assert queued is not None, refused.text
-        for hint in ("campaign job rerun", "campaign verify", "reruns held:", "verify held:"):
+        for hint in ("campaign job rerun", "campaign verify", "held:"):
             self.assertNotIn(hint, refused.text)  # what land queued is named as queued, with no hint
         self.assertIn(
             f"evidence jobs ran other code than {self.git(wt, 'rev-parse', 'HEAD')[:12]} (queued below)", refused.text
@@ -472,7 +474,7 @@ class Hold(CampaignCase):
         """Correctness C29, design D10 (R16, probe_r4c): "ready to land" or "done", set at the head after
         new code. The to-do says resume with the hold's reason, never finish, and neither `status` nor
         `land` names a command the hold refuses."""
-        wt, _, _, head = self.round()
+        wt, tagged, _, head = self.round()
         for state in (f"ready to land: every criterion has its job at {head}", f"done: round 2 at {head}"):
             set_state(self, wt, "fix", state)
             todo, shown, land = self.followed()
@@ -480,7 +482,9 @@ class Hold(CampaignCase):
             self.assertFalse([x for x in todo if x.startswith("todo: finish fix")], todo)
             self.assertEqual(shown, [], land)
             at = self.git(wt, "rev-parse", "HEAD")[:12]  # the branch's head: the code and the State after it
-            self.assertIn(f"evidence jobs ran other code than {at}: reruns held: {self.refused(state, wt)}", land)
+            self.assertIn(
+                f"evidence jobs ran other code than {at}: reruns of {tagged} held: {self.refused(state, wt)}", land
+            )
             self.assertIn(f"(verify held: {self.refused(state, wt)})", land)
 
     def test_row_1_the_to_do_finishes_with_what_the_hold_queues(self) -> None:
@@ -580,6 +584,123 @@ class Hold(CampaignCase):
         for extra in ((), ("--commit", "quest/demo/fix")):
             self.assertIn(f"{mutant} still holds at ", self.ok(self.home, "job", "rerun", mutant, *extra).out, extra)
         self.assertEqual(self.jobs(), before)
+
+    def hinted(self, shown: str, jid: str) -> str:
+        """What `status` and `land` say of JID's rerun: "rerun" when they name its command, "held: <why>"
+        when they hold it, else ""."""
+        if re.search(rf"`campaign job rerun [^`]*{jid}", shown):
+            return "rerun"
+        held = re.search(
+            rf"(?m)(?:reruns of [^:]*{jid}[^:]* held|{jid} ran other code than \w+: rerun held): (.*?)(?:; reruns of |$)",
+            shown,
+        )
+        return f"held: {held[1]}" if held else ""
+
+    def rerun(self, jid: str) -> str:
+        """What `campaign job rerun JID` does: "held: <why>", else "queued" (and the job it queued is
+        cancelled, so the next question starts where this one did)."""
+        before = self.jobs()
+        r = self.run_cli(self.home, "job", "rerun", jid)
+        if held := re.search(r"held: (.*?)\. Evidence runs once per round", r.text):
+            self.assertEqual(self.jobs(), before, r.text)
+            return f"held: {held[1]}"
+        self.assertEqual((r.code, self.jobs()), (0, before + 1), r.text)
+        self.run_cli(self.home, "job", "cancel", r.out.split()[0])
+        return "queued"
+
+    def shown(self, *extra: str) -> str:
+        """What `status fix` and `land fix` say (and `task merge fix T` for each EXTRA task)."""
+        out = [self.ok(self.home, "status", "fix").out, self.run_cli(self.home, "land", "fix").text]
+        return "\n".join(out + [self.run_cli(self.home, "task", "merge", "fix", t).text for t in extra])
+
+    def agree(self, jid: str, want: str, *tasks: str) -> None:
+        """Every reader says WANT of JID's rerun ("rerun", or "held: <why>"), and the rerun does it."""
+        self.assertEqual(self.hinted(self.shown(*tasks), jid), want)
+        self.assertEqual(self.rerun(jid), "queued" if want == "rerun" else want)
+
+    def live_task(self) -> tuple[Path, Path, str]:
+        """Quest fix with a live task t1 whose job tagged for A1 passed at the task's State ready for
+        review; then new task code at State working, and the quest's State ready for review at its own
+        new head. Returns the quest's and the task's worktrees and the job."""
+        wt = self.iterating()
+        self.ok(self.home, "start", "fix", "--task", "t1", "--files", "app.py")
+        task = self.wt("fix--t1")
+        self.commit(task, {"app.py": "print(2)  # t1\n"})
+        set_state(self, task, "fix--t1", "ready for review")
+        tagged = self.submit(task, "--quest", "fix", "--task", "t1", "--for", "A1", "--", TEST)
+        self.ok(self.home, "wait", tagged, "--timeout", "90", timeout=120)
+        self.commit(task, {"app.py": "print(2)  # t1, round 2\n"})
+        set_state(self, task, "fix--t1", "working")
+        head = self.commit(wt, {"lib/util.py": "X = 2\n"})[:12]
+        set_state(self, wt, "fix", f"ready for review at {head}")
+        return wt, task, tagged
+
+    def test_hints_a_live_task_s_job_answers_to_its_task(self) -> None:
+        """Correctness C34 (probe_r5 case 1): a live task's job tagged for the quest, stale at the quest's
+        State ready for review set at its head, with the task's State working. The quest's gaps, the task's
+        line and `task merge` say held by the task's State, as the rerun is; at the task's State ready for
+        review set at its head, they name the rerun, and it queues."""
+        _, task, tagged = self.live_task()
+        self.agree(tagged, f"held: {self.refused('working', task)}", "t1")
+        set_state(self, task, "fix--t1", f"ready for review at {self.code(task)}")
+        self.agree(tagged, "rerun", "t1")
+
+    def test_hints_an_untagged_job_an_evidence_row_cites_queues(self) -> None:
+        """Correctness C34 (probe_r5 case 2): a job without --for (row 7: no table holds it) that the
+        journal's Evidence row cites, after new code at State working: the gaps name its rerun, and it
+        queues."""
+        wt = self.iterating()
+        set_state(self, wt, "fix", "ready for review")
+        plain = self.submit(wt, "--quest", "fix", "--", TEST)
+        self.ok(self.home, "wait", plain, "--timeout", "60")
+        rel = ".campaign/demo/journal/fix.md"
+        text = re.sub(r"(?m)^(\| A1 \|).*$", rf"\1 {plain} |", (wt / rel).read_text(), count=1)
+        self.assertIn(f"| A1 | {plain} |", text)
+        self.commit(wt, {rel: text, "app.py": "print(2)  # round 2\n"})
+        set_state(self, wt, "fix", "working")
+        self.agree(plain, "rerun")
+
+    def test_hints_an_untagged_task_job_queues(self) -> None:
+        """Correctness C34 (probe_r5 case 3): a task's own test without --for (its merge gate), after new
+        task code at State working: the task's line and `task merge` name its rerun, and it queues."""
+        self.iterating()
+        self.ok(self.home, "start", "fix", "--task", "t1", "--files", "app.py")
+        task = self.wt("fix--t1")
+        self.commit(task, {"app.py": "print(2)  # t1\n"})
+        plain = self.submit(task, "--quest", "fix", "--task", "t1", "--", TEST)
+        self.ok(self.home, "wait", plain, "--timeout", "90", timeout=120)
+        self.commit(task, {"app.py": "print(2)  # t1, round 2\n"})
+        set_state(self, task, "fix--t1", "working")
+        self.agree(plain, "rerun", "t1")
+
+    def test_hints_a_job_two_quests_share_answers_to_both(self) -> None:
+        """Design D12 (R22): quests fix and other run one baseline at main's code, so other's submit is
+        handed fix's job and tags it. With fix at State ready for review set at its new head and other at
+        working, fix's gaps say held by other's round, named, as the rerun is; once other sets State
+        ready for review at its head, they name the rerun, and it queues."""
+        wt, other = self.started("fix", files="app.py"), self.started("other", files="other.py")
+        for pid in ("fix", "other"):
+            brief = self.home / f".campaign/demo/quests/{pid}.md"
+            brief.write_text(brief.read_text().replace("None in this test.", "- A1 runs: a baseline"))
+            self.git(self.home, "commit", "-qam", f"{pid}'s criteria")
+        set_state(self, wt, "fix", "ready for review")
+        set_state(self, other, "other", "ready for review")
+        shared = self.submit(wt, "--quest", "fix", "--for", "A1", "--", "python3 app.py")
+        again = self.ok(other, "job", "submit", "--quest", "other", "--for", "A1", "--", "python3 app.py")
+        self.assertIn(f"{shared} (reused)", again.out)
+        self.ok(self.home, "wait", shared, "--timeout", "60")
+        set_state(self, other, "other", "working")
+        head = self.commit(wt, {"app.py": "print(2)\n"})[:12]
+        set_state(self, wt, "fix", f"ready for review at {head}")
+        self.agree(shared, f"held: other's round: {self.refused('working', other)}")
+        set_state(self, other, "other", f"ready for review at {self.code(other)}")
+        self.agree(shared, "rerun")
+
+    def test_hints_a_merged_task_s_job_answers_to_the_quest(self) -> None:
+        """Correctness C31 with C34: a merged task's job answers to the quest's State, ready for review at
+        its head: the gaps name its rerun, and it queues."""
+        _, plain, _ = self.merged_task()
+        self.agree(plain, "rerun")
 
 
 class Mutants(CampaignCase):

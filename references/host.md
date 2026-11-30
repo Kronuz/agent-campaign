@@ -171,8 +171,10 @@ planned, dropped); a landed quest holds nothing, and `land` queues what its merg
 
 One State decision (`iterating`) reads the committed State at the head and answers the hold, the
 to-do and the hints of `status` and `land` alike: where it holds, the to-do says resume with its
-reason, never finish, and a hint names the hold, not a command it refuses. A merged or dropped
-task's jobs answer to the quest's journal and table.
+reason, never finish, and a hint names the hold, not a command it refuses. A job answers to the
+quest whose gate check it is and to every quest it is tagged for (a job two quests share, to both);
+a live task's job to its task's journal, a merged or dropped task's to the quest's. Each rerun's
+hold and its hint ask that job's own tables (`held_by`), and another quest's hold names that quest.
 
 Every command that queues evidence asks one hold decision (`evidence_hold`). What queues nothing
 passes first, at any State: a result an earlier job answers is handed back, and a passed mutant that

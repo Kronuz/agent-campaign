@@ -50,11 +50,11 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `ci.py` (574 lines): GitHub CI: the runs and jobs at a commit, asked in the background and read
   once per command. Boundary: the tool's only conversation with GitHub (`gh`). Opened alone when CI
   evidence is missing or a command waits on GitHub.
-- `evidence.py` (736 lines): Criteria and their evidence: the quest file's criteria, journal rows,
-  tagged jobs and checks; and when evidence runs, the one State decision (`iterating`) the hold, the
-  to-do and the hints of `status` and `land` ask. Boundary: what proves an acceptance criterion, and
+- `evidence.py` (788 lines): Criteria and their evidence: the quest file's criteria, journal rows,
+  tagged jobs and checks; and when evidence runs: the one State decision (`iterating`), and a job's
+  tables (`holders_of`, `held_by`) that the hold, the to-do and the hints of `status` and `land` ask. Boundary: what proves an acceptance criterion, and
   when. Opened alone to change what counts as evidence or how the Evidence table is generated.
-- `reviews.py` (465 lines): Reviews and landing gaps: verdicts, acceptances, drift, and what keeps a
+- `reviews.py` (489 lines): Reviews and landing gaps: verdicts, acceptances, drift, and what keeps a
   quest or task from landing. Boundary: the landing gate's judgment, short of landing itself. Opened
   alone when land refuses, or lets through, what it should not.
 - `campaign.py` (547 lines): The `Campaign`: its state loaded and saved by the one writer, the
@@ -96,7 +96,7 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `wait.py` (288 lines): Waiting: sleeping until a quest branch moves, a job ends, a message
   arrives, or the lead's to-do list has an item it has not been shown. Boundary: the wait command and what wakes it. Opened alone when a wait wakes too late or
   not at all.
-- `jobcmds.py` (800 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
+- `jobcmds.py` (772 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
   `message`. Boundary: the `job` and `message` command lines over the job store and mail. Opened
   alone to change a job command's options or output.
 - `checks.py` (256 lines): `check` and `verify`: the campaign's consistency, housekeeping, and a

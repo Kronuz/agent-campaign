@@ -33,7 +33,17 @@ from .core import (
     stamp,
     write_json,
 )
-from .evidence import READY, criteria_for, fails_without_met, iterating, journal_of, mutant_holds
+from .evidence import (
+    READY,
+    Holder,
+    campaign_at,
+    criteria_for,
+    fails_without_met,
+    held_by,
+    holders_of,
+    journal_of,
+    mutant_holds,
+)
 from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
@@ -167,9 +177,6 @@ def reused_by(spec: Json, exact: bool = False) -> str:
     return str(twin["id"]) if ok and twin is not None else ""
 
 
-Holder = tuple[Campaign, str, bool]  # a lifecycle table that governs a job: campaign, quest, a gate check
-
-
 def evidence_hold(
     c: Campaign | None, spec: Json, holders: list[Holder], job: Json | None = None, *, exact: bool = False
 ) -> tuple[str, str]:
@@ -179,7 +186,7 @@ def evidence_hold(
     HOLDERS' lifecycle tables: ("held", why), else ("", "") and it queues."""
     if job is not None and (head := still_holds(c, job)):
         return "valid", head
-    why = next((w for h, pid, gate in holders if (w := iterating(h, pid, spec.get("task", ""), verify=gate))), "")
+    why = held_by(holders, spec)
     if not why:
         return "", ""
     if spec.get("commit") and (old := reused_by(spec, exact)):
@@ -543,41 +550,6 @@ def cmd_job_rerun(a: argparse.Namespace) -> int:
         c = find_campaign(Path.cwd())
     rerun_jobs(a.jobs, a.commit, a.minutes, c)
     return 0
-
-
-_campaigns: dict[str, Campaign | None] = {}
-
-
-def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
-    """The campaign whose directory is IDENT (how jobs and tags name it): C when it is that one."""
-    if c is not None and c.ident == ident:
-        return c
-    if ident and ident not in _campaigns:
-        _campaigns[ident] = None
-        with contextlib.suppress(CampaignError, OSError, IndexError):
-            _campaigns[ident] = Campaign(Path(ident).parents[1], Path(ident).name)
-    return _campaigns.get(ident)
-
-
-def gate_check(spec: Json, quest: Json) -> str:
-    """The name of QUEST's check that SPEC's job is (`verify` and `land` queue them), else ""."""
-    m = re.match(rf"{re.escape(spec.get('quest') or '')} (?:deferred )?check (\S+) at ", spec.get("what", ""))
-    return m[1] if m and any(x["name"] == m[1] for x in quest.get("checks", [])) else ""
-
-
-def holders_of(job: Json, c: Campaign | None) -> list[Holder]:
-    """The lifecycle tables a rerun of JOB answers to, one per quest: the quest whose gate check it is,
-    as a gate check (tagged or not, as `verify` decides it), and each quest it is tagged as evidence
-    for, in the campaign its tag names."""
-    out: dict[tuple[str, str], Holder] = {}
-    spec = job["spec"]
-    h = campaign_at(spec.get("campaign") or "", c)
-    if h is not None and spec.get("quest") in h.quests and gate_check(spec, h.quests[spec["quest"]]):
-        out[h.ident, spec["quest"]] = (h, spec["quest"], True)
-    for t in job.get("tags", []):
-        if (h := campaign_at(t["campaign"], c)) is not None and t["quest"] in h.quests:
-            out.setdefault((h.ident, t["quest"]), (h, t["quest"], False))
-    return list(out.values())
 
 
 def held_rerun(job: Json, why: str, gate: bool) -> str:
