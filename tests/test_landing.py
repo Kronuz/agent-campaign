@@ -241,6 +241,21 @@ class Increments(CampaignCase):
         self.assertFalse(p["landed"][0]["final"])
         self.assertTrue(self.git(self.home, "merge-base", "--is-ancestor", first, "main") == "")
 
+    def test_a_planned_increment_lands_at_the_branch_head(self) -> None:
+        wt = self.started("big", files="lib/**", risk="normal", check="unit=true")
+        head = self.commit(wt, {"lib/util.py": "X = 5\n"}, "task 1 of 3")
+        brief = self.home / ".campaign/demo/quests/big.md"
+        text = brief.read_text()
+        start = text.index("## May land early")
+        brief.write_text(text[:start] + "## May land early\n\nEach task whose rows do not regress, with its test.\n")
+        self.git(self.home, "commit", "-qam", "tasks land as increments")
+        self.verified("big")
+        self.ok(self.home, "land", "big", "--upto", head, "--reason", "task 1, its rows do not regress")
+        p = self.quest("big")
+        self.assertEqual(p["status"], "active")  # the quest's criteria still gate its last landing
+        self.assertFalse(p["landed"][0]["final"])
+        self.assertTrue(self.git(self.home, "merge-base", "--is-ancestor", head, "main") == "")
+
 
 class DirectPath(CampaignCase):
     def test_a_new_quest_gates_on_the_suite_unless_a_check_names_another_gate(self) -> None:

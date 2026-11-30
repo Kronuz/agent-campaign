@@ -366,10 +366,16 @@ def cmd_land(a: argparse.Namespace) -> int:
         if not ancestor(repo, target, head):
             die(f"{a.upto} is not on {p['branch']}")
         if not final:
-            if re.match(r"none\b", section(c.quest_file(a.id), "May land early").strip(), re.I):
+            early = section(c.quest_file(a.id), "May land early").strip()
+            if re.match(r"none\b", early, re.I):
                 die(f"{a.id}'s quest file says None under 'May land early': it all waits for the review")
-            if code_tree(repo, target) == code_tree(repo, head):
-                die(f"{a.upto} has the whole quest's code: land it without --upto")
+            # the branch head is an increment only where the lead planned increments: the template's
+            # placeholder plans none, so the head's code is the whole quest's
+            if code_tree(repo, target) == code_tree(repo, head) and re.fullmatch(r"<.*>", early, re.S):
+                die(
+                    f"{a.upto} has the whole quest's code: land it without --upto, or write under"
+                    " 'May land early' which increments land before the quest's criteria"
+                )
         if git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != main:
             die(f"{checkout} is not on {main}")
         if git(checkout, "status", "--porcelain", "--untracked-files=no"):
