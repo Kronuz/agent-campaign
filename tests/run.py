@@ -6,7 +6,8 @@ marked `alone` (they load the whole machine or time it) one at a time with nothi
 
 TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`). Every test
 isolates its own repositories, job queue and quiet directory, so the order does not matter;
-`python3 -m unittest` runs the same tests one by one.
+`python3 -m unittest` runs the same tests one by one. Every test reads a CPU speed limit of 100 from
+a stub `pmset` first on PATH (quiet reads it before Linux's throttle counters), never the host's.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from collections.abc import Iterator
@@ -68,6 +70,15 @@ def run(test_id: str) -> tuple[str, int, float, str]:
     return test_id, p.returncode, time.time() - start, out
 
 
+def unthrottled(bin_dir: Path) -> None:
+    """Puts a `pmset` reading CPU_Speed_Limit = 100 first on PATH, so no test's strict or exclusive
+    hold waits for, or is invalidated by, the host's temperature."""
+    stub = bin_dir / "pmset"
+    stub.write_text("#!/bin/sh\nprintf 'CPU Power notify\\n\\tCPU_Speed_Limit \\t= 100\\n'\n")
+    stub.chmod(0o755)
+    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="run.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -96,13 +107,18 @@ def main(argv: list[str] | None = None) -> int:
     apart = [t.id() for t in tests if alone(t)]
     start = time.time()
     results: list[tuple[str, int, float, str]] = []
-    with ThreadPoolExecutor(max_workers=max(a.jobs, 1)) as pool:
-        for result in pool.map(run, together):
-            results.append(result)
-            print("." if result[1] == 0 else "F", end="", flush=True)
-    for test_id in apart:
-        results.append(run(test_id))
-        print("." if results[-1][1] == 0 else "F", end="", flush=True)
+    base = os.environ.get("CAMPAIGN_TEST_TMP")
+    if base:
+        Path(base).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=base) as bin_dir:
+        unthrottled(Path(bin_dir))
+        with ThreadPoolExecutor(max_workers=max(a.jobs, 1)) as pool:
+            for result in pool.map(run, together):
+                results.append(result)
+                print("." if result[1] == 0 else "F", end="", flush=True)
+        for test_id in apart:
+            results.append(run(test_id))
+            print("." if results[-1][1] == 0 else "F", end="", flush=True)
     print()
     failed = [r for r in results if r[1] != 0]
     for test_id, _, _, output in failed:
