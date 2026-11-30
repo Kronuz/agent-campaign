@@ -654,7 +654,7 @@ class Hold(CampaignCase):
         plain = self.submit(wt, "--quest", "fix", "--", TEST)
         self.ok(self.home, "wait", plain, "--timeout", "60")
         rel = ".campaign/demo/journal/fix.md"
-        text = re.sub(r"(?m)^(\| A1 \|).*$", rf"\1 {plain} |", (wt / rel).read_text(), count=1)
+        text = re.sub(r"(?m)^\| <A1> \|.*$", f"| A1 | {plain} |", (wt / rel).read_text(), count=1)
         self.assertIn(f"| A1 | {plain} |", text)
         self.commit(wt, {rel: text, "app.py": "print(2)  # round 2\n"})
         set_state(self, wt, "fix", "working")
@@ -687,7 +687,7 @@ class Hold(CampaignCase):
         set_state(self, other, "other", "ready for review")
         shared = self.submit(wt, "--quest", "fix", "--for", "A1", "--", "python3 app.py")
         again = self.ok(other, "job", "submit", "--quest", "other", "--for", "A1", "--", "python3 app.py")
-        self.assertIn(f"{shared} (reused)", again.out)
+        self.assertEqual(again.out.split()[0], shared, "other's submit is handed fix's job")
         self.ok(self.home, "wait", shared, "--timeout", "60")
         set_state(self, other, "other", "working")
         head = self.commit(wt, {"app.py": "print(2)\n"})[:12]
