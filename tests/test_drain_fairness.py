@@ -224,6 +224,19 @@ class Fairness(unittest.TestCase):
         self.assertLess(seen[strict["id"]]["build"], first)
         self.assertLessEqual(seen[strict["id"]]["hold"], seen[strict["id"]]["build"] + 120 + TICK)
 
+    def test_a_landing_goes_before_work_queued_hours_past_age(self) -> None:
+        """A6's bound: a priority-0 light job queued four hours (four AGEs) and a landing's light job,
+        submitted a minute ago, wait for the one free slot: the landing's goes first, as aging stops
+        below LANDING_PRIORITY."""
+        self.assertLess(self.module.AGED_PRIORITY, self.module.LANDING_PRIORITY)
+        running = [self.job(10 + k, "light", "z", NOW - 600, 600) for k in range(7)]
+        for j in running:
+            j["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
+        old = self.job(1, "light", "x", NOW - 4 * 3600 - 60, 300)
+        landing = self.job(2, "light", "y", NOW - 60, 300, priority=self.module.LANDING_PRIORITY)
+        start, _, _ = self.module.plan([*running, old, landing], NOW, {})
+        self.assertEqual([j["id"] for j in start], [landing["id"]])
+
     def test_the_2026_11_30_queue_admits_xapiands_drain_after_one_drain_and_the_stretch(self) -> None:
         """A4: the 2026-11-30 queue (tests/queue_sim.py INCIDENT) at the worker's 2 s tick, the plan knowing
         what it knew that morning: xapiand's drain 1ce080, due at 08:52:35 (its submit plus DRAIN_WAIT),

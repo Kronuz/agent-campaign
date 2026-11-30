@@ -86,18 +86,23 @@ def camp(job: Json) -> str:
     return str(job["spec"].get("campaign") or "")
 
 
+# a job queued past AGE runs at gate checks' priority, below a landing's (jobcmds.LANDING_PRIORITY, 3)
+AGED_PRIORITY = 2
+
+
 def queue_order(queued: list[Json], aged: set[str], holds: Counter[str] | None = None) -> list[Json]:
-    """The order the worker tries queued jobs in: the AGED first in submit order, before newer work of
-    any priority; then priority, the campaign holding fewer light slots, shortest first; ties in submit
-    order, since a job's id holds only its second and a random suffix."""
+    """The order the worker tries queued jobs in: priority, the AGED raised to AGED_PRIORITY; the
+    campaign holding fewer light slots; the aged in submit order before the rest shortest first; ties
+    in submit order, since a job's id holds only its second and a random suffix."""
     held: Counter[str] = holds if holds is not None else Counter()
 
     def key(j: Json) -> tuple[Any, ...]:
         spec = j["spec"]
-        submitted = float(spec.get("submitted") or 0)
-        if j["id"] in aged:
-            return (0, 0, 0, 0, submitted)
-        return (1, -int(spec.get("priority", 0)), held[camp(j)], int(spec.get("minutes", 0) or 0), submitted)
+        priority, aging = int(spec.get("priority", 0)), j["id"] in aged
+        if aging:
+            priority = max(priority, AGED_PRIORITY)
+        minutes = 0 if aging else int(spec.get("minutes", 0) or 0)
+        return (-priority, held[camp(j)], not aging, minutes, float(spec.get("submitted") or 0))
 
     return sorted(queued, key=lambda j: (*key(j), j["id"]))
 
@@ -639,9 +644,9 @@ def plan(
     sharing = max(1, len(wanting | {c for c, n in holds.items() if n}))
     slots = light_slots(heavy)
     share = math.ceil(slots / sharing)  # no slot idles while every campaign has its share
-    # shortest first, except that a job queued past `age` goes ahead of newer work of any priority,
-    # oldest first, so a stream of shorter or higher-priority jobs never starves it; deferred work
-    # (priority below 0) never ages past work of higher priority
+    # shortest first, except that a job queued past `age` rises to AGED_PRIORITY and goes ahead of
+    # newer work there in submit order, so a stream of shorter or higher-priority work never starves
+    # it; a landing's stays above, and deferred work (priority below 0) does not age
     aged = {j["id"] for j in queued if prio(j) >= 0 and now - float(j["spec"].get("submitted") or now) > age}
     queued = queue_order(queued, aged, holds)
 
