@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 from pathlib import Path
 
 from harness import CampaignCase, campaign_module
+from test_evidence_once import CHECK
 
 
 class Evidence(CampaignCase):
@@ -741,3 +744,56 @@ class Evidence(CampaignCase):
         calls.write_text("")
         self.assertNotIn("check asan", self.run_cli(self.home, "brief", "san").out)
         self.assertNotIn("view", calls.read_text().split(), "a passed run's jobs were fetched again")
+
+
+class MutantLines(CampaignCase):
+    """Correctness C21 in the shape a task no longer gives (its job reads the task's own line):
+    a mutant cut from a side branch, off the quest's line when it ran."""
+
+    def met_at_head(self, wt: Path) -> bool:
+        """Proves the head's own test at the head; says whether A1 is still met."""
+        plain = self.submit(wt, "--quest", "fix", "--for", "A1", "--", "python3 check.py")
+        self.ok(self.home, "wait", plain, "--timeout", "90", timeout=120)
+        return bool(re.search(r"(?m)^ +A1  met ", self.ok(self.home, "status", "fix").out))
+
+    def test_a_side_branch_s_mutant_holds_across_its_merge(self) -> None:
+        """A faithful revert whose parent is off the quest's line, at a head that still has the lines it
+        reverts to; the branch merges, which leaves those lines as at its parent, so it still holds."""
+        wt = self.started("fix", files="app.py,check.py,lib/**")
+        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(wt, "checkout", "-q", "-b", "side")
+        self.commit(wt, {"app.py": "print(2)\n", "check.py": CHECK})
+        cut = self.commit(wt, {"app.py": "print(1)\n"}, "mutant: revert the fix")
+        self.git(wt, "reset", "-q", "--hard", "HEAD~1")
+        self.git(wt, "checkout", "-q", "quest/demo/fix")
+        self.git(self.home, "update-ref", "refs/campaign/demo/fix-a1", cut)
+        args = ("--quest", "fix", "--for", "A1", "--fails-without", "--commit", "refs/campaign/demo/fix-a1")
+        mutant = self.submit(wt, *args, "--", "python3 check.py")
+        self.ok(self.home, "wait", mutant, "--timeout", "90", timeout=120)
+        time.sleep(1.1)  # the head a mutant ran at is read by commit time, to the second
+        self.git(wt, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+        self.assertTrue(self.met_at_head(wt))
+
+
+class GuardRounds(CampaignCase):
+    """Design D5(a) where the count decides: mutants cut from one head with no plain job are one round."""
+
+    def test_mutants_of_one_head_cancelled_before_they_started_are_one_round(self) -> None:
+        """Five mutants of one head, each cancelled before it started: one round, below the three that flag."""
+        self.started("fix", files="app.py")
+        head = self.git(self.home, "rev-parse", "main")
+        campaign, submitted = str(self.home / ".campaign/demo"), time.time() - 3 * 3600
+        tree = self.git(self.home, "rev-parse", "main^{tree}")
+        for n in range(5):  # a mutant commit of HEAD each, cancelled an hour after it was queued
+            commit = self.git(self.home, "commit-tree", tree, "-p", head, "-m", f"mutant {n}")
+            d = self.root / "jobs" / f"261124-000000-{n:06x}"
+            d.mkdir(parents=True)
+            spec = {"cmd": "true", "quest": "fix", "campaign": campaign, "submitted": submitted, "level": "light"}
+            spec |= {"commit": commit, "repo": str(self.home), "fails_without": 2}
+            (d / "spec.json").write_text(json.dumps(spec))
+            (d / "state.json").write_text(json.dumps({"state": "cancelled", "ended": submitted + 3600}))
+            tags = [{"campaign": campaign, "quest": "fix", "fails_without": True, "for": ["A1"]}]
+            (d / "for.json").write_text(json.dumps({"tags": tags}))
+        self.assertNotIn("fix queued evidence", self.run_cli(self.home, "status").out)
