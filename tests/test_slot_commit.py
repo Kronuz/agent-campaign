@@ -115,6 +115,18 @@ class Binding(unittest.TestCase):
         done = {**mine, "state": {"state": "done", "ended": self.now - 1}}
         self.assertEqual(self.started(build, other, ended, done, mutant), [mutant["id"]])
 
+    def test_a3_a_job_after_a_build_at_other_code_is_an_order_not_a_chain(self) -> None:
+        """--after a job in the slot at other code only orders: it binds nothing, and while the build's own
+        chain holds the slot it waits as any job at other code does (the gates and mutants of a quest)."""
+        build = self.job(1, "done")
+        later = self.job(2, "queued", C2, minutes=1, after=("000001",))
+        self.assertEqual(self.module.bindings([build, later]), {})
+        self.assertEqual(self.started(build, later), [later["id"]])
+        suite = self.job(3, "queued", minutes=15, after=("000001",))
+        self.assertEqual(self.started(build, later, suite), [suite["id"]])
+        ended = {**suite, "state": {"state": "done", "ended": self.now - 1}}
+        self.assertEqual(self.started(build, later, ended), [later["id"]])
+
     def test_a3_a_drain_a_chain_holds_back_holds_no_one_up(self) -> None:
         """An overdue exclusive job at other code in a bound slot is not ready: it opens no drain turn and
         keeps no light work out, as a drain waiting for its held slot."""
@@ -254,6 +266,14 @@ class Stamp(CampaignCase):
         again = self.run_in(self.c, self.SUITE, "--after", rebuilt, "--sync")
         self.assertEqual((self.record(again)["exit"], self.record(again)["state"]), (125, "failed"))
         self.assertIn("the slot has no stamp since", self.record(again)["note"])
+
+    def test_a3_a_job_after_a_build_at_other_code_runs_on_its_own(self) -> None:
+        """A job --after a build at other code is not bound: a moved slot never ends it 125."""
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
+        later = self.run_in(self.c2, self.SUITE, "--after", build, "--sync")
+        self.assertEqual(self.record(later)["state"], "done", self.log(later))
+        self.assertIn(f"campaign: slot s stamped at {self.c2[:12]} by {mutant} (1 at it)", self.log(later))
 
     def test_a3_a_runner_that_dies_in_the_slot_leaves_its_stamp(self) -> None:
         """A lock holder killed mid-command (the kernel drops its lock) keeps its stamp: its command may

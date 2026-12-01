@@ -400,10 +400,11 @@ def slot_code(spec: Json) -> str:
 
 
 def bound_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
-    """The jobs SPEC runs --after that ran in its build slot (JOBS by id): it runs on their outputs."""
-    slot = slot_of(spec)
+    """The jobs SPEC runs --after that ran in its build slot at its code (JOBS by id): it runs on their
+    outputs. One at other code is only an order: the job runs on whatever its own code builds."""
+    slot, code = slot_of(spec), slot_code(spec)
     found = [jobs.get(x) for x in spec.get("after", [])] if slot else []
-    return [b for b in found if b is not None and slot_of(b["spec"]) == slot]
+    return [b for b in found if b is not None and slot_of(b["spec"]) == slot and slot_code(b["spec"]) == code]
 
 
 def resolve_job(jid: str) -> Json:

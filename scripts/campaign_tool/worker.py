@@ -525,11 +525,11 @@ def bindings(jobs: list[Json]) -> dict[str, list[Json]]:
 
 def barred(job: Json, builds: list[Json]) -> bool:
     """Whether JOB waits for the chains of BUILDS, its slot's bindings: it is at other code than one of
-    them and runs after none of them (a job of any chain goes, so two chains never wait on each other)."""
-    after = job["spec"].get("after", [])
-    if any(b["id"] in after for b in builds):
+    them and of no chain (bound_builds: after one at its code), so two chains never wait on each other."""
+    code = slot_code(job["spec"])
+    if any(b["id"] in job["spec"].get("after", []) and slot_code(b["spec"]) == code for b in builds):
         return False
-    return any(slot_code(b["spec"]) != slot_code(job["spec"]) for b in builds)
+    return any(slot_code(b["spec"]) != code for b in builds)
 
 
 def plan(
