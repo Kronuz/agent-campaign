@@ -285,9 +285,17 @@ class Stamp(CampaignCase):
         mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--minutes", "1")
         home = self.root / "jobs" / ".worker"
         pid = int((home / "pid").read_text())
-        started = float((home / "started").read_text())
+
+        def began() -> float:
+            """When the worker's code began scheduling; 0 while a restart rewrites it."""
+            try:
+                return float((home / "started").read_text())
+            except (OSError, ValueError):
+                return 0.0
+
+        started = began()
         os.kill(pid, signal.SIGHUP)
-        self.wait_until(lambda: float((home / "started").read_text()) > started)
+        self.wait_until(lambda: began() > started)
         time.sleep(2)  # ten ticks of the restarted worker
         self.assertEqual(self.record(mutant)["state"], "queued")
         go.touch()
