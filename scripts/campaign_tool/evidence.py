@@ -200,15 +200,13 @@ def own_quest(spec: Json, c: Campaign | None) -> Asker:
 
 
 def held_by(holders: list[Holder], spec: Json, asker: Asker) -> str:
-    """The hold's question for one job SPEC, asked by ASKER (references/host.md, "When evidence runs"):
-    why the first of HOLDERS whose round is open (`iterating`), the asker's own first, holds it, else
-    "". SPEC's task is asked of its own quest only; a holder other than the asker is named, with its
-    campaign when that is another. Every reader that queues a job, or names or holds its rerun or
-    verify, asks this."""
-    own = own_quest(spec, None)
-    own = (own[0] or asker[0], own[1])
+    """The hold's question for one job SPEC, asked by ASKER, the quest SPEC runs for (references/host.md,
+    "When evidence runs"): why the first of HOLDERS whose round is open (`iterating`), the asker's own
+    first, holds it, else "". SPEC's task is asked of the asker only; a holder other than the asker is
+    named, with its campaign when that is another. Every reader that queues a job, or names or holds
+    its rerun or verify, asks this."""
     for h, pid, gate in sorted(holders, key=lambda x: (x[0].ident, x[1]) != asker):
-        if why := iterating(h, pid, spec.get("task", "") if (h.ident, pid) == own else "", verify=gate):
+        if why := iterating(h, pid, spec.get("task", "") if (h.ident, pid) == asker else "", verify=gate):
             if (h.ident, pid) == asker:
                 return why
             return f"{pid if h.ident == asker[0] else f'{Path(h.ident).name}/{pid}'}'s round: {why}"
@@ -264,16 +262,15 @@ def evidence_hold(
     job: Json | None = None,
     *,
     exact: bool = False,
-    asker: Asker | None = None,
 ) -> tuple[str, str]:
     """The one hold decision, for every entry point that queues evidence SPEC (a rerun of JOB, when
-    given) and every hint that names one, asked by ASKER (default: SPEC's own quest). What queues
+    given) and every hint that names one, asked as the quest SPEC runs for (`own_quest`). What queues
     nothing passes at any State: ("valid", head) for a passed fails-without job that still holds at
     its quest's head, ("reused", id) for an earlier job that answers SPEC. Then HOLDERS' lifecycle
     tables: ("held", why), else ("", "") and it queues."""
     if job is not None and (head := still_holds(c, job)):
         return "valid", head
-    why = held_by(holders, spec, asker or own_quest(spec, c))
+    why = held_by(holders, spec, own_quest(spec, c))
     if not why:
         return "", ""
     if spec.get("commit") and (old := reused_by(spec, exact)):
@@ -369,10 +366,10 @@ def rerun_asker(c: Campaign | None, spec: Json, at: str | None) -> Asker:
 
 
 def rerun_hold(c: Campaign, job: Json, at: str | None) -> tuple[str, str]:
-    """What `campaign job rerun JOB` (--commit AT) does: `evidence_hold` on the spec it submits, asked as
-    the quest it runs for (`rerun_asker`). The hints of `status`, `land` and a task's line ask it."""
+    """What `campaign job rerun JOB` (--commit AT) does: `evidence_hold` on the spec it submits, which
+    runs for `rerun_asker`. The hints of `status`, `land` and a task's line ask it."""
     spec = rerun_aim(c, job["spec"], at, {job["id"]})[0]
-    return evidence_hold(c, spec, holders_of(job, c), job, asker=rerun_asker(c, job["spec"], at))
+    return evidence_hold(c, spec, holders_of(job, c), job)
 
 
 def verify_spec(c: Campaign, qid: str, check: Json, commit: str) -> Json:
@@ -389,14 +386,14 @@ def verify_spec(c: Campaign, qid: str, check: Json, commit: str) -> Json:
 def verify_hold(
     c: Campaign, qid: str, check: Json, commit: str, *, hold: bool = True, force: bool = False
 ) -> tuple[str, str]:
-    """What `verify` (--force: FORCE) does with QID's CHECK at COMMIT before it queues: ("docs", id)
-    for a run at code that differs only in docs, then `evidence_hold` with QID's table as verify while
-    HOLD. The verify hint of `status` and `land` asks it."""
+    """What `verify` (--force: FORCE) does with QID's CHECK at COMMIT before it queues: ("docs", "id
+    (reused: how)") for a run at code that differs only in docs, then `evidence_hold` with QID's table
+    as verify while HOLD. The verify hint of `status` and `land` asks it."""
     spec, exact = verify_spec(c, qid, check, commit), build_test(check)
     earlier = None if force else job_at(spec, commit, exact=exact, merged=ci_covers(c) or not exact)
     if earlier is not None and docs_note(earlier) and not earlier["state"].get("slimmed"):
-        return "docs", earlier["id"]
-    return evidence_hold(c, spec, [(c, qid, True)] if hold else [], exact=exact, asker=(c.ident, qid))
+        return "docs", f"{earlier['id']} (reused: {docs_note(earlier)})"
+    return evidence_hold(c, spec, [(c, qid, True)] if hold else [], exact=exact)
 
 
 PROOF = ("job", "artifact", "decision", "manual", "ci")  # what a criterion's evidence must be; job by default

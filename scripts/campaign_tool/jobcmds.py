@@ -38,6 +38,7 @@ from .evidence import (
     evidence_hold,
     holders_of,
     outside_roots,
+    own_quest,
     rerun_aim,
     rerun_asker,
     rerun_line,
@@ -278,7 +279,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
     if ids and not spec.get("commit"):
         die("an unversioned job is never evidence: drop --for")
     holders = [(c, a.quest, False)] if c is not None and ids and not a.force else []
-    kind, why = evidence_hold(c, spec, holders, asker=(c.ident if c is not None else "", a.quest or ""))
+    kind, why = evidence_hold(c, spec, holders)
     if kind == "held":
         print(f"campaign: --for {','.join(ids)} {held(why)}", file=sys.stderr)
         return 1
@@ -545,8 +546,8 @@ def rerun_jobs(
         spec = aims[jid][0]
         after = [known.get(x, "(new)") if x in found else x for x in spec["after"]]
         holders = holders_of(found[jid], c) if hold else []
-        asker = rerun_asker(c, spec, at)
-        kind, said = evidence_hold(c, {**spec, "after": after}, holders, found[jid], asker=asker)
+        asker = own_quest(spec, c)  # the quest whose line it runs on (`rerun_aim`)
+        kind, said = evidence_hold(c, {**spec, "after": after}, holders, found[jid])
         if kind == "valid":
             print(f"{jid} still holds at {said[:12]}: the code its mutation reverts is unchanged, so it stays evidence")
             known[jid] = jid

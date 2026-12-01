@@ -28,7 +28,7 @@ from .jobs import all_jobs, load_job, matches_inputs, resolve_job, tag
 from .journals import journal_place
 from .leads import stuck_warnings
 from .repo import frozen, has_ref, main_branch, rev, same_repo
-from .reuse import build_test, docs_note, submit
+from .reuse import build_test, submit
 from .reviews import Gap
 from .runner import LIGHT_BUILD_JOBS, ensure_worker, reap
 from .state import branches, ci_owned, deferred, gates, locate, select, validate
@@ -151,8 +151,8 @@ def submit_checks(
         exact = build_test(check)
         kind, why = verify_hold(c, qid, check, commit, hold=hold, force=force)
         if kind == "docs":
-            print(f"{check['name']}: {why} (reused: {docs_note(load_job(jobs_dir() / why))})")
-            ids.append(why)
+            print(f"{check['name']}: {why}")
+            ids.append(why.split()[0])
             continue
         if kind == "held":
             print(f"{check['name']}: {held(why)}")
