@@ -38,8 +38,8 @@ from .evidence import (
     evidence_hold,
     holders_of,
     outside_roots,
-    own_quest,
     rerun_aim,
+    rerun_asker,
     rerun_line,
     script_digests,
 )
@@ -484,14 +484,15 @@ def cmd_job_rerun(a: argparse.Namespace) -> int:
     return 0
 
 
-def held_rerun(job: Json, why: str, gate: bool) -> str:
-    """What a held rerun says: the job, what it proves, the hold, and its own way past it (GATE: a
-    gate check's)."""
+def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
+    """What a held rerun says: the job, what it proves (for ASKER, when tagged for it), the hold, and
+    its own way past it (GATE: a gate check's)."""
     spec, tags = job["spec"], job.get("tags", [])
     if gate:
         what = f"is {spec.get('quest')}'s gate check"
     else:
-        what = f"is evidence for {tags[0]['quest']} {','.join(tags[0]['for'])}"
+        tag = next((x for x in tags if (x["campaign"], x["quest"]) == asker), tags[0])
+        what = f"is evidence for {tag['quest']} {','.join(tag['for'])}"
     force = (
         "submit a new mutant at the round's end"
         if spec.get("fails_without")
@@ -544,13 +545,14 @@ def rerun_jobs(
         spec = aims[jid][0]
         after = [known.get(x, "(new)") if x in found else x for x in spec["after"]]
         holders = holders_of(found[jid], c) if hold else []
-        kind, said = evidence_hold(c, {**spec, "after": after}, holders, found[jid], asker=own_quest(spec, c))
+        asker = rerun_asker(c, spec, at)
+        kind, said = evidence_hold(c, {**spec, "after": after}, holders, found[jid], asker=asker)
         if kind == "valid":
             print(f"{jid} still holds at {said[:12]}: the code its mutation reverts is unchanged, so it stays evidence")
             known[jid] = jid
             del specs[jid]
         elif kind == "held":
-            refused.append(held_rerun(found[jid], said, any(gate for _, _, gate in holders)))
+            refused.append(held_rerun(found[jid], said, any(gate for _, _, gate in holders), asker))
         else:
             known[jid] = said if kind == "reused" else "(new)"
     if refused:
@@ -579,8 +581,15 @@ def rerun_jobs(
                     f"moving it to {branch} would drop that change. Pass --commit {x[:12]} to keep it, or "
                     f"--commit {branch} to move it"
                 )
-    landing = {
-        q for q in {s.get("quest") for s in specs.values()} if not at and c and q and at_landing(c, q) is not None
+    askers = {jid: rerun_asker(c, specs[jid], at) for jid in order}
+    landing = {  # the quests at landing whose own line these reruns run on
+        a
+        for a in set(askers.values())
+        if c is not None
+        and a[0] == c.ident
+        and a[1] in c.quests
+        and (not at or at == c.quests[a[1]].get("branch"))
+        and at_landing(c, a[1]) is not None
     }
     renamed: dict[str, str] = {}
     queued: list[str] = []
@@ -593,8 +602,7 @@ def rerun_jobs(
         spec["after"] = [renamed.get(x, x) for x in spec["after"]]
         lifted = (
             c is not None
-            and spec.get("quest") in landing
-            and spec.get("campaign") == c.ident
+            and askers[jid] in landing
             and spec["level"] not in HEAVY
             and int(spec.get("priority", 0)) >= 1
         )  # the quest's own direct-path evidence and gate checks; measurements and deferred work keep theirs

@@ -50,11 +50,14 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `ci.py` (574 lines): GitHub CI: the runs and jobs at a commit, asked in the background and read
   once per command. Boundary: the tool's only conversation with GitHub (`gh`). Opened alone when CI
   evidence is missing or a command waits on GitHub.
-- `evidence.py` (788 lines): Criteria and their evidence: the quest file's criteria, journal rows,
-  tagged jobs and checks; and when evidence runs: the one State decision (`iterating`), and a job's
-  tables (`holders_of`, `held_by`) that the hold, the to-do and the hints of `status` and `land` ask. Boundary: what proves an acceptance criterion, and
-  when. Opened alone to change what counts as evidence or how the Evidence table is generated.
-- `reviews.py` (489 lines): Reviews and landing gaps: verdicts, acceptances, drift, and what keeps a
+- `evidence.py` (1,000 lines): Criteria and their evidence: the quest file's criteria, journal rows,
+  tagged jobs and checks; and when evidence runs: the one State decision (`iterating`), who holds a
+  job asked by which quest (`holders_of`, `held_by`), and what `job rerun` and `verify` do with one
+  (`rerun_hold`, `verify_hold`), which the commands, the to-do and the hints of `status` and `land`
+  all ask. Boundary: what proves an acceptance criterion, and when. Opened alone to change what
+  counts as evidence or how the Evidence table is generated. It constructs a `Campaign` (another
+  campaign a job names) through a function-local import of campaign.py, below it in this list.
+- `reviews.py` (525 lines): Reviews and landing gaps: verdicts, acceptances, drift, and what keeps a
   quest or task from landing. Boundary: the landing gate's judgment, short of landing itself. Opened
   alone when land refuses, or lets through, what it should not.
 - `campaign.py` (547 lines): The `Campaign`: its state loaded and saved by the one writer, the
@@ -96,10 +99,10 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `wait.py` (288 lines): Waiting: sleeping until a quest branch moves, a job ends, a message
   arrives, or the lead's to-do list has an item it has not been shown. Boundary: the wait command and what wakes it. Opened alone when a wait wakes too late or
   not at all.
-- `jobcmds.py` (772 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
+- `jobcmds.py` (652 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
   `message`. Boundary: the `job` and `message` command lines over the job store and mail. Opened
   alone to change a job command's options or output.
-- `checks.py` (256 lines): `check` and `verify`: the campaign's consistency, housekeeping, and a
+- `checks.py` (254 lines): `check` and `verify`: the campaign's consistency, housekeeping, and a
   quest's gate checks as jobs. Boundary: the two commands that audit a campaign and queue its gates.
   Opened alone to add a consistency check or change what verify queues.
 - `land.py` (574 lines): Landing: version pins, task merges, merging main, landing a quest, and
@@ -125,7 +128,10 @@ whose code reads the name (`mock.patch.object(tool.jobs, "read_json", ...)`).
 - `scripts/quiet.py` (1,150 lines): one tool whose candidate pieces were each under 100 lines
   (lead's decision, 2026-11-21).
 
-No test file is over 1,000 lines.
+- `tests/test_evidence_once.py` (1,218 lines) and `tests/test_evidence.py` (1,124 lines): a change
+  to a test module makes every fails-without job that names it stale (C33), so evidence-once's later
+  classes (`MutantLines`, `GuardRounds`, `Askers`) went to test_evidence.py rather than re-cut 49
+  mutants (contributor's ruling R42; a module of their own was outside the quest's files).
 
 ## Tests
 
@@ -138,9 +144,10 @@ The campaign tests:
 
 - `test_quests.py` (377 lines): `Quests`, `Ownership`. Creating, starting and owning quests and
   their files.
-- `test_evidence.py` (743): `Evidence`. Criteria and the jobs that prove them. One class of 700
-  lines, so it is its own file.
-- `test_evidence_once.py` (1097): `Hold` (the lifecycle table, a test per row), `Mutants`, `MutantFootprint`, `Guard`, `ExaminedJobs`, `CitedInFlight`, `RoundOrder`. Evidence once per
+- `test_evidence.py` (1,124): `Evidence`, criteria and the jobs that prove them; and evidence-once's
+  `MutantLines`, `GuardRounds` and `Askers` (who holds a job, asked by which quest).
+- `test_evidence_once.py` (1,218): `Hold` (the lifecycle table, a test per row), `Mutants`,
+  `MutantFootprint`, `Guard`, `ExaminedJobs`, `CitedInFlight`, `RoundOrder`. Evidence once per
   round: what the hold queues while a quest iterates, when a fails-without result stops holding, the
   treadmill guard, and what an Evidence row may cite.
 - `test_landing.py` (650): `FeatureModel`, `Increments`, `DirectPath`, `Integration`, `Recovery`.
@@ -166,6 +173,6 @@ The job queue tests:
 - `test_job_store.py` (255): `WorkerCache`, `JobIndex`, `CiCache`, `GitMirrors`, and the `recording`
   helper. The caches and indexes beside the job records.
 
-Unchanged: `test_quiet.py` (424), `test_scenarios.py` (293), `test_pace.py` (155),
+Unchanged: `test_quiet.py` (424), `test_scenarios.py` (299), `test_pace.py` (155),
 `test_cli.py` (114), `test_install.py` (72), `test_agents.py` (62), `test_context.py` (37), each one
 topic.

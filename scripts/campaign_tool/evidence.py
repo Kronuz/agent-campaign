@@ -1,5 +1,6 @@
 """Criteria and their evidence: the quest file's criteria, journal rows, tagged jobs and checks; and
-when evidence runs, the one State decision (`iterating`)."""
+when evidence runs: the one State decision (`iterating`), who holds a job asked by which quest
+(`held_by`), and what `job rerun` and `verify` do with one (`rerun_hold`, `verify_hold`)."""
 
 from __future__ import annotations
 
@@ -359,11 +360,19 @@ def aimed_for(c: Campaign, pid: str, spec: Json) -> str | None:
     return None if own_quest(spec, c) == (c.ident, pid) else c.quests[pid]["branch"]
 
 
-def rerun_hold(c: Campaign, job: Json, at: str | None, asker: Asker) -> tuple[str, str]:
-    """What `campaign job rerun JOB` (--commit AT) does, asked by ASKER: `evidence_hold`'s answer on
-    the spec it would submit. The hints of `status`, `land` and a task's line ask it."""
+def rerun_asker(c: Campaign | None, spec: Json, at: str | None) -> Asker:
+    """The quest a rerun of SPEC (--commit AT) asks as, the one whose line it runs on: the quest of C
+    whose branch AT names, else SPEC's own (`aimed_for` gives a quest's gaps that --commit)."""
+    mine = [pid for pid, p in (c.quests.items() if c is not None and at else ()) if p.get("branch") == at]
+    return (c.ident, mine[0]) if c is not None and mine else own_quest(spec, c)
+
+
+def rerun_hold(c: Campaign, job: Json, at: str | None) -> tuple[str, str]:
+    """What `campaign job rerun JOB` (--commit AT) does: `evidence_hold`'s answer on the spec it would
+    submit, asked as the quest it runs for (`rerun_asker`). The hints of `status`, `land` and a
+    task's line ask it."""
     spec = rerun_aim(c, job["spec"], at, {job["id"]})[0]
-    return evidence_hold(c, spec, holders_of(job, c), job, asker=asker)
+    return evidence_hold(c, spec, holders_of(job, c), job, asker=rerun_asker(c, job["spec"], at))
 
 
 def verify_spec(c: Campaign, qid: str, check: Json, commit: str) -> Json:

@@ -173,8 +173,13 @@ One State decision (`iterating`) reads the committed State at the head and answe
 to-do and the hints of `status` and `land` alike: where it holds, the to-do says resume with its
 reason, never finish, and a hint names the hold, not a command it refuses. A job answers to the
 quest whose gate check it is and to every quest it is tagged for (a job two quests share, to both);
-a live task's job to its task's journal, a merged or dropped task's to the quest's. Each rerun's
-hold and its hint ask that job's own tables (`held_by`), and another quest's hold names that quest.
+a live task's job to its task's journal, a merged or dropped task's to the quest's. A hint asks as
+the quest whose gaps list the job, and its command as the job's own quest (`held_by`): the asker's
+round first, any other holder named, with its campaign when that is another. A quest's gaps rerun
+its own jobs with `campaign job rerun J`, any other quest's or campaign's with `--commit` the
+quest's branch, so the rerun runs at its head; a live task's job is named on the task's line only,
+until the task merges. Each hint is what its command answers (`rerun_hold`, `verify_hold`), so a
+rerun an earlier job answers is named, not held. A `ci:` check's gap names no `verify`: CI runs it.
 
 Every command that queues evidence asks one hold decision (`evidence_hold`). What queues nothing
 passes first, at any State: a result an earlier job answers is handed back, and a passed mutant that

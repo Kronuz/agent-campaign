@@ -853,7 +853,7 @@ class Askers(CampaignCase):
         held = re.search(rf"reruns of [^:]*{jid}[^:]* held: (.*?)(?:; reruns of |$)", self.stale(shown))
         return f"held: {held[1]}" if held else ""
 
-    def run(self, command: str) -> tuple[str, str]:
+    def follow(self, command: str) -> tuple[str, str]:
         """Runs a hint's `campaign ...` COMMAND from the home: ("held", why), ("reused", the id), or
         ("queued", "<id> at <commit>")."""
         before = self.jobs()
@@ -894,14 +894,15 @@ class Askers(CampaignCase):
         fix's gaps name other's round, as `job rerun` (asked as other, the job's own) holds it; with fix
         at working too, fix's gaps give fix's own reason first, and the rerun names fix's round."""
         wt, other, shared = self.shared("other")
+        aimed = f"campaign job rerun {shared} --commit quest/demo/fix"  # the rerun fix's gaps name, released
         journal_state(self, other, "other", "working")
-        self.assertEqual(self.hinted(self.shown(), shared), f"held: other's round: {self.refused(other)}")
-        self.assertEqual(self.run(f"campaign job rerun {shared}"), ("held", self.refused(other)))
+        held = f"other's round: {self.refused(other)}"
+        self.assertEqual(self.hinted(self.shown(), shared), f"held: {held}")
+        self.assertEqual(self.follow(aimed), ("held", held))
         journal_state(self, wt, "fix", "working")
         self.assertEqual(self.hinted(self.shown(), shared), f"held: {self.refused(wt)}")
-        self.assertEqual(self.run(f"campaign job rerun {shared}"), ("held", self.refused(other)))
-        journal_state(self, other, "other", f"ready for review at {self.code(other)}")
-        self.assertEqual(self.run(f"campaign job rerun {shared}"), ("held", f"fix's round: {self.refused(wt)}"))
+        self.assertEqual(self.follow(aimed), ("held", self.refused(wt)))
+        self.assertEqual(self.follow(f"campaign job rerun {shared}"), ("reused", shared))  # current at other's head
 
     def test_the_rerun_a_quest_s_gaps_name_for_another_quest_s_job_closes_its_gap(self) -> None:
         """N40 (probe_r6 Reverse): both rounds released, fix's gaps name the shared job's rerun at fix's
@@ -910,7 +911,7 @@ class Askers(CampaignCase):
         journal_state(self, other, "other", f"ready for review at {self.code(other)}")
         hint = self.hinted(self.shown(), shared)
         self.assertEqual(hint, f"campaign job rerun {shared} --commit quest/demo/fix")
-        kind, said = self.run(hint)
+        kind, said = self.follow(hint)
         self.assertEqual((kind, said.split()[-1]), ("queued", self.git(self.home, "rev-parse", "quest/demo/fix")[:12]))
         self.ok(self.home, "wait", said.split()[0], "--timeout", "90", timeout=120)
         self.assertTrue(self.met())
@@ -921,7 +922,7 @@ class Askers(CampaignCase):
         journal_state(self, other, "other", f"ready for review at {self.code(other)}")
         hint = self.hinted(self.shown(), shared)
         self.assertEqual(hint, f"campaign job rerun {shared}")
-        kind, said = self.run(hint)
+        kind, said = self.follow(hint)
         self.assertEqual(kind, "queued")
         self.ok(self.home, "wait", said.split()[0], "--timeout", "90", timeout=120)
         self.assertTrue(self.met())
@@ -951,14 +952,15 @@ class Askers(CampaignCase):
         self.env = demo
         journal_state(self, wt, "fix", "working")
         self.env = two
-        self.assertEqual(self.hinted(self.shown("qb"), shared), f"held: demo/fix's round: {self.refused(wt)}")
-        self.assertEqual(self.run(f"campaign job rerun {shared}")[0], "held")
+        held = f"demo/fix's round: {self.refused(wt)}"
+        self.assertEqual(self.hinted(self.shown("qb"), shared), f"held: {held}")
+        self.assertEqual(self.follow(f"campaign job rerun {shared} --commit quest/two/qb"), ("held", held))
         self.env = demo
         journal_state(self, wt, "fix", f"ready for review at {self.code(wt)}")
         self.env = two
         hint = self.hinted(self.shown("qb"), shared)
         self.assertEqual(hint, f"campaign job rerun {shared} --commit quest/two/qb")
-        kind, said = self.run(hint)
+        kind, said = self.follow(hint)
         self.assertEqual((kind, said.split()[-1]), ("queued", head))
         self.ok(self.home, "wait", said.split()[0], "--timeout", "90", timeout=120)
         self.assertTrue(self.met("qb"))
@@ -986,7 +988,7 @@ class Askers(CampaignCase):
         line = next(x for x in shown.splitlines() if f"{tagged} ran other code than" in x)
         command = re.search(r"`(campaign job rerun [^`]*)`", line)
         assert command, line
-        kind, said = self.run(command[1])
+        kind, said = self.follow(command[1])
         self.assertEqual(
             (kind, said.split()[-1]), ("queued", self.git(self.home, "rev-parse", "quest/demo/fix--t1")[:12])
         )
@@ -1013,7 +1015,7 @@ class Askers(CampaignCase):
         try:
             hint = self.hinted(self.shown(), tagged)
             self.assertEqual(hint, f"campaign job rerun {tagged}")
-            self.assertEqual(self.run(hint), ("reused", plain))
+            self.assertEqual(self.follow(hint), ("reused", plain))
         finally:
             gate.write_text("")
             self.ok(self.home, "wait", plain, "--timeout", "90", timeout=120)
@@ -1073,9 +1075,33 @@ class Askers(CampaignCase):
         self.ok(self.home, "wait", tagged, "--timeout", "90", timeout=120)
         self.commit(wt, {"lib/util.py": "X = 2\n"})
         journal_state(self, wt, "fix", "working")
-        self.assertEqual(self.run(f"campaign job rerun {tagged}"), ("reused", tagged))
+        self.assertEqual(self.follow(f"campaign job rerun {tagged}"), ("reused", tagged))
         self.assertTrue(self.met())
         self.assertEqual(self.stale(self.shown()), "")
+
+    def test_land_reruns_another_quest_s_job_at_the_landing_quest_s_head(self) -> None:
+        """N40's class in land's own reruns: quest o ran b's probe at b's head, and b was handed it. A
+        merge from main voids it; `land b --merge-main` reruns it at b's head, as b's gaps aim it (not at
+        o's), and b lands on that rerun."""
+        wt, other = self.started("b", files="b/**", check="unit=true"), self.started("o", files="o/**")
+        self.criterion("b")
+        self.commit(wt, {"b/util.py": "X = 2\n"})
+        journal_state(self, wt, "b", "ready for review")
+        journal_state(self, other, "o", "ready for review")
+        probe = "grep -q 2 b/util.py"
+        shared = self.submit(other, "--quest", "o", "--commit", "quest/demo/b", "--", probe)
+        again = self.ok(wt, "job", "submit", "--quest", "b", "--for", "A1", "--", probe)
+        self.assertEqual(again.out.split()[0], shared, "b's submit is handed o's job")
+        self.ok(self.home, "wait", shared, "--timeout", "60")
+        self.verified("b")
+        self.commit(self.home, {"b/main.py": "Y = 1\n"})
+        refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
+        queued = re.search(r"queued at landing priority 3: reruns (\S+)", refused.text)
+        assert queued is not None, refused.text
+        spec = json.loads((self.root / "jobs" / queued[1] / "spec.json").read_text())
+        self.assertEqual(spec["commit"], self.git(self.home, "rev-parse", "quest/demo/b"))
+        self.ok(self.home, "wait", queued[1], "--timeout", "60")
+        self.ok(self.home, "land", "b")
 
     def test_a_long_lived_reader_sees_another_campaign_s_quest_land(self) -> None:
         """D14 (design R25): demo's fix and perf's q2 share a job, q2's round open. One process asks fix's
@@ -1118,4 +1144,5 @@ class Askers(CampaignCase):
             self.git(self.home, "commit", "-qam", "perf: q2 landed")
             after = look()
         self.assertIn(f"`campaign job rerun {shared}`", after)
+        self.env["CAMPAIGN"] = "demo"
         self.assertEqual(after, self.stale(self.ok(self.home, "status", "fix").out))

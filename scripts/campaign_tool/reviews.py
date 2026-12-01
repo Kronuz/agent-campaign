@@ -353,7 +353,7 @@ def rerun_hints(c: Campaign, pid: str, jids: list[str]) -> str:
     for jid in jids:
         job = load_job(jobs_dir() / jid)
         at = aimed_for(c, pid, job["spec"])
-        kind, why = rerun_hold(c, job, at, (c.ident, pid))
+        kind, why = rerun_hold(c, job, at)
         if kind == "held":
             held.setdefault(why, []).append(jid)
         else:
@@ -490,7 +490,7 @@ def task_gaps(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[str]:
             twin = job_at(j["spec"], head, merged=True, files=p["files"])
         state = twin["state"].get("state") if twin else None
         rerun = twin or j  # the job the hint reruns, as its rerun answers (`rerun_hold`)
-        kind, hold = rerun_hold(c, rerun, None, (c.ident, pid))
+        kind, hold = rerun_hold(c, rerun, None)
         hold = hold if kind == "held" else ""
         if twin is None:
             gaps.append(
