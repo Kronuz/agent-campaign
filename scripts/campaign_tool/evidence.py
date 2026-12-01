@@ -6,16 +6,31 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
+import hashlib
 import json
 import os
 import re
+import sys
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .ci import ci_covers, ci_gate, ci_job
-from .core import CI_CHECK, CI_CITE, FAILED, CampaignError, Json, csv, die, git, jobs_dir, section, table_cells
-from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, derived, load_job
+from .core import (
+    CI_CHECK,
+    CI_CITE,
+    FAILED,
+    TERMINAL,
+    CampaignError,
+    Json,
+    csv,
+    die,
+    git,
+    jobs_dir,
+    section,
+    table_cells,
+)
+from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, derived, job_key, key_links, load_job, resolve_job
 from .journals import decisions, state_of
 from .repo import (
     SHA,
@@ -29,8 +44,8 @@ from .repo import (
     rev,
     same_repo,
 )
-from .reuse import descends, docs_note, job_at, job_for_check, shape
-from .state import gates
+from .reuse import build_test, check_spec, descends, docs_note, job_at, job_for_check, shape
+from .state import branches, gates
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -131,20 +146,31 @@ def iterating(c: Campaign, pid: str, task: str = "", *, verify: bool = False) ->
 
 
 Holder = tuple["Campaign", str, bool]  # a lifecycle table that governs a job: campaign, quest, a gate check
-_campaigns: dict[str, Campaign | None] = {}
+Asker = tuple[str, str]  # the quest that asks (its campaign's ident, its id): whose gaps list the job
+Stamp = tuple[int, int, int]
+_campaigns: dict[str, tuple[Stamp, Campaign | None]] = {}  # each other campaign, as its state.json was
 
 
 def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
-    """The campaign whose directory is IDENT (how jobs and tags name it): C when it is that one."""
-    from .campaign import Campaign  # noqa: PLC0415  # campaign.py imports this module: a cycle at import
-
+    """The campaign whose directory is IDENT (how jobs and tags name it): C when it is that one, else
+    as its state.json is now (a long-lived reader sees another campaign's landing, D14)."""
     if c is not None and c.ident == ident:
         return c
-    if ident and ident not in _campaigns:
-        _campaigns[ident] = None
+    if not ident:
+        return None
+    try:
+        st = (Path(ident) / "state.json").stat()
+        now = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        now = (0, 0, 0)
+    if ident not in _campaigns or _campaigns[ident][0] != now:
+        from .campaign import Campaign  # noqa: PLC0415  # campaign.py is below this module (docs/source-layout.md)
+
+        found = None
         with contextlib.suppress(CampaignError, OSError, IndexError):
-            _campaigns[ident] = Campaign(Path(ident).parents[1], Path(ident).name)
-    return _campaigns.get(ident)
+            found = Campaign(Path(ident).parents[1], Path(ident).name)
+        _campaigns[ident] = (now, found)
+    return _campaigns[ident][1]
 
 
 def gate_check(spec: Json, quest: Json) -> str:
@@ -168,17 +194,200 @@ def holders_of(job: Json, c: Campaign | None) -> list[Holder]:
     return list(out.values())
 
 
-def held_by(holders: list[Holder], spec: Json) -> str:
-    """The hold's question for one job SPEC (references/host.md, "When evidence runs"): why the first
-    of HOLDERS whose round is open (`iterating`) holds it, else "". SPEC's task is asked of its own
-    quest only, and another quest's reason names that quest. Every reader that queues a job, or names
-    or holds its rerun or verify, asks this."""
-    own, mine = spec.get("quest") or "", spec.get("campaign") or ""
-    for h, pid, gate in holders:
-        same = pid == own and (not mine or h.ident == mine)
-        if why := iterating(h, pid, spec.get("task", "") if same else "", verify=gate):
-            return why if same else f"{pid}'s round: {why}"
+def own_quest(spec: Json, c: Campaign | None) -> Asker:
+    """The quest a job ran for, as (campaign, quest): `job rerun` asks as it, and aims at it."""
+    return spec.get("campaign") or (c.ident if c is not None else ""), spec.get("quest") or ""
+
+
+def held_by(holders: list[Holder], spec: Json, asker: Asker) -> str:
+    """The hold's question for one job SPEC, asked by ASKER (references/host.md, "When evidence runs"):
+    why the first of HOLDERS whose round is open (`iterating`), the asker's own first, holds it, else
+    "". SPEC's task is asked of its own quest only; a holder other than the asker is named, with its
+    campaign when that is another. Every reader that queues a job, or names or holds its rerun or
+    verify, asks this."""
+    own = own_quest(spec, None)
+    own = (own[0] or asker[0], own[1])
+    for h, pid, gate in sorted(holders, key=lambda x: (x[0].ident, x[1]) != asker):
+        if why := iterating(h, pid, spec.get("task", "") if (h.ident, pid) == own else "", verify=gate):
+            if (h.ident, pid) == asker:
+                return why
+            return f"{pid if h.ident == asker[0] else f'{Path(h.ident).name}/{pid}'}'s round: {why}"
     return ""
+
+
+PATH_TOKEN = re.compile(r"(?<![\w.~/-])~?/[^\s'\"`;|&()<>,=]+")  # an absolute or ~ path in a command
+
+
+def outside_roots(repo: str) -> list[Path]:
+    """The job store and every checkout of REPO: where a command's paths are another job's files."""
+    roots = [jobs_dir().resolve()]
+    if repo:
+        listing = git(Path(repo), "worktree", "list", "--porcelain", check=False)
+        roots += [Path(x[len("worktree ") :]).resolve() for x in listing.splitlines() if x.startswith("worktree ")]
+    return roots
+
+
+def script_digests(command: str, repo: str) -> dict[str, str]:
+    """The files a command names outside its checkout (in the job store, a checkout of REPO or the
+    user's home), each with a digest of its bytes: what an evidence job's identity adds."""
+    roots = [*outside_roots(repo), Path.home().resolve()]
+    out: dict[str, str] = {}
+    for token in dict.fromkeys(PATH_TOKEN.findall(command)):
+        path = Path(token).expanduser().resolve()
+        if path.is_file() and any(path.is_relative_to(r) for r in roots):
+            with contextlib.suppress(OSError), path.open("rb") as f:
+                digest = hashlib.file_digest(f, "sha256") if sys.version_info >= (3, 11) else hashlib.sha256(f.read())
+                out[token] = digest.hexdigest()[:24]
+    return out
+
+
+def reused_by(spec: Json, exact: bool = False) -> str:
+    """The earlier job `submit` hands back for SPEC instead of queuing one (its test, the order of
+    its `after` included), else "": the same code tree, or unless EXACT a passed twin."""
+    spec = {"refs": {}, "env": {}, "after": [], "quest": "", **spec}
+    after = sorted(spec["after"])
+    for jid in key_links(job_key(spec)):
+        old = load_job(jobs_dir() / jid)
+        st = old["state"]
+        same = sorted(old["spec"].get("after", [])) == after
+        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed"):
+            return str(old["id"])
+    twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
+    ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
+    return str(twin["id"]) if ok and twin is not None else ""
+
+
+def evidence_hold(
+    c: Campaign | None,
+    spec: Json,
+    holders: list[Holder],
+    job: Json | None = None,
+    *,
+    exact: bool = False,
+    asker: Asker | None = None,
+) -> tuple[str, str]:
+    """The one hold decision, for every entry point that queues evidence SPEC (a rerun of JOB, when
+    given) and every hint that names one, asked by ASKER (default: SPEC's own quest). What queues
+    nothing passes at any State: ("valid", head) for a passed fails-without job that still holds at
+    its quest's head, ("reused", id) for an earlier job that answers SPEC. Then HOLDERS' lifecycle
+    tables: ("held", why), else ("", "") and it queues."""
+    if job is not None and (head := still_holds(c, job)):
+        return "valid", head
+    why = held_by(holders, spec, asker or own_quest(spec, c))
+    if not why:
+        return "", ""
+    if spec.get("commit") and (old := reused_by(spec, exact)):
+        return "reused", old  # submit hands it back, so nothing queues
+    return "held", why
+
+
+def mutant_head(c: Campaign, spec: Json) -> str:
+    """The head of the quest (or live task) a fails-without job ran for, where its result may still
+    hold; a merged or dropped task's answers at the quest's head. "" when it has none."""
+    with contextlib.suppress(CampaignError, KeyError):
+        if spec.get("quest") in c.quests and spec.get("commit"):
+            repo, p = Path(spec["repo"]), c.quests[spec["quest"]]
+            branch = journal_of(p, spec["quest"], spec.get("task", ""))[1]
+            return rev(repo, branch if has_ref(repo, branch) else p["branch"])
+    return ""
+
+
+def still_holds(c: Campaign | None, job: Json) -> str:
+    """The quest head where a passed fails-without job still holds, else "": its rerun asks nothing.
+    The quest is read in the job's own campaign (its spec's), wherever the rerun runs."""
+    if not job["spec"].get("fails_without") or not fails_without_met(job):
+        return ""
+    h = campaign_at(job["spec"].get("campaign") or "", c)
+    if h is None:
+        return ""
+    head = mutant_head(h, job["spec"])
+    return head if head and mutant_holds(job, [head], h.quests.get(job["spec"].get("quest", ""))) else ""
+
+
+def job_ok_or_pending(jid: str) -> bool:
+    """Whether job JID passed or has not ended yet: a job ordered after it can still run."""
+    with contextlib.suppress(CampaignError):
+        return resolve_job(jid)["state"].get("state") not in set(TERMINAL) - {"done"}
+    return False
+
+
+def rerun_line(c: Campaign | None, spec: Json, at: str | None) -> tuple[str, Path | None, list[str]]:
+    """Where `job rerun` aims SPEC with no --commit (AT): the branch of its own quest (or live task), in
+    its own campaign, with that quest's repository and every branch its code is on (its tasks', main)."""
+    h = campaign_at(own_quest(spec, c)[0], c)
+    if at or not spec.get("quest") or h is None:
+        return "", None, []
+    with contextlib.suppress(CampaignError):
+        quest = h.quest(spec["quest"])
+        home = h.repo(quest)
+        branch = journal_of(quest, spec["quest"], spec.get("task", ""))[1]
+        branch = branch if has_ref(home, branch) else quest.get("branch", "")
+        return branch, home, [b for _, b, _, _ in branches(h, spec["quest"])] + [main_branch(home)]
+    return "", None, []
+
+
+def rerun_aim(c: Campaign | None, spec: Json, at: str | None, batch: Collection[str] = ()) -> tuple[Json, list[str]]:
+    """SPEC as `job rerun` (--commit AT) submits it: at the commit it reruns at, and without the
+    predecessors outside BATCH (the jobs rerun with it) that ended unpassed, which it returns."""
+    spec = dict(spec)
+    branch, home, _ = rerun_line(c, spec, at)
+    commit = ""
+    if branch and home is not None and not same_repo(Path(spec["repo"]), home):
+        refs = {k: dict(r) for k, r in spec.get("refs", {}).items()}
+        for r in refs.values():
+            if same_repo(Path(r["repo"]), home):  # the quest's code is a ref: move it, keep the job's commit
+                r["commit"], commit = rev(Path(r["repo"]), branch), spec["commit"]
+        spec["refs"] = refs
+        branch = ""  # the job's own repository does not hold the quest's branch
+    commit = commit or rev(Path(spec["repo"]), at or branch or "HEAD")
+    if spec.get("quest"):  # an evidence job's outside scripts as they are now
+        spec["scripts"] = script_digests(spec["cmd"], spec["repo"])
+    what, old = spec.get("what", ""), f" at {spec['commit'][:12]}"
+    ended = [x for x in spec.get("after", []) if x not in batch and not job_ok_or_pending(x)]
+    spec.update(
+        commit=commit,
+        after=[x for x in spec.get("after", []) if x not in ended],
+        cmux=os.environ.get("CMUX_WORKSPACE_ID", ""),
+        what=(what[: -len(old)] if what.endswith(old) else what) + f" at {commit[:12]}",
+    )
+    return spec, ended
+
+
+def aimed_for(c: Campaign, pid: str, spec: Json) -> str | None:
+    """The --commit a rerun of SPEC takes to run at quest PID's head: None for PID's own job (its rerun
+    aims there), else PID's branch (another quest's or campaign's job aims at its own quest)."""
+    return None if own_quest(spec, c) == (c.ident, pid) else c.quests[pid]["branch"]
+
+
+def rerun_hold(c: Campaign, job: Json, at: str | None, asker: Asker) -> tuple[str, str]:
+    """What `campaign job rerun JOB` (--commit AT) does, asked by ASKER: `evidence_hold`'s answer on
+    the spec it would submit. The hints of `status`, `land` and a task's line ask it."""
+    spec = rerun_aim(c, job["spec"], at, {job["id"]})[0]
+    return evidence_hold(c, spec, holders_of(job, c), job, asker=asker)
+
+
+def verify_spec(c: Campaign, qid: str, check: Json, commit: str) -> Json:
+    """The job `verify` queues for QID's CHECK at COMMIT (its scheduling fields aside)."""
+    return {
+        **check_spec(c.repo(c.quests[qid]), commit, check),
+        "minutes": check["minutes"],
+        "quest": qid,
+        "campaign": c.ident,
+        "what": f"{qid} {'deferred ' if check.get('later') else ''}check {check['name']} at {commit[:12]}",
+    }
+
+
+def verify_hold(
+    c: Campaign, qid: str, check: Json, commit: str, *, hold: bool = True, force: bool = False
+) -> tuple[str, str]:
+    """What `verify` (--force: FORCE) does with QID's CHECK at COMMIT before it queues: ("docs", id)
+    for a run at code that differs only in docs, then `evidence_hold` with QID's table as verify while
+    HOLD. The verify hint of `status` and `land` asks it."""
+    spec, exact = verify_spec(c, qid, check, commit), build_test(check)
+    earlier = None if force else job_at(spec, commit, exact=exact, merged=ci_covers(c) or not exact)
+    if earlier is not None and docs_note(earlier) and not earlier["state"].get("slimmed"):
+        return "docs", earlier["id"]
+    return evidence_hold(c, spec, [(c, qid, True)] if hold else [], exact=exact, asker=(c.ident, qid))
 
 
 PROOF = ("job", "artifact", "decision", "manual", "ci")  # what a criterion's evidence must be; job by default
@@ -323,12 +532,6 @@ def ci_named(c: Campaign, p: Json, commits: list[str], name: str) -> str:
             return state
         first = state if i == 0 else first
     return first
-
-
-def rerun_hint(_repo: Path, jids: Collection[str]) -> str:
-    """The command that reruns these jobs at the quest's head, where they count. A fails-without job is
-    never among them: its result holds until the code its mutation reverts changes (mutant_moved)."""
-    return f"`campaign job rerun {' '.join(jids)}`"
 
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+")

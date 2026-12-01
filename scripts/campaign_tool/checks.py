@@ -12,16 +12,14 @@ from pathlib import Path
 from style import mark, paint
 
 from .campaign import Campaign, find_campaign, migrate_parks, writing
-from .ci import ci_covers
 from .core import CI_CHECK, HEAVY, CampaignError, Json, die, jobs_dir, plural, read_json, stamp
 from .disk import disk_floor, disk_warning, prune_plan
-from .evidence import criteria_for
+from .evidence import aimed_for, criteria_for, verify_hold, verify_spec
 from .jobcmds import (
     LANDING_PRIORITY,
     PARALLEL,
     at_landing,
     ctest_warning,
-    evidence_hold,
     held,
     quest_slot,
     rerun_jobs,
@@ -30,7 +28,7 @@ from .jobs import all_jobs, load_job, matches_inputs, resolve_job, tag
 from .journals import journal_place
 from .leads import stuck_warnings
 from .repo import frozen, has_ref, main_branch, rev, same_repo
-from .reuse import build_test, check_spec, docs_note, job_at, submit
+from .reuse import build_test, docs_note, submit
 from .reviews import Gap
 from .runner import LIGHT_BUILD_JOBS, ensure_worker, reap
 from .state import branches, ci_owned, deferred, gates, locate, select, validate
@@ -144,23 +142,18 @@ def submit_checks(
         if check["cmd"].startswith(CI_CHECK):
             continue  # GitHub runs it when the branch is pushed
         spec: Json = {
-            **check_spec(repo, commit, check),
-            "minutes": check["minutes"],
-            "quest": qid,
-            "campaign": c.ident,
-            "what": f"{qid} {'deferred ' if check.get('later') else ''}check {check['name']} at {commit[:12]}",
+            **verify_spec(c, qid, check, commit),
             "slot": "" if fresh or p["risk"] == "critical" else quest_slot(c, qid, repo),
             "cmux": os.environ.get("CMUX_WORKSPACE_ID", ""),
             "priority": priority,
             "retries": 1,
         }
         exact = build_test(check)
-        earlier = None if force else job_at(spec, commit, exact=exact, merged=ci_covers(c) or not exact)
-        if earlier is not None and docs_note(earlier) and not earlier["state"].get("slimmed"):
-            print(f"{check['name']}: {earlier['id']} (reused: {docs_note(earlier)})")
-            ids.append(earlier["id"])
+        kind, why = verify_hold(c, qid, check, commit, hold=hold, force=force)
+        if kind == "docs":
+            print(f"{check['name']}: {why} (reused: {docs_note(load_job(jobs_dir() / why))})")
+            ids.append(why)
             continue
-        kind, why = evidence_hold(c, spec, [(c, qid, True)] if hold else [], exact=exact)
         if kind == "held":
             print(f"{check['name']}: {held(why)}")
             continue
@@ -189,7 +182,10 @@ def landing_reruns(c: Campaign, pid: str) -> tuple[str, set[str], set[str]]:
     stale = [jid for g in gaps for jid in g.jobs if not resolve_job(jid)["spec"].get("fails_without")]  # no mutant here
     since = time.time()
     try:
-        reruns = rerun_jobs(stale, c=c, hold=False) if stale else []
+        aims: dict[str | None, list[str]] = {}  # each at its --commit, as the stale gap names it (`aimed_for`)
+        for jid in stale:
+            aims.setdefault(aimed_for(c, pid, resolve_job(jid)["spec"]), []).append(jid)
+        reruns = [x for at, jids in aims.items() for x in rerun_jobs(jids, at, c=c, hold=False)]
         checks = submit_checks(c, pid, gates(p), rev(c.repo(p), p["branch"]), priority=LANDING_PRIORITY)
     except CampaignError as e:
         return f"\n  its landing jobs were not queued: {e}", set(), set()
@@ -200,7 +196,7 @@ def landing_reruns(c: Campaign, pid: str) -> tuple[str, set[str], set[str]]:
     return f"\n  queued at landing priority {LANDING_PRIORITY}: {'; '.join(said)}" if said else "", set(stale), names
 
 
-HINT = re.compile(r":? \(?`campaign [^`]*`\)?")  # a gap's command, which `land` ran itself
+HINT = re.compile(r"[:;]? \(?`campaign [^`]*`\)?")  # a gap's commands, which `land` ran itself
 HELD = re.compile(
     r"(?::|;| \() ?(?:reruns of [^:]* |verify )held: .*$", re.S
 )  # a held gap's why, which `land` ran past

@@ -14,15 +14,30 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from .ci import check_evidence, ci_carried, ci_covers, ci_gate
-from .core import FAILED, CampaignError, Json, csv, die, git, jobs_dir, plural, section, table_cells, warm_fingerprint
+from .core import (
+    CI_CHECK,
+    FAILED,
+    CampaignError,
+    Json,
+    csv,
+    die,
+    git,
+    jobs_dir,
+    plural,
+    section,
+    table_cells,
+    warm_fingerprint,
+)
 from .evidence import (
+    aimed_for,
     criteria_evidence,
     evidence_shape,
-    held_by,
-    holders_of,
     job_problem,
-    rerun_hint,
+    journal_of,
+    own_quest,
+    rerun_hold,
     unmet_why,
+    verify_hold,
 )
 from .jobs import job_summary, load_job, quest_jobs
 from .journals import id_ranges, journal_gaps, journal_state, journals_at, landing_journals
@@ -305,15 +320,16 @@ def landing_gap_kinds(
             )
         )
     stale = sorted({w.split()[0] for x in unproven for e in rows[x] for w in e["why"] if w.endswith("ran other code")})
-    if stale:  # each job's hint is what its own rerun's hold answers (`held_by`)
+    stale = [x for x in stale if not live_task_job(c, pid, load_job(jobs_dir() / x)["spec"])]  # its task's line
+    if stale:  # each job's hint is what its own rerun answers, asked by this quest (`rerun_hold`)
         gaps.append(
-            Gap("stale", f"evidence jobs ran other code than {target[:12]}: {rerun_hints(c, stale)}", tuple(stale))
+            Gap("stale", f"evidence jobs ran other code than {target[:12]}: {rerun_hints(c, pid, stale)}", tuple(stale))
         )
     for missing in check_evidence(c, p, target, ci=ci and ci_covers(c))[0]:
         name, _, why = missing.partition(": ")
-        hold = held_by([(c, pid, True)], {"quest": pid, "campaign": c.ident})
-        hint = f"verify held: {hold}" if hold else f"`campaign verify {pid}`"
-        gaps.append(Gap("check", f"check {name} is not green at {target[:12]}: {why} ({hint})"))
+        check = next((x for x in p["checks"] if x["name"] == name), None)
+        hint = verify_hint(c, pid, check) if check and not check["cmd"].startswith(CI_CHECK) else ""
+        gaps.append(Gap("check", f"check {name} is not green at {target[:12]}: {why}" + (f" ({hint})" if hint else "")))
     gaps += [Gap("review", x) for x in review_gaps(c, pid, target, main_head)] if final else []
     if ci and c.state.get("ci") == "github":
         gate = ci_gate(c, p, target)
@@ -323,17 +339,36 @@ def landing_gap_kinds(
     return gaps
 
 
-def rerun_hints(c: Campaign, jids: list[str]) -> str:
-    """What reruns JIDS, each by its own hold (`held_by`): the command for those that queue, then each
-    reason's held jobs."""
+def live_task_job(c: Campaign, pid: str, spec: Json) -> bool:
+    """Whether SPEC is a job of PID's live task: it answers to the task's line until the task merges."""
+    return own_quest(spec, c) == (c.ident, pid) and journal_of(c.quests[pid], pid, spec.get("task", ""))[0] != pid
+
+
+def rerun_hints(c: Campaign, pid: str, jids: list[str]) -> str:
+    """What reruns JIDS at quest PID's head, each as `job rerun` answers it asked by PID (`rerun_hold`):
+    PID's own jobs by their command, another quest's or campaign's with --commit PID's branch, then
+    each reason's held jobs. A rerun an earlier job answers (reused) is named: it hands that job back."""
+    aims: dict[str, list[str]] = {}
     held: dict[str, list[str]] = {}
     for jid in jids:
         job = load_job(jobs_dir() / jid)
-        held.setdefault(held_by(holders_of(job, c), job["spec"]), []).append(jid)
-    free = held.pop("", [])
+        at = aimed_for(c, pid, job["spec"])
+        kind, why = rerun_hold(c, job, at, (c.ident, pid))
+        if kind == "held":
+            held.setdefault(why, []).append(jid)
+        else:
+            aims.setdefault(f" --commit {at}" if at else "", []).append(jid)
     return "; ".join(
-        [rerun_hint(c.home, free)] * bool(free) + [f"reruns of {' '.join(j)} held: {w}" for w, j in held.items()]
+        [f"`campaign job rerun {' '.join(j)}{a}`" for a, j in aims.items()]
+        + [f"reruns of {' '.join(j)} held: {w}" for w, j in held.items()]
     )
+
+
+def verify_hint(c: Campaign, pid: str, check: Json) -> str:
+    """What `campaign verify PID` does with CHECK at PID's head (`verify_hold`): held, or its command."""
+    p = c.quests[pid]
+    kind, why = verify_hold(c, pid, check, rev(c.repo(p), p["branch"]))
+    return f"verify held: {why}" if kind == "held" else f"`campaign verify {pid}`"
 
 
 def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]:
@@ -454,8 +489,9 @@ def task_gaps(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[str]:
         with contextlib.suppress(CampaignError, KeyError):
             twin = job_at(j["spec"], head, merged=True, files=p["files"])
         state = twin["state"].get("state") if twin else None
-        rerun = twin or j  # the job the hint reruns, held by its own hold (`held_by`)
-        hold = held_by(holders_of(rerun, c), rerun["spec"])
+        rerun = twin or j  # the job the hint reruns, as its rerun answers (`rerun_hold`)
+        kind, hold = rerun_hold(c, rerun, None, (c.ident, pid))
+        hold = hold if kind == "held" else ""
         if twin is None:
             gaps.append(
                 f"{j['id']} ran other code than {head[:12]}: "

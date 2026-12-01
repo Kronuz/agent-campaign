@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -20,7 +19,6 @@ from .core import (
     LIGHT_RUN,
     LONG_RUN,
     SHORT_RUN,
-    TERMINAL,
     CampaignError,
     Json,
     csv,
@@ -34,15 +32,16 @@ from .core import (
     write_json,
 )
 from .evidence import (
+    PATH_TOKEN,
     READY,
-    Holder,
-    campaign_at,
     criteria_for,
-    fails_without_met,
-    held_by,
+    evidence_hold,
     holders_of,
-    journal_of,
-    mutant_holds,
+    outside_roots,
+    own_quest,
+    rerun_aim,
+    rerun_line,
+    script_digests,
 )
 from .jobs import (
     FAILS_WITHOUT,
@@ -50,19 +49,17 @@ from .jobs import (
     attempt_dir,
     claim,
     finish,
-    job_key,
-    key_links,
     load_job,
     matches_inputs,
     resolve_job,
     tag,
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
-from .repo import ancestor, changed, ever_on, frozen, has_ref, is_meta, main_branch, rev, same_repo, toplevel
-from .reuse import job_at, submit, supersede
+from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
+from .reuse import submit, supersede
 from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
 from .runner import ensure_worker, reap, spawn
-from .state import branches, campaigns
+from .state import campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
 from .worker import slot_cores
@@ -114,18 +111,6 @@ def parse_ref(top: Path, item: str) -> tuple[str, Json]:
     return name, {"repo": str(repo), "commit": rev(repo, ref if at and Path(where).is_dir() else value)}
 
 
-PATH_TOKEN = re.compile(r"(?<![\w.~/-])~?/[^\s'\"`;|&()<>,=]+")  # an absolute or ~ path in a command
-
-
-def outside_roots(repo: str) -> list[Path]:
-    """The job store and every checkout of REPO: where a command's paths are another job's files."""
-    roots = [jobs_dir().resolve()]
-    if repo:
-        listing = git(Path(repo), "worktree", "list", "--porcelain", check=False)
-        roots += [Path(x[len("worktree ") :]).resolve() for x in listing.splitlines() if x.startswith("worktree ")]
-    return roots
-
-
 def outside_inputs(command: str, repo: str) -> list[str]:
     """Paths in a command into another job's files or a checkout of its repository: inputs that are
     not part of the job's identity, so a rerun at the same code may see different files."""
@@ -138,20 +123,6 @@ def outside_inputs(command: str, repo: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def script_digests(command: str, repo: str) -> dict[str, str]:
-    """The files a command names outside its checkout (in the job store, a checkout of REPO or the
-    user's home), each with a digest of its bytes: what an evidence job's identity adds."""
-    roots = [*outside_roots(repo), Path.home().resolve()]
-    out: dict[str, str] = {}
-    for token in dict.fromkeys(PATH_TOKEN.findall(command)):
-        path = Path(token).expanduser().resolve()
-        if path.is_file() and any(path.is_relative_to(r) for r in roots):
-            with contextlib.suppress(OSError), path.open("rb") as f:
-                digest = hashlib.file_digest(f, "sha256") if sys.version_info >= (3, 11) else hashlib.sha256(f.read())
-                out[token] = digest.hexdigest()[:24]
-    return out
-
-
 def held(why: str, force: str = "pass --force") -> str:
     """What a hold says: why nothing was queued, and the two ways to release it, for the contributor
     and the lead alike."""
@@ -159,39 +130,6 @@ def held(why: str, force: str = "pass --force") -> str:
         f"held: {why}. Evidence runs once per round: the contributor iterates in its worktree under `quiet "
         f"light`, then commits State {READY} at the head; or {force}"
     )
-
-
-def reused_by(spec: Json, exact: bool = False) -> str:
-    """The earlier job `submit` hands back for SPEC instead of queuing one (its test, the order of
-    its `after` included), else "": the same code tree, or unless EXACT a passed twin."""
-    spec = {"refs": {}, "env": {}, "after": [], "quest": "", **spec}
-    after = sorted(spec["after"])
-    for jid in key_links(job_key(spec)):
-        old = load_job(jobs_dir() / jid)
-        st = old["state"]
-        same = sorted(old["spec"].get("after", [])) == after
-        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed"):
-            return str(old["id"])
-    twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
-    ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
-    return str(twin["id"]) if ok and twin is not None else ""
-
-
-def evidence_hold(
-    c: Campaign | None, spec: Json, holders: list[Holder], job: Json | None = None, *, exact: bool = False
-) -> tuple[str, str]:
-    """The one hold decision, for every entry point that queues evidence SPEC (a rerun of JOB, when
-    given). What queues nothing passes at any State: ("valid", head) for a passed fails-without job
-    that still holds at its quest's head, ("reused", id) for an earlier job that answers SPEC. Then
-    HOLDERS' lifecycle tables: ("held", why), else ("", "") and it queues."""
-    if job is not None and (head := still_holds(c, job)):
-        return "valid", head
-    why = held_by(holders, spec)
-    if not why:
-        return "", ""
-    if spec.get("commit") and (old := reused_by(spec, exact)):
-        return "reused", old  # submit hands it back, so nothing queues
-    return "held", why
 
 
 SUBMIT_FLAGS = (
@@ -339,7 +277,8 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
             )
     if ids and not spec.get("commit"):
         die("an unversioned job is never evidence: drop --for")
-    kind, why = evidence_hold(c, spec, [(c, a.quest, False)] if c is not None and ids and not a.force else [])
+    holders = [(c, a.quest, False)] if c is not None and ids and not a.force else []
+    kind, why = evidence_hold(c, spec, holders, asker=(c.ident if c is not None else "", a.quest or ""))
     if kind == "held":
         print(f"campaign: --for {','.join(ids)} {held(why)}", file=sys.stderr)
         return 1
@@ -494,13 +433,6 @@ def cmd_message(a: argparse.Namespace) -> int:
     return 0
 
 
-def job_ok_or_pending(jid: str) -> bool:
-    """Whether job JID passed or has not ended yet: a job ordered after it can still run."""
-    with contextlib.suppress(CampaignError):
-        return resolve_job(jid)["state"].get("state") not in set(TERMINAL) - {"done"}
-    return False
-
-
 LANDING_PRIORITY = 3  # a landing quest's reruns at a merge from main: above gate checks (2), so it never chases main
 
 
@@ -570,29 +502,6 @@ def held_rerun(job: Json, why: str, gate: bool) -> str:
     return f"{job['id']} {what}: {held(why, force)}"
 
 
-def mutant_head(c: Campaign, spec: Json) -> str:
-    """The head of the quest (or live task) a fails-without job ran for, where its result may still
-    hold; a merged or dropped task's answers at the quest's head. "" when it has none."""
-    with contextlib.suppress(CampaignError, KeyError):
-        if spec.get("quest") in c.quests and spec.get("commit"):
-            repo, p = Path(spec["repo"]), c.quests[spec["quest"]]
-            branch = journal_of(p, spec["quest"], spec.get("task", ""))[1]
-            return rev(repo, branch if has_ref(repo, branch) else p["branch"])
-    return ""
-
-
-def still_holds(c: Campaign | None, job: Json) -> str:
-    """The quest head where a passed fails-without job still holds, else "": its rerun asks nothing.
-    The quest is read in the job's own campaign (its spec's), wherever the rerun runs."""
-    if not job["spec"].get("fails_without") or not fails_without_met(job):
-        return ""
-    h = campaign_at(job["spec"].get("campaign") or "", c)
-    if h is None:
-        return ""
-    head = mutant_head(h, job["spec"])
-    return head if head and mutant_holds(job, [head], h.quests.get(job["spec"].get("quest", ""))) else ""
-
-
 def rerun_jobs(
     jobs: list[str], at: str | None = None, minutes: int | None = None, c: Campaign | None = None, *, hold: bool = True
 ) -> list[str]:
@@ -628,51 +537,14 @@ def rerun_jobs(
         if not spec.get("commit"):
             die(f"{jid} is unversioned: submit it again")
 
-    def quest_code(spec: Json) -> tuple[str, Path | None, list[str]]:
-        """The quest's branch, its repository and every branch its code is on (its tasks', main)."""
-        if at or not spec.get("quest") or c is None:
-            return "", None, []
-        with contextlib.suppress(CampaignError):
-            quest = c.quest(spec["quest"])
-            home = c.repo(quest)
-            branch = journal_of(quest, spec["quest"], spec.get("task", ""))[1]
-            branch = branch if has_ref(home, branch) else quest.get("branch", "")
-            return branch, home, [b for _, b, _, _ in branches(c, spec["quest"])] + [main_branch(home)]
-        return "", None, []
-
-    def aimed(spec: Json) -> tuple[Json, list[str]]:
-        """SPEC at the commit it reruns at, and the predecessors that ended unpassed, which it drops."""
-        spec = dict(spec)
-        branch, home, _ = quest_code(spec)
-        commit = ""
-        if branch and home is not None and not same_repo(Path(spec["repo"]), home):
-            refs = {k: dict(r) for k, r in spec.get("refs", {}).items()}
-            for r in refs.values():
-                if same_repo(Path(r["repo"]), home):  # the quest's code is a ref: move it, keep the job's commit
-                    r["commit"], commit = rev(Path(r["repo"]), branch), spec["commit"]
-            spec["refs"] = refs
-            branch = ""  # the job's own repository does not hold the quest's branch
-        commit = commit or rev(Path(spec["repo"]), at or branch or "HEAD")
-        if spec.get("quest"):  # an evidence job's outside scripts as they are now
-            spec["scripts"] = script_digests(spec["cmd"], spec["repo"])
-        what, old = spec.get("what", ""), f" at {spec['commit'][:12]}"
-        ended = [x for x in spec.get("after", []) if x not in found and not job_ok_or_pending(x)]
-        spec.update(
-            commit=commit,
-            after=[x for x in spec.get("after", []) if x not in ended],
-            cmux=os.environ.get("CMUX_WORKSPACE_ID", ""),
-            what=(what[: -len(old)] if what.endswith(old) else what) + f" at {commit[:12]}",
-        )
-        return spec, ended
-
-    aims = {jid: aimed(specs[jid]) for jid in order}
+    aims = {jid: rerun_aim(c, specs[jid], at, found) for jid in order}
     known: dict[str, str] = {}  # what each rerun's id will be, where the hold already knows it
     refused: list[str] = []
     for jid in order:  # every job passes the hold before any is queued
         spec = aims[jid][0]
         after = [known.get(x, "(new)") if x in found else x for x in spec["after"]]
         holders = holders_of(found[jid], c) if hold else []
-        kind, said = evidence_hold(c, {**spec, "after": after}, holders, found[jid])
+        kind, said = evidence_hold(c, {**spec, "after": after}, holders, found[jid], asker=own_quest(spec, c))
         if kind == "valid":
             print(f"{jid} still holds at {said[:12]}: the code its mutation reverts is unchanged, so it stays evidence")
             known[jid] = jid
@@ -691,7 +563,7 @@ def rerun_jobs(
         )
     for jid in order:  # every job is checked before any is queued
         spec = specs[jid]
-        branch, home, lines = quest_code(spec)
+        branch, home, lines = rerun_line(c, spec, at)
         if not branch or home is None:
             continue
         mine = same_repo(Path(spec["repo"]), home)
@@ -715,7 +587,7 @@ def rerun_jobs(
     ids: list[str] = []
     for jid in order:
         spec, ended = aims[jid]
-        home = quest_code(spec)[1]
+        home = rerun_line(c, spec, at)[1]
         for x in ended:  # a predecessor that ended unpassed would skip the rerun again
             print(f"{jid}: no longer after {x}, which ended {resolve_job(x)['state'].get('state')}")
         spec["after"] = [renamed.get(x, x) for x in spec["after"]]
