@@ -264,13 +264,17 @@ class Plan(unittest.TestCase):
 
     def test_due_drains_build_together_while_the_first_waits(self) -> None:
         """Once drains are due, each one's build is claimed beside the claimed drain's wait, so the due
-        drains run back to back instead of one build per turn."""
+        drains run back to back instead of one build per turn: a build that ends before the light job the
+        drain waits for (2 of its 9 minutes, as the build last took); a longer one waits for the drain."""
         first = self.job(1, "exclusive", "running", NOW - 3600, phase="built", claimed=NOW - 60)
         due = [self.job(n, "exclusive", "queued", NOW - 3600) for n in (2, 3)]
         light = self.job(4, "light", "running", NOW - 3600, claimed=NOW - 60, started=NOW - 60)
         for d in (first, *due):
             d["spec"]["build"] = "make"
-        self.assertEqual(self.started(first, *due, light), [d["id"] for d in due])
+        before = self.job(5, "light", "done", NOW - 7200, claimed=NOW - 7200, started=NOW - 7200, ended=NOW - 7080)
+        before["spec"]["cmd"] = "make"
+        self.assertEqual(self.started(first, *due, light, before), [d["id"] for d in due])
+        self.assertEqual(self.started(first, *due, light), [])
 
     def test_one_drain_is_claimed_at_a_time(self) -> None:
         """Two drains with builds in a lull: the first's build is claimed, the second stays queued until the
