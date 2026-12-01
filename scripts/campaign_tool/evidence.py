@@ -159,11 +159,10 @@ def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
         return c
     if not ident:
         return None
-    try:
+    now = (0, 0, 0)
+    with contextlib.suppress(OSError):
         st = (Path(ident) / "state.json").stat()
         now = (st.st_mtime_ns, st.st_size, st.st_ino)
-    except OSError:
-        now = (0, 0, 0)
     if ident not in _campaigns or _campaigns[ident][0] != now:
         from .campaign import Campaign  # noqa: PLC0415  # campaign.py is below this module (docs/source-layout.md)
 
@@ -341,6 +340,8 @@ def rerun_aim(c: Campaign | None, spec: Json, at: str | None, batch: Collection[
         spec["refs"] = refs
         branch = ""  # the job's own repository does not hold the quest's branch
     commit = commit or rev(Path(spec["repo"]), at or branch or "HEAD")
+    if (mine := rerun_asker(c, spec, at)) != own_quest(spec, c):  # --commit names a quest's line: it runs for it
+        spec.update(campaign=mine[0], quest=mine[1], task="")
     if spec.get("quest"):  # an evidence job's outside scripts as they are now
         spec["scripts"] = script_digests(spec["cmd"], spec["repo"])
     what, old = spec.get("what", ""), f" at {spec['commit'][:12]}"
@@ -368,9 +369,8 @@ def rerun_asker(c: Campaign | None, spec: Json, at: str | None) -> Asker:
 
 
 def rerun_hold(c: Campaign, job: Json, at: str | None) -> tuple[str, str]:
-    """What `campaign job rerun JOB` (--commit AT) does: `evidence_hold`'s answer on the spec it would
-    submit, asked as the quest it runs for (`rerun_asker`). The hints of `status`, `land` and a
-    task's line ask it."""
+    """What `campaign job rerun JOB` (--commit AT) does: `evidence_hold` on the spec it submits, asked as
+    the quest it runs for (`rerun_asker`). The hints of `status`, `land` and a task's line ask it."""
     spec = rerun_aim(c, job["spec"], at, {job["id"]})[0]
     return evidence_hold(c, spec, holders_of(job, c), job, asker=rerun_asker(c, job["spec"], at))
 
@@ -522,7 +522,7 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
             return "" if held else stale_mutant(job, commits, quest)
         for commit in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                twin = job_at(job["spec"], commit, merged=True)
+                twin = job_at(job["spec"], commit, merged=True, files=(quest or {}).get("files"))
                 if twin and twin["state"].get("state") == "done":
                     return ""
         return f"{jid} ran other code"
@@ -848,7 +848,7 @@ def tagged_row(
         twin = None
         for k in commits if mine else []:
             with contextlib.suppress(CampaignError, KeyError):
-                found = job_at(j["spec"], k, merged=True)
+                found = job_at(j["spec"], k, merged=True, files=(quest or {}).get("files"))
                 twin = twin or (found if found and found["state"].get("state") == "done" else None)
         state = j["state"].get("state")
         if twin is not None:

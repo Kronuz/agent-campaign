@@ -844,7 +844,7 @@ class Askers(CampaignCase):
         return self.ok(self.home, "status", pid).out + "\n" + self.run_cli(self.home, "land", pid).text
 
     def stale(self, shown: str) -> str:
-        return next((x.strip() for x in shown.splitlines() if "evidence jobs ran other code" in x), "")
+        return next((x.strip(" -") for x in shown.splitlines() if "evidence jobs ran other code" in x), "")
 
     def hinted(self, shown: str, jid: str) -> str:
         """What the stale gap says of JID: its command (with any --commit), "held: <why>", else ""."""
@@ -961,7 +961,7 @@ class Askers(CampaignCase):
         hint = self.hinted(self.shown("qb"), shared)
         self.assertEqual(hint, f"campaign job rerun {shared} --commit quest/two/qb")
         kind, said = self.follow(hint)
-        self.assertEqual((kind, said.split()[-1]), ("queued", head))
+        self.assertEqual((kind, said.split()[-1]), ("queued", self.git(self.home, "rev-parse", "quest/two/qb")[:12]))
         self.ok(self.home, "wait", said.split()[0], "--timeout", "90", timeout=120)
         self.assertTrue(self.met("qb"))
 
@@ -1096,7 +1096,7 @@ class Askers(CampaignCase):
         self.verified("b")
         self.commit(self.home, {"b/main.py": "Y = 1\n"})
         refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
-        queued = re.search(r"queued at landing priority 3: reruns (\S+)", refused.text)
+        queued = re.search(rf"queued at landing priority 3: reruns ({ID})", refused.text)
         assert queued is not None, refused.text
         spec = json.loads((self.root / "jobs" / queued[1] / "spec.json").read_text())
         self.assertEqual(spec["commit"], self.git(self.home, "rev-parse", "quest/demo/b"))
