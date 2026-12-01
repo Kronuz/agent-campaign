@@ -24,7 +24,7 @@ from harness import alone, scratch
 
 QUIET = Path(__file__).resolve().parent.parent / "scripts" / "quiet.py"
 LINUX = sys.platform == "linux"
-NCPU = os.cpu_count() or 1
+NCPU = quiet.NCPU  # the host's, as quiet reads it
 HANG = 120  # seconds that end a hung test only: under load, starved quiet processes take tens
 
 

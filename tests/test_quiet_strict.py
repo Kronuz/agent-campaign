@@ -5,8 +5,11 @@ One test per state, each on both hosts (the journal's lifecycle table)."""
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -154,6 +157,59 @@ class StrictByHost(unittest.TestCase):
             quiet.write_hold("L", 10, "a build", 0, "light")
             quiet.append(quiet.DIR / "L", "pausable=1")
             self.assertEqual(self.strict(), (("", "1"), ""))
+
+
+QUIET = Path(quiet.__file__).resolve()
+CHILD = "import sys; sys.path.insert(0, sys.argv[1]); import quiet; quiet.PIN = 'affinity'; print(quiet.NCPU, quiet.strict_set(False, {}))"
+
+
+class HostKindInputs(unittest.TestCase):
+    """The host kind (NCPU, PIN, strict_set) reads the host only, and QUIET_STRICT_CPUS: no other
+    environment, PATH or interpreter option a job carries changes what its quiet answers."""
+
+    def test_a_cpu_count_setting_leaves_the_host_kind_alone(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k not in ("QUIET_STRICT_CPUS", "PYTHON_CPU_COUNT")}
+        with mock.patch.object(quiet, "PIN", "affinity"):
+            host = f"{quiet.NCPU} {quiet.strict_set(False, {})}".strip()
+        cases: list[tuple[str, list[str], dict[str, str]]] = [
+            ("PYTHON_CPU_COUNT=1", [], {"PYTHON_CPU_COUNT": "1"}),  # 3.13+ reads both into os.cpu_count
+            ("-X cpu_count=1", ["-X", "cpu_count=1"], {}),
+            ("PATH empty", [], {"PATH": ""}),
+        ]
+        for how, flags, extra in cases:
+            with self.subTest(how):
+                argv = [sys.executable, *flags, "-c", CHILD, str(QUIET.parent)]
+                out = subprocess.run(argv, env={**env, **extra}, capture_output=True, text=True, check=True).stdout
+                self.assertEqual(out.strip(), host)
+
+    def test_freebsds_pin_is_its_cpuset_by_path(self) -> None:
+        for there, which in ((True, None), (False, "/usr/local/bin/cpuset")):
+            with self.subTest(usr_bin_cpuset=there, on_path=which):
+                spec = importlib.util.spec_from_file_location("quiet_on_freebsd", QUIET)
+                assert spec is not None and spec.loader is not None
+                module = importlib.util.module_from_spec(spec)
+                with contextlib.ExitStack() as stack:  # no parenthesized `with` on 3.9
+                    stack.enter_context(mock.patch.object(sys, "platform", "freebsd14"))
+                    cpuset = {"/usr/bin/cpuset"} if there else set()
+                    stack.enter_context(mock.patch("os.path.exists", mock.Mock(side_effect=cpuset.__contains__)))
+                    stack.enter_context(mock.patch("shutil.which", mock.Mock(return_value=which)))
+                    spec.loader.exec_module(module)
+                self.assertEqual(module.PIN, "cpuset" if there else "")
+
+    def test_a_cpuset_command_runs_by_path(self) -> None:
+        ran: list[list[str]] = []
+
+        def spawn(cmd: list[str], group: bool) -> subprocess.Popen[bytes]:
+            ran.append(cmd)
+            raise FileNotFoundError(cmd[0])
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(quiet, "PIN", "cpuset"))
+            stack.enter_context(mock.patch.object(quiet, "spawn", spawn))
+            stack.enter_context(mock.patch.dict(os.environ, {"PATH": ""}))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            quiet.execute(["true"], name="S", minutes=1, light=False, cpus="2,3", deadline=None)
+        self.assertEqual(ran, [["/usr/bin/cpuset", "-l", "2,3", "true"]])
 
 
 if __name__ == "__main__":

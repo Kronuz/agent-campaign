@@ -131,7 +131,17 @@ def env(name: str, default: str) -> str:
 
 
 DIR = Path(env("QUIET_DIR", str(Path.home() / ".scratch" / "quiet")))
-NCPU = os.cpu_count() or 4
+
+
+def online_cpus() -> int:
+    """The host's online CPUs: sysconf, which no environment or -X option changes (os.cpu_count
+    reads PYTHON_CPU_COUNT on 3.13+), so every quiet and the worker read one host."""
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        return max(os.sysconf("SC_NPROCESSORS_ONLN"), 1)
+    return os.cpu_count() or 4
+
+
+NCPU = online_cpus()
 QUARTER = max(NCPU // 4, 1)
 MINUTE = float(env("QUIET_MINUTE", "60"))  # seconds per minute; tests shorten it
 KILL = env("QUIET_KILL", "0") == "1"
@@ -145,11 +155,12 @@ SUFFIXES = (".tmp", ".pending", ".starving")
 # 7-8% (Intel) and 5-10% (Apple Silicon) of CPU-bound timing at nice 19 or background QoS alike,
 # and nothing when SIGSTOPped, and the heat they make throttles it, so a strict hold there drains
 # light work as an exclusive one does (or pauses light holds).
+CPUSET = "/usr/bin/cpuset"  # FreeBSD's, by its path: PATH is a job's, not the host's
 PIN = (
     "affinity"
     if sys.platform == "linux"
     else "cpuset"
-    if sys.platform.startswith("freebsd") and shutil.which("cpuset")
+    if sys.platform.startswith("freebsd") and os.path.exists(CPUSET)
     else ""
 )
 
@@ -1092,7 +1103,7 @@ def execute(
     if light:
         os.nice(19)
     if cpus and PIN == "cpuset":
-        cmd = ["cpuset", "-l", cpus, *cmd]
+        cmd = [CPUSET, "-l", cpus, *cmd]
     elif cpus:
         set_affinity(0, expand(cpus))
     group = deadline is not None
