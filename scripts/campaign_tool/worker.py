@@ -13,7 +13,7 @@ import signal
 import statistics
 import sys
 import time
-from collections import Counter
+from collections import ChainMap, Counter
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -42,9 +42,13 @@ def run_kind(spec: Json) -> tuple[str, str, str]:
 
 def drains(job: Json) -> bool:
     """A job whose hold waits for every light hold and blocks new ones while it waits: an exclusive
-    one, and a strict one where quiet can't give it cores of its own (`quiet.splits_cores`)."""
-    level = job["spec"].get("level")
-    return level == "exclusive" or (level == "strict" and not quiet.splits_cores())
+    one, and a strict one where its quiet, under its own --env over the worker's, can't give it cores
+    of its own (`quiet.splits_cores`)."""
+    spec = job["spec"]
+    level = spec.get("level")
+    return level == "exclusive" or (
+        level == "strict" and not quiet.splits_cores(ChainMap(spec.get("env") or {}, os.environ))
+    )
 
 
 def window_info() -> Json:

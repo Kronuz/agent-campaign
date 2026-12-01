@@ -30,7 +30,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from types import FrameType
 from typing import NamedTuple
@@ -192,8 +192,10 @@ def set_affinity(pid: int, cpus: Collection[int]) -> None:
         os.sched_setaffinity(pid, cpus)
 
 
+@functools.cache
 def core_set() -> str:
-    """The default strict set: the upper half of the physical cores, SMT siblings together."""
+    """The default strict set: the upper half of the physical cores, SMT siblings together (the host's
+    topology, read once per process)."""
     p_cores: set[int] | None = None
     with contextlib.suppress(OSError):
         p_cores = set(expand(Path("/sys/devices/cpu_core/cpus").read_text().strip()))  # hybrid: P-cores only
@@ -209,20 +211,20 @@ def core_set() -> str:
     return ",".join(ordered[len(ordered) // 2 :])
 
 
-def strict_set(exclusive: bool) -> str:
-    """The cores a strict hold would use; empty when not partitioning."""
+def strict_set(exclusive: bool, environ: Mapping[str, str] | None = None) -> str:
+    """The cores a strict hold would use under ENVIRON (default this process's); empty when not
+    partitioning."""
     if exclusive or not PIN or NCPU < 2:
         return ""
-    s = env("QUIET_STRICT_CPUS", "") or core_set()
+    s = (os.environ if environ is None else environ).get("QUIET_STRICT_CPUS") or core_set()
     rest = complement(s)
     return s if rest and rest != complement("") else ""
 
 
-@functools.cache
-def splits_cores() -> bool:
-    """Whether a strict hold gets cores of its own here; where it can't, it drains light work as an
-    exclusive hold does. The worker's plan reads this too, once per process."""
-    return bool(strict_set(False))
+def splits_cores(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether a strict hold run under ENVIRON (default this process's) gets cores of its own; where it
+    can't, it drains light work as an exclusive hold does. The worker asks with each job's environment."""
+    return bool(strict_set(False, environ))
 
 
 # Hold files

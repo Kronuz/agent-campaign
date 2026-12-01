@@ -40,18 +40,14 @@ class StrictByHost(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("QUIET_PAUSE", None)
-        quiet.splits_cores.cache_clear()
-        self.addCleanup(quiet.splits_cores.cache_clear)
 
     @contextlib.contextmanager
     def host(self, kind: str) -> Iterator[None]:
         """KIND's host, its quiet directory emptied first."""
         for path in quiet.DIR.iterdir():
             path.unlink()
-        quiet.splits_cores.cache_clear()
         with self.subTest(host=kind), mock.patch.object(quiet, "PIN", "affinity" if kind == "split" else ""):
             yield
-        quiet.splits_cores.cache_clear()
 
     def light(self, name: str = "N") -> tuple[tuple[str, str] | None, str]:
         """A light request's answer: its cores ("" for every core), or None and why it waits."""

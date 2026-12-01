@@ -30,7 +30,9 @@ class Batches(unittest.TestCase):
         for patch in (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(os, "cpu_count", lambda: 16),
-            mock.patch.object(quiet, "splits_cores", lambda: True),  # strict jobs keep a heavy slot beside light work
+            mock.patch.object(
+                quiet, "splits_cores", lambda environ=None: True
+            ),  # strict jobs keep a heavy slot beside light work
         ):
             patch.start()
             self.addCleanup(patch.stop)  # 8 light slots, 4 beside a heavy job

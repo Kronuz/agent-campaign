@@ -120,7 +120,7 @@ class StrictDrain(unittest.TestCase):
 
     @contextlib.contextmanager
     def host(self, kind: str) -> Iterator[None]:
-        with self.subTest(host=kind), mock.patch.object(quiet, "splits_cores", lambda: kind == "split"):
+        with self.subTest(host=kind), mock.patch.object(quiet, "splits_cores", lambda environ=None: kind == "split"):
             yield
 
     def job(self, n: int, level: str, submitted: float, **state: Any) -> dict[str, Any]:
@@ -149,6 +149,30 @@ class StrictDrain(unittest.TestCase):
                 self.assertTrue(self.module.drains(self.job(2, "exclusive", NOW)))
                 self.assertFalse(self.module.drains(self.job(3, "light", NOW)))
         self.assertIs(self.module.worker.quiet, quiet)  # the module quiet runs as, not a copy
+
+    def test_a_strict_jobs_own_env_decides_as_its_quiet_will(self) -> None:
+        """C2: on a host that splits cores (a faked 4-CPU Linux, strict set 2,3), a strict job submitted with
+        --env QUIET_STRICT_CPUS naming every CPU drains in its own quiet, so plan counts it a drain and does
+        not admit it beside running light work; one whose env names a split set where the worker's names
+        every CPU does not drain. Worker and job agree in each case."""
+        none: dict[str, str] = {}
+        cases = (
+            (none, {"QUIET_STRICT_CPUS": "0-3"}, True),
+            ({"QUIET_STRICT_CPUS": "0-3"}, {"QUIET_STRICT_CPUS": "2,3"}, False),
+        )
+        with contextlib.ExitStack() as host:  # a faked 4-CPU Linux, strict set 2,3
+            for name, value in (("PIN", "affinity"), ("NCPU", 4), ("core_set", lambda: "2,3")):
+                host.enter_context(mock.patch.object(quiet, name, value))
+            for worker_env, job_env, drained in cases:
+                with self.subTest(worker=worker_env, job=job_env), mock.patch.dict(os.environ, worker_env):
+                    if not worker_env:
+                        os.environ.pop("QUIET_STRICT_CPUS", None)
+                    built = self.built(1, NOW - 7200)
+                    built["spec"]["env"] = job_env
+                    self.assertEqual(not quiet.strict_set(False, {**os.environ, **job_env}), drained)  # its quiet
+                    self.assertEqual(self.module.drains(built), drained)
+                    got = self.started(self.running(10), built)
+                    self.assertEqual(got.get(built["id"], {}).get("phase"), None if drained else "run")
 
     def test_a_strict_job_is_claimed_as_a_drain(self) -> None:
         """A3, claimed: beside running light work and more queued, a strict job not yet due is claimed only
