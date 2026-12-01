@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import os
 import re
@@ -509,37 +510,93 @@ def pmset_read(seen: bool) -> Read:
     return Read()
 
 
-def throttle_counts() -> tuple[dict[str, int], list[str]]:
+def cause(e: OSError) -> str:
+    return errno.errorcode.get(e.errno or 0, "") or e.strerror or str(e)
+
+
+def listing(path: Path) -> list[str]:
+    """A directory's names; unlike pathlib's glob, a directory that cannot be listed raises."""
+    with os.scandir(path) as entries:
+        return sorted(entry.name for entry in entries)
+
+
+def throttle_counts() -> tuple[dict[str, int], dict[str, str]]:
     """Linux's thermal throttle events since boot per `*_throttle_count` file (cpu3/thermal_throttle/
-    core_throttle_count), and the files that did not read."""
+    core_throttle_count), and what did not read, with why: a file, a CPU's thermal_throttle
+    directory, or "." for the cpu directory. An absent directory counts nothing: no counters there."""
     counts: dict[str, int] = {}
-    unread: list[str] = []
+    unread: dict[str, str] = {}
     try:
-        files = sorted(CPU_SYS.glob("cpu[0-9]*/thermal_throttle/*_throttle_count"))
+        cpus = [n for n in listing(CPU_SYS) if re.fullmatch(r"cpu\d+", n)]
+    except FileNotFoundError:
+        return counts, unread
     except OSError as e:
-        return counts, [f"{CPU_SYS} ({e.strerror or e})"]
-    for f in files:
-        name = str(f.relative_to(CPU_SYS))
+        return counts, {".": cause(e)}
+    for cpu in cpus:
+        group = f"{cpu}/thermal_throttle"
         try:
-            counts[name] = int(f.read_text())
-        except (OSError, ValueError):
-            unread.append(name)
+            names = [n for n in listing(CPU_SYS / group) if n.endswith("_throttle_count")]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            unread[group] = cause(e)
+            continue
+        for n in names:
+            try:
+                counts[f"{group}/{n}"] = int((CPU_SYS / group / n).read_text())
+            except OSError as e:
+                unread[f"{group}/{n}"] = cause(e)
+            except ValueError:
+                unread[f"{group}/{n}"] = "not a number"
     return counts, unread
 
 
-def counters_read(before: dict[str, int]) -> tuple[Read, dict[str, int]]:
+def tally(what: str, names: list[str], total: int, kind: str = "files") -> str:
+    """One name ("cpu3/thermal_throttle/core_throttle_count vanished"), or a count past one."""
+    if len(names) == 1:
+        return f"{names[0]} {what}"
+    return f"{len(names)} of {total} {kind} {what}"
+
+
+def unread_words(unread: dict[str, str], total: int) -> list[str]:
+    """What did not read, by cause: "cpu2/thermal_throttle/core_throttle_count did not read
+    (not a number)", "12 of 16 files did not read (EACCES)"."""
+    if "." in unread:
+        return [f"{CPU_SYS} did not list ({unread['.']})"]
+    groups = [g for g in unread if g.endswith("/thermal_throttle")]
+    files = [f for f in unread if f not in groups]
+    words = []
+    for names, what, of, kind in (
+        (groups, "did not list", len(groups), "directories"),
+        (files, "did not read", total, "files"),
+    ):
+        for why in dict.fromkeys(unread[x] for x in names):
+            words.append(tally(f"{what} ({why})", [x for x in names if unread[x] == why], of, kind))
+    return words
+
+
+def counters_read(before: dict[str, int], seen: bool) -> tuple[Read, dict[str, int]]:
     """The throttle events since BEFORE, file by file, and the counts to compare the next read with.
     A file in only one of the two reads, one that did not read, or one whose count went down is a
-    failed read for that file, never a difference."""
+    failed read, never a difference; so is finding no file after this run's reads found some (SEEN)."""
     now, unread = throttle_counts()
     both = sorted(now.keys() & before.keys())
     rise = sum(now[f] - before[f] for f in both if now[f] > before[f])
-    bad = [
-        *(f"{f} did not read" for f in unread),
-        *(f"{f} vanished" for f in sorted(before.keys() - now.keys() - set(unread))),
-        *(f"{f} appeared" for f in sorted(now.keys() - before.keys())),
-        *(f"{f} went down" for f in both if now[f] < before[f]),
-    ]
+    total = len(now.keys() | before.keys() | {f for f in unread if f.endswith("_throttle_count")})
+
+    def named(f: str) -> bool:  # under something that did not read, so already named
+        return "." in unread or f in unread or f.rsplit("/", 1)[0] in unread
+
+    bad = unread_words(unread, total)
+    for what, names in (
+        ("vanished", sorted(f for f in before.keys() - now.keys() if not named(f))),
+        ("appeared", sorted(now.keys() - before.keys())),
+        ("went down", [f for f in both if now[f] < before[f]]),
+    ):
+        if names:
+            bad.append(tally(what, names, total))
+    if seen and not now and not bad:
+        bad.append(f"no thermal throttle counter under {CPU_SYS} any more")
     words = f"{rise} thermal throttle event{'s' if rise > 1 else ''}" if rise else "no throttling"
     return Read(0 if rise else 100, words, rise, "; ".join(bad)), now
 
@@ -552,10 +609,11 @@ class Thermal:
         self.name = name
         self.counts: dict[str, int] = {}
         self.source = "pmset" if shutil.which("pmset") else ""
+        self.unread: dict[str, str] = {}
         if not self.source:
-            self.counts, unread = throttle_counts()
-            self.source = "counters" if self.counts or unread else ""
-        self.seen = False  # pmset printed a limit during this run's reads
+            self.counts, self.unread = throttle_counts()
+            self.source = "counters" if self.counts or self.unread else ""
+        self.seen = bool(self.counts)  # this run's reads found a limit (pmset) or a counter file
         self.read_at = time.time()
         self.waiting: float | None = None  # when it first waited for the limit
         self.lowest: tuple[int, str, float] | None = None
@@ -573,7 +631,8 @@ class Thermal:
                 self.seen = self.seen or got.limit is not None
                 return got
             if self.source == "counters":
-                got, self.counts = counters_read(self.counts)
+                got, self.counts = counters_read(self.counts, self.seen)
+                self.seen = self.seen or bool(self.counts)
                 return got
         except Exception as e:  # a failed read invalidates the run; it never ends the hold
             return Read(error=f"reading the CPU speed limit raised {e!r}")
@@ -1024,10 +1083,11 @@ def execute(
     deadline: float | None,
     look: Callable[[], None] | None = None,
     thermal: Thermal | None = None,
-) -> int:
+) -> tuple[int, bool]:
     """Runs CMD at the hold's priority and on its cores, which quiet takes first so CMD inherits
-    them, sampling the CPU speed limit while it runs. With a deadline, CMD runs in its own process
-    group (still in the caller's session, which job runners sweep) and is stopped there: exit 124."""
+    them, sampling the CPU speed limit while it runs: its exit, and whether a signal to quiet
+    stopped it. With a deadline, CMD runs in its own process group (still in the caller's session,
+    which job runners sweep) and is stopped there: exit 124."""
     if light:
         os.nice(19)
     if cpus and PIN == "cpuset":
@@ -1039,7 +1099,7 @@ def execute(
         child = spawn(cmd, group)
     except OSError as e:
         print(f"quiet: cannot run {cmd[0]}: {e}", file=sys.stderr)
-        return 127 if isinstance(e, FileNotFoundError) else 126
+        return (127 if isinstance(e, FileNotFoundError) else 126), False
     looked = 0.0
     while True:
         if look is not None and time.time() - looked >= float(env("QUIET_POLL", "5")):
@@ -1049,7 +1109,7 @@ def execute(
             thermal.sample()
         with contextlib.suppress(subprocess.TimeoutExpired):
             code = child.wait(timeout=0.1)
-            return code if code >= 0 else 128 - code
+            return (code if code >= 0 else 128 - code), False  # it ended by itself, signal or not
         if STOPPING:
             if group:
                 stop_group(child)
@@ -1058,14 +1118,14 @@ def execute(
                     with contextlib.suppress(ProcessLookupError):
                         child.send_signal(STOPPING[0])
                 child.wait()
-            return 128 + STOPPING[0]
+            return 128 + STOPPING[0], True
         if deadline is not None and time.time() >= deadline:
             stop_group(child)
             print(
                 f"quiet: {name} reached its {minutes}-minute deadline and was stopped; its result is invalid (split longer work)",
                 file=sys.stderr,
             )
-            return 124
+            return 124, False
 
 
 def light_beside(name: str) -> dict[str, None]:
@@ -1158,10 +1218,11 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
             look()
             if beside:
                 print(f"quiet: {name} starts beside light holds: {'; '.join(beside)}", file=sys.stderr)
-        if STOPPING:
+        stopped = bool(STOPPING)  # before the command started, or quiet stopped it: 128+N
+        if stopped:
             code = 128 + STOPPING[0]
         else:
-            code = execute(
+            code, stopped = execute(
                 cmd,
                 name=name,
                 minutes=minutes,
@@ -1171,10 +1232,12 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
                 look=look,
                 thermal=thermal,
             )
-        if thermal is not None and not STOPPING:
+        if thermal is not None and not stopped:
             thermal.sample(force=True)
             invalid = thermal.invalid()
-            if invalid and code not in (126, 127):  # those never ran the command: nothing was measured
+            if invalid and code in (126, 127):  # the command may never have started: nothing to invalidate
+                print(f"{invalid} (exit {code} kept: the command may not have started)", file=sys.stderr)
+            elif invalid:
                 print(invalid + ("" if code == 124 else f" (exit 124; the command's was {code})"), file=sys.stderr)
                 code = 124
         return code
@@ -1280,9 +1343,14 @@ def show_speed_limit() -> None:
     """Prints the CPU speed limit where the host reports one; it never changes check's exit."""
     thermal = Thermal("check")
     if thermal.source == "counters":
-        print(f"{paint('cpu', 'dim')}: {sum(thermal.counts.values())} thermal throttle events since boot")
-        return
-    got = thermal.read()
+        total = len(thermal.counts) + sum(f.endswith("_throttle_count") for f in thermal.unread)
+        if thermal.unread:
+            got = Read(error="; ".join(unread_words(thermal.unread, total)))
+        else:
+            print(f"{paint('cpu', 'dim')}: {sum(thermal.counts.values())} thermal throttle events since boot")
+            return
+    else:
+        got = thermal.read()
     if got.error:
         print(f"{mark('❗')}{paint('cpu', 'yellow')}: speed limit unread: {got.error}")
     elif got.limit is not None and got.limit < 100:

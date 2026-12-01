@@ -3,6 +3,8 @@ strict holds get their cores (Linux) or pause light work (QUIET_PAUSE)."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -469,7 +471,8 @@ class Quiet(unittest.TestCase):
         self.limits("60")
         for cmd, code, said in (
             (["bash", "-c", "exit 3"], 124, "N met CPU speed limit 60% at"),
-            ([str(self.dir / "missing")], 127, "cannot run"),  # nothing was measured: its code stays
+            ([str(self.dir / "missing")], 127, "N met CPU speed limit 60% at"),  # quiet could not start it
+            (["bash", "-c", "exit 127"], 127, "N met CPU speed limit 60% at"),  # 127 of its own: indistinguishable
         ):
             with self.subTest(code):
                 p = self.quiet("strict", "N", "10", "measure", "--", *cmd, QUIET_THERMAL_WAIT="0")
@@ -477,6 +480,19 @@ class Quiet(unittest.TestCase):
                 self.assertEqual(p.returncode, code, err)
                 self.assertIn(said, err)
                 self.assertEqual("(exit 124; the command's was 3)" in err, code == 124, err)
+                self.assertEqual("(exit 127 kept: the command may not have started)" in err, code == 127, err)
+
+    def test_a_signal_as_the_command_ends_by_itself_keeps_the_verdict(self) -> None:
+        # the run meets 55; a TERM reaches quiet just as its command exits 0 by itself
+        dip = f"echo 55 > {self.therm}; sleep 0.6; kill -TERM $PPID; exit 0"
+        for attempt in range(3):
+            with self.subTest(attempt):
+                self.limits("100")
+                p = self.quiet("strict", "G", "10", "measure", "--", "bash", "-c", dip, QUIET_THERMAL_SAMPLE="0.2")
+                _, err = p.communicate(timeout=HANG)
+                self.assertIn(p.returncode, (124, 128 + signal.SIGTERM), err)  # never the command's 0
+                if p.returncode == 124:
+                    self.assertRegex(err, r"G met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
 
     def test_a_failed_read_is_never_a_host_without_a_limit(self) -> None:
         for kind, cause in FAILED_READS.items():
@@ -613,7 +629,7 @@ class SpeedLimit(unittest.TestCase):
 
     def test_the_counters_are_read_file_by_file(self) -> None:
         counts, unread = quiet.throttle_counts()
-        self.assertEqual(unread, [])
+        self.assertEqual(unread, {})
         self.assertEqual(counts["cpu2/thermal_throttle/package_throttle_count"], 3)
         self.assertEqual(sorted(counts.values()), [1, 1, 2, 2, 3, 3, 4, 4])  # no time_ms, no cpufreq
 
@@ -632,10 +648,7 @@ class SpeedLimit(unittest.TestCase):
         self.offline(3)
         got = thermal.read()
         self.assertEqual((got.limit, got.events), (0, 3))
-        self.assertEqual(
-            got.error,
-            "cpu3/thermal_throttle/core_throttle_count vanished; cpu3/thermal_throttle/package_throttle_count vanished",
-        )
+        self.assertEqual(got.error, "2 of 8 files vanished")
         self.assertEqual(thermal.read(), quiet.Read(100, "no throttling"))  # the next interval compares cpu0-2
 
     def test_a_cpu_coming_online_is_a_failed_read_never_a_burst(self) -> None:
@@ -657,7 +670,8 @@ class SpeedLimit(unittest.TestCase):
         self.assertEqual((got.limit, got.events), (0, 3))
         self.assertEqual(
             got.error,
-            "cpu2/thermal_throttle/core_throttle_count did not read; cpu0/thermal_throttle/package_throttle_count went down",
+            "cpu2/thermal_throttle/core_throttle_count did not read (not a number); "
+            "cpu0/thermal_throttle/package_throttle_count went down",
         )
 
     def test_a_failed_counter_read_waits_and_invalidates_the_run(self) -> None:
@@ -665,7 +679,7 @@ class SpeedLimit(unittest.TestCase):
         self.offline(3)
         self.assertEqual(
             thermal.gate(),
-            "CPU speed limit unread: cpu3/thermal_throttle/core_throttle_count vanished; cpu3/thermal_throttle/package_throttle_count vanished",
+            "CPU speed limit unread: 2 of 8 files vanished",
         )
         self.assertEqual(thermal.gate(), "")  # cpu0-2 again, unchanged: the run starts
         self.assertEqual(thermal.invalid(), "")
@@ -675,7 +689,7 @@ class SpeedLimit(unittest.TestCase):
         self.assertRegex(
             thermal.invalid(),
             r"^quiet: t met 8 thermal throttle events from \d\d:\d\d:\d\d and could not read the CPU speed limit 1 time "
-            r"from \d\d:\d\d:\d\d \(cpu2/thermal_throttle/core_throttle_count vanished; .*\); its result is invalid$",
+            r"from \d\d:\d\d:\d\d \(2 of 6 files vanished\); its result is invalid$",
         )
 
     def test_any_exception_in_a_read_is_a_failed_read(self) -> None:
@@ -690,6 +704,74 @@ class SpeedLimit(unittest.TestCase):
             self.offline(cpu)
         thermal = quiet.Thermal("t")
         self.assertEqual((thermal.source, thermal.read()), ("", quiet.Read()))
+        shutil.rmtree(self.sys)  # no cpu directory at all
+        thermal = quiet.Thermal("t")
+        self.assertEqual((thermal.source, thermal.read()), ("", quiet.Read()))
+
+    def unlistable(self, path: Path) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root lists any directory")
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o755)
+
+    def test_an_unlistable_cpu_directory_is_a_failed_read_from_the_start(self) -> None:
+        self.unlistable(self.sys)
+        thermal = quiet.Thermal("t")
+        self.assertEqual(thermal.source, "counters")
+        self.assertEqual(thermal.gate(), f"CPU speed limit unread: {self.sys} did not list (EACCES)")
+        self.assertEqual(thermal.gate(), f"CPU speed limit unread: {self.sys} did not list (EACCES)")
+
+    def test_finding_no_counter_after_some_is_a_failed_read(self) -> None:
+        thermal = quiet.Thermal("t")
+        for cpu in range(4):
+            self.offline(cpu)
+        self.assertEqual(thermal.gate(), "CPU speed limit unread: 8 of 8 files vanished")
+        self.assertEqual(
+            thermal.gate(), f"CPU speed limit unread: no thermal throttle counter under {self.sys} any more"
+        )
+
+    def test_a_cpu_directory_that_stops_listing_is_a_failed_read(self) -> None:
+        thermal = quiet.Thermal("t")
+        self.unlistable(self.sys)  # after the baseline
+        self.assertEqual(thermal.gate(), f"CPU speed limit unread: {self.sys} did not list (EACCES)")
+        self.assertEqual(thermal.gate(), f"CPU speed limit unread: {self.sys} did not list (EACCES)")
+
+    def test_an_unlistable_thermal_throttle_directory_is_a_failed_read(self) -> None:
+        thermal = quiet.Thermal("t")
+        self.unlistable(self.sys / "cpu1" / "thermal_throttle")
+        got = thermal.read()
+        self.assertEqual((got.limit, got.error), (100, "cpu1/thermal_throttle did not list (EACCES)"))
+
+    def checked(self) -> str:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}), contextlib.redirect_stdout(out):
+            quiet.show_speed_limit()
+        return out.getvalue()
+
+    def test_check_names_the_counters_that_do_not_read(self) -> None:
+        self.assertEqual(self.checked(), "cpu: 20 thermal throttle events since boot\n")
+        self.count(2, "garbage")
+        self.assertEqual(
+            self.checked(),
+            "cpu: speed limit unread: cpu2/thermal_throttle/core_throttle_count did not read (not a number)\n",
+        )
+        for cpu in range(4):
+            for kind in ("core", "package"):
+                self.count(cpu, "")
+                self.count(cpu, "", kind)
+        self.assertEqual(self.checked(), "cpu: speed limit unread: 8 of 8 files did not read (not a number)\n")
+
+    def test_many_failed_files_are_counted_by_cause(self) -> None:
+        thermal = quiet.Thermal("t")
+        if os.geteuid() == 0:
+            self.skipTest("root reads any file")
+        for cpu in range(3):
+            (self.sys / f"cpu{cpu}" / "thermal_throttle" / "core_throttle_count").chmod(0)
+        self.count(3, "x", "package")
+        self.assertEqual(
+            thermal.read().error,
+            "3 of 8 files did not read (EACCES); cpu3/thermal_throttle/package_throttle_count did not read (not a number)",
+        )
 
     def test_a_waiting_reason_keeps_the_request_in_its_place(self) -> None:
         with tempfile.TemporaryDirectory(dir=scratch()) as tmp, mock.patch.object(quiet, "DIR", Path(tmp)):
