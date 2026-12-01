@@ -277,7 +277,7 @@ claim has one short before/after run (`references/measurement.md`).
 |---|---|---|
 | `none` | tiny single-threaded probes | no hold |
 | `light` | builds, suites, fuzzing, at most 4 processes each | half the CPUs, nice 19 |
-| `strict` | timings, including a decision's interleaved A/B with its A/A; load and race repros | own cores on Linux; beside light work on macOS |
+| `strict` | timings, including a decision's interleaved A/B with its A/A; load and race repros | own cores on Linux; drains light work, as `exclusive`, on macOS |
 | `exclusive` | a number that gets published, or a decision whose strict interval straddles its threshold: one short job each | the machine to itself |
 
 Peak memory, disk, bytes written and operation counts do not move with load while memory is free:

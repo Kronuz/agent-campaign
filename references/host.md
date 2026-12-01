@@ -95,13 +95,16 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
 - **Scheduling.** The worker starts with the first submit or wait and exits when idle while cmux lists no recorded lead, whose to-do it mails. It runs one strict or exclusive job at a time and up to half the CPUs' worth of light
   jobs (a quarter beside it; `CAMPAIGN_LIGHT_JOBS`), in priority order,
   campaigns splitting the light slots, rounded up; within each, the shortest job runs first, and
-  one queued over an hour (`CAMPAIGN_AGE`) goes ahead in submit order, so a batch of hour-long jobs
-  still delays everyone: plan it; `quiet` arbitrates across sessions. An exclusive
-  job drains the machine, blocking new light holds from its request to its end. The worker claims
+  one queued over an hour (`CAMPAIGN_AGE`) rises to priority 1.5, below gate checks and landings,
+  in submit order, so a batch of hour-long jobs still delays everyone: plan it; `quiet` arbitrates
+  across sessions. An exclusive job, or a strict one where quiet can't split cores, drains the machine, blocking new light holds from its request to its end. The worker claims
   one at a time in a lull (no runnable light work, the running light jobs ending within 10 minutes);
   once drains are due, 20 minutes after the last drain (`CAMPAIGN_DRAIN_WAIT`), every due one is
-  claimed, so they run back to back. A claimed drain builds, then waits outside quiet (phase `built`)
-  and is admitted to its hold once no light job runs, so light work keeps its slots until then; from
+  claimed, so they run back to back, taking turns by campaign (the one with fewer drains admitted in
+  the turn goes next; within one, submit order). A drain once overdue stays due through the light
+  stretch that ends a turn early. A claimed drain builds, then waits outside quiet (phase `built`)
+  and is admitted to its hold once no light job runs, so light work keeps its slots until then (a
+  build starts beside a built, due drain only when expected to end before the work it waits for); from
   its admission to its end no new light job starts. Until it is due it holds no one up; light work ending over 4
   hours after it falls due waits (`CAMPAIGN_DRAIN_HOLD`). A deferred drain (priority below 0) waits
   while work of higher priority is queued, and falls due 20 minutes after such work last waited.
@@ -229,7 +232,7 @@ main checkouts are never touched.
 
 ```sh
 quiet light NAME MIN "what" -- cmd       # builds, tests, fuzz: a few at once, nice 19
-quiet strict NAME MIN "what" -- cmd      # timing on own cores (Linux, FreeBSD) or beside light work
+quiet strict NAME MIN "what" -- cmd      # timing on own cores (Linux, FreeBSD), else drains light work
 quiet exclusive NAME MIN "what" -- cmd   # timing with the machine to itself
 quiet list | check                       # check: 0 free, 2 light work only, 1 nothing
 ```
@@ -243,8 +246,12 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   (TERM, then KILL 10 s later), so the next measurement starts only after the last one is gone; a
   hold still listed just past its deadline is that grace, not a hang. A light command keeps running
   past its deadline unless `QUIET_KILL=1` (the job runner sets it).
-- Strict and exclusive requests are served in arrival order; an exclusive one blocks new light
-  holds, and a light request waiting 10 minutes (`QUIET_STARVE_MIN`) goes before it.
+- **A throttled CPU measures slow:** a strict or exclusive hold waits up to 15 minutes
+  (`QUIET_THERMAL_WAIT`) for the CPU speed limit to read 100 (macOS `pmset -g therm`, Linux's
+  throttle counters), samples it every 10 s (`QUIET_THERMAL_SAMPLE`), and ends 124 when the run
+  starts throttled or meets a lower limit. Light holds never read it; `quiet check` prints it.
+- Strict and exclusive requests are served in arrival order; an exclusive one, or a strict one
+  where cores can't split, blocks new light holds, and a light request waiting 10 minutes (`QUIET_STARVE_MIN`) goes before it.
 - Light holds run half the CPUs at once at nice 19 and let the scheduler share the machine: a busy
   host makes builds slower, not wrong. None starts below 4 GiB of free memory (`QUIET_MIN_MEM_GB`),
   or above a load of twice the CPUs; a `none` job takes no slot.
@@ -253,9 +260,11 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   `charge`; `--cpus N` declares them. `job submit` warns of undeclared copies (`-j`, `&` loops, `parallel`); `campaign
   status` names who is over.
 - **Heavy disk work is load:** bulk deletes and large copies take a hold or wait.
-- **macOS has no CPU partitioning:** strict runs beside light holds at nice 19, which cost CPU-bound
-  timing 5-10% (`QUIET_PAUSE=1` pauses them with SIGSTOP instead); numbers that decide take
-  `exclusive`. A strict hold prints the light holds beside it; its job records them (`beside`).
+- **macOS has no CPU partitioning:** strict drains as exclusive does (it waits for every light
+  hold and the load to settle, keeps new ones out, and its log says "strict drains: no core split
+  here"); `QUIET_PAUSE=1` stops light holds (SIGSTOP) instead. Only QUIET_STRICT_CPUS changes the
+  host kind, and `campaign config env=` refuses QUIET_* keys. On Linux a strict hold prints the
+  light holds beside it; its job records them (`beside`).
 - **Local VMs** share the host's CPUs: wrap the command that drives one in a hold. On Linux,
   `QUIET_VM=<pid or pattern> quiet strict ...` pins the VM's threads to the strict cores; on macOS
   use `exclusive`.
