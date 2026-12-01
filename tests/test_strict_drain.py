@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import statistics
+import sys
 import unittest
 from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 from unittest import mock
 
@@ -120,7 +124,8 @@ class StrictDrain(unittest.TestCase):
             yield
 
     def job(self, n: int, level: str, submitted: float, **state: Any) -> dict[str, Any]:
-        spec = {"level": level, "minutes": 10, "priority": 1, "submitted": submitted, "after": [], "cmd": f"job {n}"}
+        after: list[str] = []
+        spec = {"level": level, "minutes": 10, "priority": 1, "submitted": submitted, "after": after, "cmd": f"job {n}"}
         spec.update(cwd="", campaign="c", repo="")
         return {"id": f"{n:06d}", "spec": spec, "state": {"state": "queued", **state}}
 
@@ -196,31 +201,61 @@ class StrictDrain(unittest.TestCase):
             with self.host(kind):
                 self.assertEqual(queued["id"] in self.started(hold, queued), kind == "split")
 
-    def beside(self, kind: str) -> dict[str, tuple[int, int]]:
-        """EVENING through tests/queue_sim.py's host at the worker's 2 s tick, the plan knowing each
-        command's length, on KIND's host: per relay-mirror strict job, the light holds (builds too) live
-        when its hold was granted and those that overlapped it."""
-        queue = [q(row, n) for n, row in enumerate(EVENING)]
-        with self.host(kind):
-            run = queue_sim.simulate(self.module, queue, tick=queue_sim.WORKER_TICK, known=True)
-        ids = {q["record"]: f"{q['id']:06d}" for q in queue}
-        lights = [(a, b) for _, level, a, b in run["holds"] if level == "light"]
-        out: dict[str, tuple[int, int]] = {}
-        for record in RELAY_MIRROR:
-            granted, ended = next((a, b) for key, _, a, b in run["holds"] if key == ids[record])
-            out[record] = (sum(a <= granted < b for a, b in lights), sum(a < ended and granted < b for a, b in lights))
-        return out
-
     def test_the_relay_mirror_evening_starts_its_strict_jobs_with_no_light_hold(self) -> None:
         """A4: 2026-11-30 20:33, detent's relay-mirror strict jobs e50d53 and 2fb427 (the host ran them
         beside 13 and 9 light holds, and both ended 124). Today's rule, where a strict job does not drain,
         starts them beside light holds here too; where cores can't split, each starts with no light hold
         running and none starts beside it."""
-        before, after = self.beside("split"), self.beside("unsplit")
+        with self.host("split"):
+            before = evening(self.module)
+        with self.host("unsplit"):
+            after = evening(self.module)
         for record in RELAY_MIRROR:
-            self.assertGreater(before[record][1], 0, before)
-            self.assertEqual(after[record], (0, 0), after)
+            self.assertGreater(before[record][2], 0, before)
+            self.assertEqual(after[record][1:], (0, 0), after)
+
+
+def evening(module: ModuleType) -> dict[str, tuple[float, int, int]]:
+    """EVENING through tests/queue_sim.py's host and MODULE's plan at the worker's 2 s tick, the plan
+    knowing each command's length: per relay-mirror strict job, its hold's grant in minutes from 20:33,
+    the light holds (builds too) live then, and those that overlapped its hold; under "light", the light
+    jobs' wait p50 and max in minutes, and when the queue emptied."""
+    queue = [q(row, n) for n, row in enumerate(EVENING)]
+    run = queue_sim.simulate(module, queue, tick=queue_sim.WORKER_TICK, known=True)
+    ids = {e["record"]: f"{e['id']:06d}" for e in queue}
+    lights = [(a, b) for _, level, a, b in run["holds"] if level == "light"]
+    out: dict[str, tuple[float, int, int]] = {}
+    for record in RELAY_MIRROR:
+        granted, ended = next((a, b) for key, _, a, b in run["holds"] if key == ids[record])
+        at = sum(a <= granted < b for a, b in lights)
+        out[record] = ((granted - queue_sim.BASE) / 60, at, sum(a < ended and granted < b for a, b in lights))
+    submitted = {f"{e['id']:06d}": queue_sim.BASE + max(e["submitted"], 0.0) for e in queue}
+    waits = [(a - submitted[k]) / 60 for k, lv, a, _ in run["holds"] if lv == "light" and ":" not in k]
+    out["light"] = (statistics.median(waits), round(max(waits)), round((run["end"] - queue_sim.BASE) / 60))
+    return out
+
+
+def main(paths: list[str]) -> int:
+    """The evening on each revision's campaign_tool at PATHS (a package, or an older single file) where
+    cores split and where they can't, as a table for the journal."""
+    print(
+        "| code | host | e50d53 hold at (min) | lights then | lights beside | 2fb427 hold at | lights then |"
+        " lights beside | light wait p50 / max (min) | empty at (min) |"
+    )
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for path in paths:
+        module = queue_sim.load(Path(path))
+        for kind in HOSTS:
+            with mock.patch.object(quiet, "splits_cores", mock.Mock(return_value=kind == "split")):
+                got = evening(module)
+            (ga, a1, a2), (gb, b1, b2), (p50, worst, end) = (got[r] for r in (*RELAY_MIRROR, "light"))
+            print(
+                f"| {path} | {kind} | {ga:.1f} | {a1} | {a2} | {gb:.1f} | {b1} | {b2} | {p50:.1f} / {worst} | {end} |"
+            )
+    return 0
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--evening"]:
+        sys.exit(main(sys.argv[2:]))
     unittest.main()
