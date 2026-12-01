@@ -154,9 +154,10 @@ class Batches(unittest.TestCase):
         holds shrink by exactly the builds and light work keeps its full slots meanwhile, so light jobs
         wait less (p50 91.6 to 71.5 minutes) and use more (44.8% to 48.7%), at 28 drains in the 12 hours
         against 26: a drain admitted only once no light job runs leaves less for staging to win here, and a
-        due drain's build claimed after the batch before it counts as light work between drains. Staging
-        adds at most two drains: across ticks of 2 to 60 s the count moves by -5 to +4 at the code before
-        it too, so one or two is the replay's noise, not staging's."""
+        due drain's build claimed after the batch before it counts as light work between drains. At this
+        one tick (30 s) the bounds are a tripwire for a gross change, not a measure: across twelve ticks
+        from 2 to 60 s staging adds 1.9 drains on average (0.8 at the code before this quest; paired 1.1,
+        SE 0.85), and all four bounds hold at 7 of the 12 (5 of 12 before)."""
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
         self.assertLess(after["light_wait"], 0.8 * before["light_wait"])

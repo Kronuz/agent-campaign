@@ -314,6 +314,35 @@ class Fairness(unittest.TestCase):
         start, _, _ = self.module.plan([*running, old, gate], NOW, {})
         self.assertEqual([j["id"] for j in start], [gate["id"]])
 
+    def test_an_expired_drain_turn_is_not_cut_and_carries_no_count(self) -> None:
+        """C16 (expired_since): X's turn opens at 20 minutes and ends at 80; X5-X7 run later in lulls. L, a
+        starved priority-1 job held by its build slot, would have the starved rule cut that long-expired
+        turn at X7's end and carry its count (X 7, Y 0) into the turn X8 and Y1 open. The expired turn is
+        cleared instead, so the new turn counts from its own opening, and X8, submitted first, goes first."""
+        queue = light_stream(1000, "z", (0, 40), 1, took=600, minutes=10, priority=0)
+        queue += [q(1 + i, "exclusive", "x", i, 600) for i in range(4)]
+        queue += [q(5, "exclusive", "x", 100 * 60, 600), q(6, "exclusive", "x", 120 * 60, 600)]
+        queue.append(q(50, "none", "z", 90 * 60, 200 * 60, minutes=240, slot="s1"))
+        queue.append(q(51, "light", "z", 100 * 60, 300, minutes=5, priority=1, slot="s1"))
+        queue.append(q(7, "exclusive", "x", 158 * 60, 600))
+        queue += light_stream(2000, "z", (160 * 60, 160 * 60 + 16), 1, took=1200, minutes=20, priority=0)
+        queue += [q(8, "exclusive", "x", 162 * 60, 600), q(31, "exclusive", "y", 163 * 60, 600)]
+        held = self.held(queue)
+        self.assertLess(held[8][0], held[31][0], {n: held[n] for n in (7, 8, 31)})
+
+    def test_a_gate_check_starts_beside_an_overdue_drain(self) -> None:
+        """N18: a built, due drain waits for a running light job that ends in 9 minutes. A gate check
+        (GATE_PRIORITY) expected to run 10 starts at once; evidence of the same length waits for the drain."""
+        built = self.job(1, "exclusive", "x", NOW - 7200, 300)
+        built["state"] = {"state": "running", "phase": "built", "claimed": NOW - 700}
+        built["spec"]["build"] = "make"
+        light = self.job(2, "light", "z", NOW - 600, 600)
+        light["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
+        gate = self.job(3, "light", "y", NOW - 60, 600, priority=self.module.GATE_PRIORITY)
+        evidence = self.job(4, "light", "w", NOW - 60, 600, priority=1)
+        start, _, _ = self.module.plan([built, light, gate, evidence], NOW, self.turn(NOW - 600))
+        self.assertEqual([j["id"] for j in start], [gate["id"]])
+
     def test_campaign_window_shows_a_light_stretch_until_the_worker_ends_it(self) -> None:
         """N15: `campaign window` names the light stretch while its record sets dues, past its until too."""
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": d}):

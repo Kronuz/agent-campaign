@@ -669,6 +669,8 @@ def plan(
         and now - float(j["spec"].get("submitted") or now) > drain_turn
         and all(states.get(x) == "done" for x in j["spec"].get("after", []))
     ]
+    if turn.get("for") == "drain turn" and window_until(turn, now) <= 0:
+        turn = {}  # the turn is over: nothing for the starved rule to cut, no count to carry
     if (
         starved
         and turn.get("for") == "drain turn"
@@ -758,8 +760,11 @@ def plan(
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        if overdue and (weight or is_heavy) and not full and not mine(j) and now + expect(j) > free_at:
-            continue  # an overdue drain waits: only work that ends before the running work starts
+        # an overdue drain waits: beside it start only work that ends before the running work, and gate
+        # checks and landings (above AGED_PRIORITY), which go first
+        behind = overdue and (weight or is_heavy) and not full and not mine(j) and prio(j) <= AGED_PRIORITY
+        if behind and now + expect(j) > free_at:
+            continue
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
         if weight and outlasts(j):
