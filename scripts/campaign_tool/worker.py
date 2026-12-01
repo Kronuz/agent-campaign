@@ -23,7 +23,7 @@ import quiet
 from .alarm import watch_calls
 from .core import ENTRY, HEAVY, LIGHT_RUN, SHORT_RUN, Json, atomic_write, jobs_dir, plural, sh, stamp
 from .disk import daily_prune
-from .jobs import all_jobs, claim, finish, load_job, slot_of
+from .jobs import all_jobs, bound_builds, claim, finish, load_job, slot_code, slot_of
 from .reuse import what_stem
 from .runner import admit, reap, spawn, worker_alive
 
@@ -510,6 +510,28 @@ def phases(jobs: list[Json]) -> list[Json]:
     return out
 
 
+def bindings(jobs: list[Json]) -> dict[str, list[Json]]:
+    """Per build slot, the builds whose chains hold it: each job that passed there and that a job queued
+    or running in the same slot runs --after. Read from the records each tick: a worker restart keeps them."""
+    by_id = {j["id"]: j for j in jobs}
+    out: dict[str, dict[str, Json]] = {}
+    for j in jobs:
+        if j["state"].get("state") in ("queued", "running"):
+            for b in bound_builds(j["spec"], by_id):
+                if b["state"].get("state") == "done":
+                    out.setdefault(slot_of(b["spec"]), {})[b["id"]] = b
+    return {slot: list(builds.values()) for slot, builds in out.items()}
+
+
+def barred(job: Json, builds: list[Json]) -> bool:
+    """Whether JOB waits for the chains of BUILDS, its slot's bindings: it is at other code than one of
+    them and runs after none of them (a job of any chain goes, so two chains never wait on each other)."""
+    after = job["spec"].get("after", [])
+    if any(b["id"] in after for b in builds):
+        return False
+    return any(slot_code(b["spec"]) != slot_code(job["spec"]) for b in builds)
+
+
 def plan(
     jobs: list[Json], now: float, turn: Json, charges: dict[str, int] | None = None
 ) -> tuple[list[Json], list[Json], Json]:
@@ -531,6 +553,7 @@ def plan(
             or (j["state"].get("state") == "running" and j["state"].get("phase") in ("build", "built"))
         )
     ]
+    bound = bindings(jobs)
     jobs = phases(jobs)
     charges = charges or {}
     # a drain waits two of its capped lengths for a lull: light work keeps most of the machine
@@ -563,8 +586,10 @@ def plan(
         holds[camp(j)] += light_weight(j, charges)
 
     def held(j: Json) -> bool:
-        """Whether J's build slot is another job's: a built job keeps its own while it waits for its hold."""
-        return slot_of(j["spec"]) in busy and j["state"].get("phase") != "built"
+        """Whether J's build slot is another job's: in use, or bound to a build's chain at other code
+        (barred); a built job keeps its own while it waits for its hold."""
+        slot = slot_of(j["spec"])
+        return j["state"].get("phase") != "built" and (slot in busy or barred(j.get("job", j), bound.get(slot, [])))
 
     # how long each command took, oldest run first
     took: dict[tuple[str, str, str], list[float]] = {}
@@ -629,9 +654,7 @@ def plan(
     drain_busy = any(eligible(j) or j not in pending for j in claimed)
     # the drains that may take the machine: not waiting for their slot (a claimed one holds its own)
     ready_drains = [
-        j
-        for j in pending
-        if eligible(j) and ready(j) and (j["state"].get("state") == "running" or slot_of(j["spec"]) not in busy)
+        j for j in pending if eligible(j) and ready(j) and (j["state"].get("state") == "running" or not held(j))
     ]
     # an admitted drain holds the machine: quiet keeps new light holds out until it ends, and one
     # started before its hold is granted would cut ahead of it
@@ -783,7 +806,7 @@ def plan(
         if not is_heavy and not is_bare and not mine(j) and len(wanting) > 1 and holds[camp(j)] >= share:
             continue  # its campaign has its share while another campaign waits
         if held(j):
-            continue  # its slot's job runs: it waits its turn, and the jobs behind it go on
+            continue  # its slot's job runs, or a chain holds it: it waits its turn, and the jobs behind it go on
         if is_heavy and drains(j) and light:
             if of["state"].get("state") == "queued":  # claimed now, it holds nothing until it is admitted
                 start.append({**of, "state": {**of["state"], "phase": "built"}})

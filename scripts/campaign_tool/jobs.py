@@ -393,6 +393,19 @@ def slot_of(spec: Json) -> str:
     return str(spec.get("slot") or "") if spec.get("commit") else ""
 
 
+def slot_code(spec: Json) -> str:
+    """The code a job puts in its build slot: its commit, then each --ref as NAME=COMMIT."""
+    refs = sorted(f"{name}={r['commit']}" for name, r in spec.get("refs", {}).items())
+    return " ".join([str(spec.get("commit") or ""), *refs])
+
+
+def bound_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
+    """The jobs SPEC runs --after that ran in its build slot (JOBS by id): it runs on their outputs."""
+    slot = slot_of(spec)
+    found = [jobs.get(x) for x in spec.get("after", [])] if slot else []
+    return [b for b in found if b is not None and slot_of(b["spec"]) == slot]
+
+
 def resolve_job(jid: str) -> Json:
     d = jobs_dir() / jid
     if not (d / "spec.json").exists():

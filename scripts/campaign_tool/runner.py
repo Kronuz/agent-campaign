@@ -32,6 +32,7 @@ from .core import (
     CampaignError,
     Json,
     alive,
+    atomic_write,
     boot_id,
     die,
     git,
@@ -44,7 +45,18 @@ from .core import (
     stamp,
     write_json,
 )
-from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, attempt_dir, campaign_env, finish, load_job, slot_of
+from .jobs import (
+    FAILS_WITHOUT,
+    NO_RUN,
+    all_jobs,
+    attempt_dir,
+    bound_builds,
+    campaign_env,
+    finish,
+    load_job,
+    slot_code,
+    slot_of,
+)
 from .mirrors import mirror_env, mirror_pins
 from .repo import _listed, rev
 from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
@@ -62,6 +74,7 @@ def drop_slot(slot: Path) -> bool:
     with fh:
         common = git(slot, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
         worktree_remove(str(Path(common).parent) if common else str(slot), slot)
+        stamp_file(slot).unlink(missing_ok=True)
         slot.with_name(slot.name + ".lock").unlink(missing_ok=True)  # a waiter that opened it retries
     return True
 
@@ -256,6 +269,7 @@ def prepare(spec: Json, d: Path) -> Path:
         slot = jobs_dir() / "slots" / spec["slot"]
         slot_lock(slot, d / "heartbeat")
         if not (slot / ".git").exists():
+            stamp_file(slot).unlink(missing_ok=True)  # a slot made again holds no job's outputs
             shutil.rmtree(slot, ignore_errors=True)
             worktree_add(repo, slot, spec["commit"], d / "heartbeat")
         else:
@@ -269,6 +283,65 @@ def prepare(spec: Json, d: Path) -> Path:
         worktree_add(repo, root, spec["commit"], d / "heartbeat")
     checkout_refs(spec, d)
     return root / spec["cwd"]
+
+
+def stamp_file(slot: Path) -> Path:
+    """SLOT's stamp, beside its lock: the code the slot holds, then the jobs that ran there at it."""
+    return slot.with_name(slot.name + ".commit")
+
+
+def read_stamp(slot: Path) -> tuple[str, list[str]]:
+    """SLOT's code and the jobs that ran there at it since it was stamped with it, oldest first;
+    ("", []) when no job stamped it."""
+    try:
+        code, *run = stamp_file(slot).read_text().splitlines()
+    except (FileNotFoundError, ValueError):
+        return "", []
+    return code, [x for x in run if x]
+
+
+def write_stamp(slot: Path, code: str, jid: str) -> None:
+    """Stamps SLOT with job JID at CODE, under the slot's lock, before the job builds or runs."""
+    was, run = read_stamp(slot)
+    atomic_write(stamp_file(slot), "\n".join([code, *(run if was == code else []), jid]) + "\n")
+
+
+def short_code(code: str) -> str:
+    """CODE with its commits cut to 12 characters."""
+    return " ".join(f"{k}={v[:12]}" if v else k[:12] for k, _, v in (x.partition("=") for x in code.split()))
+
+
+def slot_moved(spec: Json, code: str, run: list[str]) -> str:
+    """Why a job bound to a build in its slot (bound_builds) must not run, its slot stamped with CODE
+    by RUN: the slot no longer holds that build's outputs. "" when it does, or the job is not bound."""
+    after = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
+    for b in bound_builds(spec, after):
+        built = slot_code(b["spec"])
+        if code == built and b["id"] in run:
+            continue
+        cause = f"slot moved: built at {short_code(built)} by {b['id']}; "
+        if not run:
+            return cause + "the slot has no stamp since (removed, or made again)"
+        if code != built:
+            return cause + f"{run[0]} at {short_code(code)} ran since"
+        return cause + f"a job at other code ran since, then {run[0]} at {short_code(code)}"
+    return ""
+
+
+def restamp(spec: Json, jid: str, log: Path) -> str:
+    """Logs the stamp a slot job finds at its start and stamps the slot with its own code, under the
+    slot's lock; a job bound to a build the slot no longer holds leaves it and gets the cause."""
+    slot = jobs_dir() / "slots" / spec["slot"]
+    code, run = read_stamp(slot)
+    moved = slot_moved(spec, code, run)
+    with open(log, "a") as note:
+        found = f"stamped at {short_code(code)} by {run[-1]} ({len(run)} at it)" if run else "not stamped"
+        print(f"campaign: slot {spec['slot']} {found}", file=note)
+        if moved:
+            print(f"campaign: {moved}. The command did not run: rerun its build, then this job after it", file=note)
+    if not moved:
+        write_stamp(slot, slot_code(spec), jid)
+    return moved
 
 
 def checkout_refs(spec: Json, d: Path) -> None:
@@ -529,6 +602,11 @@ def cmd_run(a: argparse.Namespace) -> int:
         release(spec, d)
         (ad / "exit").write_text("125")
         finish(job, 125, "failed", f"could not prepare sources: {e}", fence=me)
+        return 0
+    moved = restamp(spec, d.name, ad / "log") if slot_of(spec) else ""
+    if moved:  # never a result, a --fails-without job's included: its command did not run
+        release(spec, d)
+        finish(job, 125, "failed", moved, fence=me)
         return 0
     env = dict(os.environ)
     env.pop("CMUX_WORKSPACE_ID", None)  # the worker may have started in another workspace
