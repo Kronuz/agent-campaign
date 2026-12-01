@@ -625,10 +625,12 @@ def plan(
     holding = any(j not in pending for j in claimed)
     # when the first drain falls due: light work running far past it would hold it for hours
     due = min((due_at(j) for j in ready_drains), default=0.0)
-    # the first drain's due as of the turn's opening, which no drain of the turn ending moves (after a
-    # light stretch, its kept due): gate checks start beside an overdue drain until DRAIN_WAIT past it
-    opened = float(turn.get("opened") or now) if turn.get("for") == "drain turn" else now
-    before = max((end for end in drain_ends if end <= opened), default=0.0)
+    # the first drain's due as of its window's opening (a drain turn's or a manual window's), which no drain
+    # ending inside it moves; after a light stretch, from the cut drain's end, so its kept due: gate checks
+    # start beside an overdue drain until DRAIN_WAIT past it
+    counted = turn.get("for") == "drain turn" or (turn.get("for") != "light stretch" and window_until(turn, now) > 0)
+    opened = float(turn.get("opened") or now) if counted else now
+    before = float(turn.get("cut") or max((end for end in drain_ends if end <= opened), default=0.0))
     first_due = min((due_at(j, before) for j in ready_drains if prio(j) >= 0), default=due)
 
     def outlasts(j: Json) -> bool:
@@ -696,6 +698,8 @@ def plan(
         # work has DRAIN_WAIT again, so a queue of drains takes turns, not one per hour
         since = stretch.get("since")
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": since or now}
+        if stretch:  # a lull drain inside the stretch moves no kept drain's due: the turn counts from the cut
+            turn["cut"] = stretch["opened"]
         window = True
     elif stretch and now >= float(stretch["until"]):
         turn = {}  # the stretch is over and none of the drains it gave way to is overdue

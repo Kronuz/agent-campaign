@@ -104,11 +104,15 @@ def history(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def simulate(
-    module: ModuleType, queue: list[dict[str, Any]], tick: float = 30.0, known: bool = False
+    module: ModuleType,
+    queue: list[dict[str, Any]],
+    tick: float = 30.0,
+    known: bool = False,
+    window: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """QUEUE through MODULE's plan: the jobs at the end, the holds ((id, level, granted, ended)) and the
     claims ((id, level, at)), with the measures `metrics` reads. KNOWN: the plan knows how long each
-    command takes (`history`)."""
+    command takes (`history`). WINDOW: the turn record at the start, as `campaign window` writes it."""
     slots = 8
     env = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "cpu_count", lambda: 16):
@@ -122,7 +126,7 @@ def simulate(
         log: list[tuple[str, str, float, float]] = []
         claims: list[tuple[str, str, float]] = []
         idle = 0.0  # light slot-seconds free while no exclusive hold ran and runnable light work was queued
-        turn: dict[str, Any] = {}
+        turn: dict[str, Any] = dict(window or {})
         t = 0.0
         while pending or asks or holds or any(j["state"]["state"] in ("queued", "running") for j in jobs.values()):
             now = BASE + t

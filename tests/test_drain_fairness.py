@@ -78,6 +78,25 @@ class Fairness(unittest.TestCase):
             now += TICK
         return seen
 
+    def gate_starts(
+        self, turn: dict[str, Any], submitted: float, ends: list[float], now: float = NOW
+    ) -> tuple[bool, dict[str, Any]]:
+        """One plan call at NOW from the turn record TURN: built drain X, submitted at SUBMITTED, waits for a
+        light job that ends in 9 minutes; drains of another campaign ended at ENDS. Whether a gate check
+        expected to run 10 minutes starts beside X, and the turn record plan returns."""
+        built = self.job(1, "exclusive", "x", submitted, 300, build="make")
+        built["state"] = {"state": "running", "phase": "built", "claimed": now - 250}
+        light = self.job(2, "light", "z", now - 600, 600)
+        light["state"] = {"state": "running", "claimed": now - 60, "started": now - 60}
+        gate = self.job(3, "light", "g", now - 60, 600, priority=self.module.GATE_PRIORITY)
+        jobs = [built, light, gate]
+        for n, end in enumerate(ends, 5):
+            drain = self.job(n, "exclusive", "y", submitted - 100, 600)
+            drain["state"] = {"state": "done", "claimed": end - 700, "started": end - 600, "ended": end}
+            jobs.append(drain)
+        start, _, turn = self.module.plan(jobs, now, dict(turn))
+        return gate["id"] in [j["id"] for j in start], turn
+
     def turn(self, opened: float) -> dict[str, Any]:
         return {"until": opened + 3600, "for": "drain turn", "opened": opened, "since": opened}
 
@@ -106,10 +125,12 @@ class Fairness(unittest.TestCase):
         held = sorted((a, k) for k, level, a, _ in run["holds"] if level == "exclusive")
         return [f"{rows[k]['campaign']}{rows[k]['id']}" for _, k in held]
 
-    def held(self, queue: list[dict[str, Any]], *, known: bool = True) -> dict[int, tuple[float, float]]:
-        """QUEUE through tests/queue_sim.py's host: each job's first hold (not a build's), as seconds from
-        the queue's start to its grant and to its end, by the job's number."""
-        run = queue_sim.simulate(self.module, queue, known=known)
+    def held(
+        self, queue: list[dict[str, Any]], *, known: bool = True, window: dict[str, Any] | None = None
+    ) -> dict[int, tuple[float, float]]:
+        """QUEUE through tests/queue_sim.py's host (from the turn record WINDOW): each job's first hold (not
+        a build's), as seconds from the queue's start to its grant and to its end, by the job's number."""
+        run = queue_sim.simulate(self.module, queue, known=known, window=window)
         out: dict[int, tuple[float, float]] = {}
         for k, _, a, b in sorted(run["holds"], key=lambda h: h[2]):
             if ":" not in k and int(k) not in out:
@@ -361,17 +382,8 @@ class Fairness(unittest.TestCase):
         """C23: a turn opened 50 minutes ago; built drain X, due when it opened, waits for a light job that
         ends in 9 minutes, and Y, a drain of the turn, ended 5 minutes ago. X is DRAIN_WAIT past its first
         due, so a gate check expected to run 10 minutes waits; Y's end moves no due."""
-        built = self.job(1, "exclusive", "x", NOW - 4200, 300)
-        built["state"] = {"state": "running", "phase": "built", "claimed": NOW - 250}
-        built["spec"]["build"] = "make"
-        light = self.job(2, "light", "z", NOW - 600, 600)
-        light["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
-        gate = self.job(3, "light", "g", NOW - 60, 600, priority=self.module.GATE_PRIORITY)
-        ended = self.job(5, "exclusive", "x", NOW - 4300, 600)
-        ended["state"] = {"state": "done", "claimed": NOW - 1000, "started": NOW - 900, "ended": NOW - 300}
         turn = {"until": NOW + 600, "for": "drain turn", "opened": NOW - 3000, "since": NOW - 3000}
-        start, _, _ = self.module.plan([built, light, gate, ended], NOW, turn)
-        self.assertEqual([j["id"] for j in start], [])
+        self.assertFalse(self.gate_starts(turn, NOW - 4200, [NOW - 300])[0])
 
     def test_a_stream_of_gate_checks_holds_each_drain_of_a_turn_from_its_first_due(self) -> None:
         """C23: four of X's drains (10 minutes each) fall due at 21 minutes while a 30-minute light job
@@ -385,6 +397,88 @@ class Fairness(unittest.TestCase):
         held = self.held(queue)
         late = sorted((held[2 + k][0] - (60 + k) - self.drain_wait) / 60 for k in range(4))
         self.assertLessEqual(late[2], 20 + 10 + 2 * 10 + 2, late)
+
+    def test_a_gate_check_starts_beside_a_drain_until_a_drain_wait_past_its_due_with_no_turn_open(self) -> None:
+        """The bound with no turn record (none opened, `campaign window --close`, a stretch or turn over): X
+        opens the turn on this tick, its due counted from the last drain, one run in a lull. The gate check
+        starts 5 minutes past that due and waits 25 minutes past it."""
+        self.assertTrue(self.gate_starts({}, NOW - 6000, [NOW - 1500])[0])
+        self.assertFalse(self.gate_starts({}, NOW - 6000, [NOW - 2700])[0])
+
+    def test_a_gate_check_waits_beside_a_drain_submitted_into_an_open_turn_past_its_bound(self) -> None:
+        """The bound for a drain submitted into an open turn: its due is its submit plus DRAIN_WAIT. The gate
+        check starts 5 minutes past it and waits 25 minutes past it."""
+        turn = {"until": NOW + 600, "for": "drain turn", "opened": NOW - 3600, "since": NOW - 3600}
+        self.assertTrue(self.gate_starts(turn, NOW - 1500, [NOW - 4000])[0])
+        self.assertFalse(self.gate_starts(turn, NOW - 2700, [NOW - 4000])[0])
+
+    def test_a_gate_check_waits_beside_a_drain_past_its_first_due_though_a_drain_of_a_window_just_ended(
+        self,
+    ) -> None:
+        """C25: C23's case in a manual window (`campaign window` names its purpose): X was due when the window
+        opened 50 minutes ago, and Y, a drain of the window, ended 5 minutes ago. The gate check waits."""
+        window = {"until": NOW + 600, "for": "release", "opened": NOW - 3000}
+        self.assertFalse(self.gate_starts(window, NOW - 4200, [NOW - 300])[0])
+
+    def test_a_gate_check_waits_beside_a_drain_of_an_expired_window_past_its_due(self) -> None:
+        """The bound once a manual window is over: X's due counts from the last drain, one of the window, 50
+        minutes ago, and X opens a turn on this tick. The gate check waits."""
+        window = {"until": NOW - 60, "for": "release", "opened": NOW - 3600}
+        self.assertFalse(self.gate_starts(window, NOW - 6000, [NOW - 3000])[0])
+
+    def test_a_gate_check_waits_beside_a_kept_drain_past_its_kept_due_though_a_drain_ran_inside_the_stretch(
+        self,
+    ) -> None:
+        """C26: the starved rule cut the turn at Y1's end, 45 minutes ago; Y2 ran in a lull inside the light
+        stretch and ended 28 minutes ago. Kept drain X opens the turn when the stretch ends, 25 minutes ago,
+        and the turn carries the kept due: on a tick of the turn, the gate check waits beside X."""
+        stretch = {"until": NOW - 1500, "for": "light stretch", "opened": NOW - 2700, "since": NOW - 5000}
+        started, turn = self.gate_starts(stretch, NOW - 6000, [NOW - 2700, NOW - 1700], now=NOW - 1500)
+        self.assertEqual((started, turn["for"]), (True, "drain turn"))
+        self.assertFalse(self.gate_starts(turn, NOW - 6000, [NOW - 2700, NOW - 1700])[0])
+
+    def test_a_gate_check_waits_beside_a_drain_whose_turn_expired_and_the_next_turn_counts_from_its_opening(
+        self,
+    ) -> None:
+        """The bound when a drain's turn ends before its admission: on the tick the turn expires, X's first due
+        is its due when that turn opened, and the gate check waits. The next turn counts from its own
+        opening, from Y's end inside the expired turn (turn_stream's fourth drain, by the batch rule): there
+        it starts, 5 minutes past that due."""
+        turn = {"until": NOW - 1200, "for": "drain turn", "opened": NOW - 4800, "since": NOW - 4800}
+        started, turn = self.gate_starts(turn, NOW - 6000, [NOW - 1500])
+        self.assertEqual((started, turn["for"], turn["opened"]), (False, "drain turn", NOW))
+        self.assertTrue(self.gate_starts(turn, NOW - 6000, [NOW - 1500], now=NOW + 30)[0])
+
+    def test_a_stream_of_gate_checks_holds_each_drain_of_a_window_from_its_first_due(self) -> None:
+        """C25: turn_stream's queue in a manual window opened at 0 for 3 hours: the drains are due at once.
+        The third takes its hold within its submit, DRAIN_WAIT twice, a running gate check and the two
+        drains before it (72 minutes; 69 here), not a DRAIN_WAIT past each drain's end (116)."""
+        queue = [q(1, "light", "z", 0, 1800, minutes=30)]
+        queue += [q(2 + k, "exclusive", "x", 60 + k, 600) for k in range(4)]
+        gate = self.module.GATE_PRIORITY
+        queue += light_stream(100, "g", (600, 600 + 3 * 3600), 240, took=600, minutes=10, priority=gate)
+        window = {"until": queue_sim.BASE + 3 * 3600, "for": "release", "opened": queue_sim.BASE}
+        held = self.held(queue, window=window)
+        after = sorted((held[2 + k][0] - (60 + k)) / 60 for k in range(4))
+        self.assertLessEqual(after[2], 20 + 20 + 10 + 2 * 10 + 2, after)
+
+    def test_a_drain_kept_through_a_stretch_with_a_drain_inside_it_is_held_from_its_kept_due(self) -> None:
+        """C26: eight 65-minute light jobs fill the slots; X1 is held at 65 and, with L (priority 1) waiting,
+        its end at 76 cuts the turn: the stretch runs to the kept due, 96. X2 and X3 are kept; X2 (13
+        minutes) runs in a lull inside the stretch, and from 84 gate checks arrive every 4 minutes. X3 takes
+        its hold within DRAIN_WAIT, a running gate check and a tick of its kept due (31 minutes), not of X2's
+        end (47)."""
+        queue = [q(10 + i, "light", "w", 0, 3900, minutes=65) for i in range(8)]
+        queue.append(q(2, "exclusive", "x", 0, 600))
+        queue.append(q(1, "light", "l", 30, 300, minutes=5, priority=1))
+        queue.append(q(3, "exclusive", "x", 1800, 13 * 60, minutes=13))
+        queue.append(q(4, "exclusive", "x", 1801, 15 * 60, minutes=15))
+        gate = self.module.GATE_PRIORITY
+        queue += light_stream(100, "g", (84 * 60, 84 * 60 + 2 * 3600), 240, took=600, minutes=10, priority=gate)
+        held = self.held(queue)
+        kept = held[2][1] + self.drain_wait
+        self.assertLessEqual(held[3][1], kept, (held[3], kept))  # X2 ran inside the stretch
+        self.assertLessEqual((held[4][0] - kept) / 60, 20 + 10 + 1, (held[4], kept))
 
     def test_campaign_window_shows_a_light_stretch_until_the_worker_ends_it(self) -> None:
         """N15: `campaign window` names the light stretch while its record sets dues, past its until too."""
