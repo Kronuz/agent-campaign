@@ -355,6 +355,37 @@ class Fairness(unittest.TestCase):
         held = self.held(queue)
         self.assertLessEqual(held[2][0] - (60 + self.drain_wait), 30 * 60, held[2])
 
+    def test_a_gate_check_waits_beside_a_drain_past_its_first_due_though_a_drain_of_the_turn_just_ended(
+        self,
+    ) -> None:
+        """C23: a turn opened 50 minutes ago; built drain X, due when it opened, waits for a light job that
+        ends in 9 minutes, and Y, a drain of the turn, ended 5 minutes ago. X is DRAIN_WAIT past its first
+        due, so a gate check expected to run 10 minutes waits; Y's end moves no due."""
+        built = self.job(1, "exclusive", "x", NOW - 4200, 300)
+        built["state"] = {"state": "running", "phase": "built", "claimed": NOW - 250}
+        built["spec"]["build"] = "make"
+        light = self.job(2, "light", "z", NOW - 600, 600)
+        light["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
+        gate = self.job(3, "light", "g", NOW - 60, 600, priority=self.module.GATE_PRIORITY)
+        ended = self.job(5, "exclusive", "x", NOW - 4300, 600)
+        ended["state"] = {"state": "done", "claimed": NOW - 1000, "started": NOW - 900, "ended": NOW - 300}
+        turn = {"until": NOW + 600, "for": "drain turn", "opened": NOW - 3000, "since": NOW - 3000}
+        start, _, _ = self.module.plan([built, light, gate, ended], NOW, turn)
+        self.assertEqual([j["id"] for j in start], [])
+
+    def test_a_stream_of_gate_checks_holds_each_drain_of_a_turn_from_its_first_due(self) -> None:
+        """C23: four of X's drains (10 minutes each) fall due at 21 minutes while a 30-minute light job
+        runs, beside N22's stream of gate checks. The third, the last of the turn's batch, takes its hold
+        within DRAIN_WAIT, a running gate check and the two drains before it past its due (49 minutes), not
+        a DRAIN_WAIT past each drain's end (96). The fourth waits for the next turn, by the batch rule."""
+        queue = [q(1, "light", "z", 0, 1800, minutes=30)]
+        queue += [q(2 + k, "exclusive", "x", 60 + k, 600) for k in range(4)]
+        gate = self.module.GATE_PRIORITY
+        queue += light_stream(100, "g", (600, 600 + 3 * 3600), 240, took=600, minutes=10, priority=gate)
+        held = self.held(queue)
+        late = sorted((held[2 + k][0] - (60 + k) - self.drain_wait) / 60 for k in range(4))
+        self.assertLessEqual(late[2], 20 + 10 + 2 * 10 + 2, late)
+
     def test_campaign_window_shows_a_light_stretch_until_the_worker_ends_it(self) -> None:
         """N15: `campaign window` names the light stretch while its record sets dues, past its until too."""
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": d}):

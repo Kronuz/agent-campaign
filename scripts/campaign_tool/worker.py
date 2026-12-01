@@ -574,10 +574,8 @@ def plan(
 
     # a drain's wait counts from the last drain that ran: one cancelled or skipped while queued
     # never held the machine, so it must not restart the wait
-    last_drain = max(
-        (float(j["state"].get("ended") or 0) for j in jobs if drains(j) and j["state"].get("started")),
-        default=0.0,
-    )
+    drain_ends = [float(j["state"].get("ended") or 0) for j in jobs if drains(j) and j["state"].get("started")]
+    last_drain = max(drain_ends, default=0.0)
     # the starved rule's light stretch: DRAIN_WAIT from the drain that ended its turn, after which the
     # drains queued before it are due, whatever drain ends inside it
     stretch: Json = turn if turn.get("for") == "light stretch" else {}
@@ -604,8 +602,9 @@ def plan(
         """Whether drain J may be claimed: a deferred one only while no work of higher priority waits."""
         return prio(j) >= 0 or top is None or top <= prio(j)
 
-    def due_at(j: Json) -> float:
-        since = max(float(j["spec"].get("submitted") or 0), last_drain)
+    def due_at(j: Json, last: float | None = None) -> float:
+        """When drain J falls due, counting from the drain that ended LAST (by default, the last one)."""
+        since = max(float(j["spec"].get("submitted") or 0), last_drain if last is None else last)
         if prio(j) < 0:  # a stretch with no work of higher priority waiting
             since = max([since, *(t for p, t in waited.items() if p > prio(j))])
         elif kept(j):
@@ -626,6 +625,11 @@ def plan(
     holding = any(j not in pending for j in claimed)
     # when the first drain falls due: light work running far past it would hold it for hours
     due = min((due_at(j) for j in ready_drains), default=0.0)
+    # the first drain's due as of the turn's opening, which no drain of the turn ending moves (after a
+    # light stretch, its kept due): gate checks start beside an overdue drain until DRAIN_WAIT past it
+    opened = float(turn.get("opened") or now) if turn.get("for") == "drain turn" else now
+    before = max((end for end in drain_ends if end <= opened), default=0.0)
+    first_due = min((due_at(j, before) for j in ready_drains if prio(j) >= 0), default=due)
 
     def outlasts(j: Json) -> bool:
         """Whether light job J would run past the queued drain's due by more than DRAIN_HOLD."""
@@ -762,7 +766,7 @@ def plan(
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
         # an overdue drain waits: beside it start only work that ends before the running work, and gate
         # checks and landings (above AGED_PRIORITY) until the first drain has waited DRAIN_WAIT past its due
-        gate_first = prio(j) > AGED_PRIORITY and now <= due + drain_wait
+        gate_first = prio(j) > AGED_PRIORITY and now <= first_due + drain_wait
         behind = overdue and (weight or is_heavy) and not full and not mine(j) and not gate_first
         if behind and now + expect(j) > free_at:
             continue

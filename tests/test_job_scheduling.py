@@ -157,7 +157,8 @@ class Batches(unittest.TestCase):
         due drain's build claimed after the batch before it counts as light work between drains. At this
         one tick (30 s) the bounds are a tripwire for a gross change, not a measure: across twelve ticks
         from 2 to 60 s staging adds 2.6 drains on average (paired against the code before this quest,
-        1.75 more, SE 0.90), and all four bounds hold at 4 of the 12 (5 of 12 before)."""
+        1.75 more, SE 0.90), and all four bounds hold at 4 of the 12 (5 of 12 before), as measured at
+        agent-campaign:bec9127 (jobs 261130-194134-1c0b1f and 261130-194137-88046d)."""
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
         self.assertLess(after["light_wait"], 0.8 * before["light_wait"])
