@@ -74,8 +74,8 @@ def cmd_window(a: argparse.Namespace) -> int:
         return 0
     info = window_info()
     until = window_until(info)
-    if until and info.get("for") == "light stretch":
-        print(f"light stretch until {stamp(until)}: light work runs, then the drains queued before it")
+    if info.get("for") == "light stretch":  # the worker ends it on its next tick once its time is up
+        print(f"light stretch until {stamp(float(info['until']))}: light work runs, then the drains queued before it")
     else:
         print(f"window open until {stamp(until)}" if until else "no window open")
     return 0
@@ -86,20 +86,21 @@ def camp(job: Json) -> str:
     return str(job["spec"].get("campaign") or "")
 
 
-# a job queued past AGE runs at gate checks' priority, below a landing's (jobcmds.LANDING_PRIORITY, 3)
-AGED_PRIORITY = 2
+# a job queued past AGE rises above evidence (1), below gate checks (checks.GATE_PRIORITY, 2) and landings
+AGED_PRIORITY = 1.5
 
 
 def queue_order(queued: list[Json], aged: set[str], holds: Counter[str] | None = None) -> list[Json]:
-    """The order the worker tries queued jobs in: priority, the AGED raised to AGED_PRIORITY; the
-    campaign holding fewer light slots; the aged in submit order before the rest shortest first; ties
+    """The order the worker tries queued jobs in: priority, the AGED at 0 or above raised to AGED_PRIORITY;
+    the campaign holding fewer light slots; the aged in submit order before the rest shortest first; ties
     in submit order, since a job's id holds only its second and a random suffix."""
     held: Counter[str] = holds if holds is not None else Counter()
 
     def key(j: Json) -> tuple[Any, ...]:
         spec = j["spec"]
-        priority, aging = int(spec.get("priority", 0)), j["id"] in aged
-        if aging:
+        priority: float = int(spec.get("priority", 0))
+        aging = j["id"] in aged
+        if aging and priority >= 0:
             priority = max(priority, AGED_PRIORITY)
         minutes = 0 if aging else int(spec.get("minutes", 0) or 0)
         return (-priority, held[camp(j)], not aging, minutes, float(spec.get("submitted") or 0))
@@ -579,7 +580,7 @@ def plan(
     )
     # the starved rule's light stretch: DRAIN_WAIT from the drain that ended its turn, after which the
     # drains queued before it are due, whatever drain ends inside it
-    stretch = turn if turn.get("for") == "light stretch" else {}
+    stretch: Json = turn if turn.get("for") == "light stretch" else {}
 
     # deferred drains wait for work of higher priority: the priorities waiting now, and when each last did
     def prio(j: Json) -> int:
@@ -644,10 +645,10 @@ def plan(
     sharing = max(1, len(wanting | {c for c, n in holds.items() if n}))
     slots = light_slots(heavy)
     share = math.ceil(slots / sharing)  # no slot idles while every campaign has its share
-    # shortest first, except that a job queued past `age` rises to AGED_PRIORITY and goes ahead of
-    # newer work there in submit order, so a stream of shorter or higher-priority work never starves
-    # it; a landing's stays above, and deferred work (priority below 0) does not age
-    aged = {j["id"] for j in queued if prio(j) >= 0 and now - float(j["spec"].get("submitted") or now) > age}
+    # shortest first, except that a job queued past `age` goes ahead of newer work of its priority in
+    # submit order, and one at 0 or above rises to AGED_PRIORITY, so a stream of shorter or plain
+    # evidence never starves it; gate checks and landings stay above, deferred work within its own
+    aged = {j["id"] for j in queued if now - float(j["spec"].get("submitted") or now) > age}
     queued = queue_order(queued, aged, holds)
 
     # a draining hold blocks new light holds until the running ones end: start one only when
@@ -678,7 +679,8 @@ def plan(
         # a stretch of DRAIN_WAIT from that drain's end, so a long drain queue cannot hold it for hours;
         # the turn's fair share carries over to the turn after it
         since = turn.get("since") or turn.get("opened")
-        turn = {"until": last_drain + drain_wait, "for": "light stretch", "opened": last_drain, "since": since}
+        cut: Json = {"until": last_drain + drain_wait, "for": "light stretch", "opened": last_drain, "since": since}
+        turn = stretch = cut
     # an open window, not a light stretch: every ready drain is due, back to back
     window = turn.get("for") != "light stretch" and window_until(turn, now) > 0
     # a drain waiting for its build slot, or a deferred one behind work of higher priority, holds no one up
@@ -689,8 +691,8 @@ def plan(
         since = stretch.get("since")
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": since or now}
         window = True
-    elif stretch and now >= float(stretch["until"]) and not any(kept(j) for j in pending):
-        turn = {}  # the stretch is over and none of the drains it gave way to waits
+    elif stretch and now >= float(stretch["until"]):
+        turn = {}  # the stretch is over and none of the drains it gave way to is overdue
     # while the last heavy job's drain holds and its batch has room, the next heavy job goes first, so
     # light work is not readmitted between them; a full batch lets light work go first once, even past
     # an overdue drain, and the drains behind it wait for their turn

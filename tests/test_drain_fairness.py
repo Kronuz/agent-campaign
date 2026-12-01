@@ -5,7 +5,13 @@ drain's build; a job queued past AGE goes before newer work of any priority."""
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
+import json
 import os
+import tempfile
+import time
 import unittest
 from typing import Any
 from unittest import mock
@@ -99,6 +105,16 @@ class Fairness(unittest.TestCase):
         rows = {f"{q['id']:06d}": q for q in queue}
         held = sorted((a, k) for k, level, a, _ in run["holds"] if level == "exclusive")
         return [f"{rows[k]['campaign']}{rows[k]['id']}" for _, k in held]
+
+    def held(self, queue: list[dict[str, Any]], *, known: bool = True) -> dict[int, tuple[float, float]]:
+        """QUEUE through tests/queue_sim.py's host: each job's first hold (not a build's), as seconds from
+        the queue's start to its grant and to its end, by the job's number."""
+        run = queue_sim.simulate(self.module, queue, known=known)
+        out: dict[int, tuple[float, float]] = {}
+        for k, _, a, b in sorted(run["holds"], key=lambda h: h[2]):
+            if ":" not in k and int(k) not in out:
+                out[int(k)] = (a - queue_sim.BASE, b - queue_sim.BASE)
+        return out
 
     def test_two_campaigns_drains_alternate_within_a_turn(self) -> None:
         """A1: campaign X submits five drains, then campaign Y one, all due in a drain turn: Y's drain is
@@ -237,6 +253,79 @@ class Fairness(unittest.TestCase):
         start, _, _ = self.module.plan([*running, old, landing], NOW, {})
         self.assertEqual([j["id"] for j in start], [landing["id"]])
 
+    def test_a_light_stretch_ends_at_its_until_though_a_drain_it_kept_cannot_run(self) -> None:
+        """C10 (stale_since): the starved rule cuts X's turn after X's four drains; W's deferred drain, queued
+        before the cut, waits behind priority-1 light work for hours. The stretch's record still ends at
+        its until, so the turn X9 and Y's three newer drains fall due in counts from its own opening, and
+        X9, submitted first, is held first."""
+        queue = light_stream(1000, "z", (0, 60), 1, took=240, minutes=5, priority=1)
+        queue += light_stream(100, "z", (60, 6 * 3600), 60, took=240, minutes=5, priority=1)
+        queue += [q(1 + i, "exclusive", "x", i, 600) for i in range(4)]
+        queue += [q(20, "exclusive", "w", 300, 600, priority=-1), q(9, "exclusive", "x", 200 * 60, 600)]
+        queue += [q(31 + i, "exclusive", "y", 200 * 60 + 10 * (i + 1), 600) for i in range(3)]
+        held = self.held(queue)
+        self.assertEqual(min((9, 31, 32, 33), key=lambda n: held[n][0]), 9, {n: held[n] for n in (9, 31, 32, 33)})
+
+    def test_a_drain_kept_by_a_stretch_long_over_waits_a_drain_wait_after_the_last_drain(self) -> None:
+        """C10 (stale_due): X7, queued before the starved rule cut X's turn, runs after a job that ends at
+        152 minutes; Q's drain runs at 140 in a lull of light work. The stretch ended an hour before, so X7
+        is due a DRAIN_WAIT after Q's end, not at once: light work arriving after Q has its stretch."""
+        queue = light_stream(1000, "z", (0, 60), 1, took=240, minutes=5, priority=1)
+        queue += light_stream(100, "z", (60, 130 * 60), 120, took=240, minutes=5, priority=1)
+        queue += light_stream(400, "z", (151 * 60, 300 * 60), 60, took=240, minutes=5, priority=1)
+        queue += [q(1 + i, "exclusive", "x", i, 600) for i in range(4)]
+        queue += [q(50, "none", "x", 0, 152 * 60, minutes=240), q(7, "exclusive", "x", 6, 600, after=[50])]
+        queue.append(q(40, "exclusive", "q", 140 * 60, 600))
+        held = self.held(queue)
+        self.assertGreaterEqual(held[7][0] - held[40][1], self.drain_wait, f"X7 {held[7]}, Q {held[40]}")
+
+    def test_a_long_deferred_job_ages_within_its_priority(self) -> None:
+        """C11 (deferred_aging): a deferred job (priority -1, 60 minutes declared) behind a stream of shorter
+        deferred jobs of its campaign (10 minutes, one every 90 s for 6 h). Past AGE it goes first within
+        its priority: held within AGE and one short job's run of its submit."""
+        queue = [q(1, "light", "a", 1800, 1800, minutes=60, priority=-1)]
+        queue += light_stream(100, "a", (0, 6 * 3600), 90, took=480, minutes=10, priority=-1)
+        held = self.held(queue, known=False)
+        self.assertLessEqual(held[1][0] - 1800, 3600 + 480 + TICK)
+
+    def test_a_turn_cut_after_its_stretch_was_over_keeps_its_fair_share(self) -> None:
+        """N13 (reopen_resets): X1 runs in a turn; Y1's 28-minute build then holds X2 and X3, built, back.
+        Light work waits past DRAIN_TURN: the starved rule cuts the turn when its stretch (DRAIN_WAIT from
+        X1's end) is already over, and the same tick opens the next turn. That turn keeps the cut turn's
+        count (X 1, Y 0), so once Y1 is built it goes before X2."""
+        queue = [q(100 + i, "light", "z", i, 1500, minutes=25, priority=1) for i in range(8)]
+        queue += [q(108 + i, "light", "z", 8 + i, 2700, minutes=45, priority=1) for i in range(16)]
+        queue += [q(1, "exclusive", "x", 300, 600), q(2, "exclusive", "x", 301, 600)]
+        queue += [q(3, "exclusive", "y", 302, 600, build=28 * 60.0), q(4, "exclusive", "x", 303, 600)]
+        held = self.held(queue)
+        self.assertLess(held[3][0], held[2][0], {n: held[n] for n in (1, 2, 3, 4)})
+
+    def test_gate_checks_go_before_aged_evidence(self) -> None:
+        """N12: evidence (priority 1) queued two hours and a gate check (`verify`'s, GATE_PRIORITY) submitted
+        a minute ago wait for the one free slot: the gate check goes first, as aged evidence rises only
+        between evidence and gate checks."""
+        self.assertLess(1, self.module.AGED_PRIORITY)
+        self.assertLess(self.module.AGED_PRIORITY, self.module.GATE_PRIORITY)
+        running = [self.job(10 + k, "light", "z", NOW - 600, 600) for k in range(7)]
+        for j in running:
+            j["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
+        old = self.job(1, "light", "x", NOW - 2 * 3600, 300, priority=1)
+        gate = self.job(2, "light", "y", NOW - 60, 300, priority=self.module.GATE_PRIORITY)
+        start, _, _ = self.module.plan([*running, old, gate], NOW, {})
+        self.assertEqual([j["id"] for j in start], [gate["id"]])
+
+    def test_campaign_window_shows_a_light_stretch_until_the_worker_ends_it(self) -> None:
+        """N15: `campaign window` names the light stretch while its record sets dues, past its until too."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": d}):
+            ended = time.time() - 60
+            stretch = {"until": ended, "for": "light stretch", "opened": ended - 1200, "since": ended - 4800}
+            with open(os.path.join(d, ".window"), "w") as f:
+                json.dump(stretch, f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.module.cmd_window(argparse.Namespace(close=False, minutes=None, purpose=None))
+            self.assertIn("light stretch until", out.getvalue())
+
     def test_the_2026_11_30_queue_admits_xapiands_drain_after_one_drain_and_the_stretch(self) -> None:
         """A4: the 2026-11-30 queue (tests/queue_sim.py INCIDENT) at the worker's 2 s tick, the plan knowing
         what it knew that morning: xapiand's drain 1ce080, due at 08:52:35 (its submit plus DRAIN_WAIT),
@@ -255,6 +344,16 @@ class Fairness(unittest.TestCase):
         self.assertLessEqual(len(ahead), 1, f"detent's drains held ahead of it: {ahead}")
         end = max([due, *(held[ids[r]][1] for r in ahead)])  # the stretch, and the drain ahead's run
         self.assertLessEqual(admitted, end + 60, f"{(admitted - due) / 60:.1f} min past its due")
+
+
+def light_stream(first: int, campaign: str, span: tuple[float, float], every: float, **kw: Any) -> list[dict[str, Any]]:
+    """queue_sim entries: light jobs of CAMPAIGN from FIRST, one every EVERY seconds in SPAN (start, end),
+    each running kw's TOOK."""
+    took, out, at = kw.pop("took"), list[dict[str, Any]](), span[0]
+    while at < span[1]:
+        out.append(q(first + len(out), "light", campaign, at, took, **kw))
+        at += every
+    return out
 
 
 def q(n: int, level: str, campaign: str, submitted: float, took: float, **kw: Any) -> dict[str, Any]:
