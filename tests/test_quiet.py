@@ -115,7 +115,7 @@ class Quiet(unittest.TestCase):
         return f"echo {name}-start >> {self.log}; sleep {seconds}; echo {name}-end >> {self.log}"
 
     def events(self) -> list[str]:
-        return self.log.read_text().split()
+        return self.log.read_text().split() if self.log.exists() else []  # none written yet
 
     def listed(self) -> str:
         return subprocess.run([sys.executable, str(QUIET), "list"], env=self.env, text=True, capture_output=True).stdout
@@ -296,7 +296,7 @@ class Quiet(unittest.TestCase):
         go, done = self.dir / "go", self.dir / "done"
         build = f"echo L-start >> {self.log}; until [ -e {go} ]; do sleep 0.1; done; echo L-end >> {self.log}"
         light = self.quiet("light", "L", "30", "a build", "--", "bash", "-c", build, **whole)
-        self.until(lambda: "L [" in self.listed())
+        self.until(lambda: "L-start" in self.events())  # held, and its command running
         measure = f"echo S-start >> {self.log}; until [ -e {done} ]; do sleep 0.1; done; echo S-end >> {self.log}"
         strict = self.quiet("strict", "S", "30", "measure", "--", "bash", "-c", measure, **whole)
         self.until(lambda: "S.pending [waiting, strict: " in self.listed() or "S-start" in self.events())
