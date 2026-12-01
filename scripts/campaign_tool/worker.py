@@ -761,8 +761,9 @@ def plan(
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
         # an overdue drain waits: beside it start only work that ends before the running work, and gate
-        # checks and landings (above AGED_PRIORITY), which go first
-        behind = overdue and (weight or is_heavy) and not full and not mine(j) and prio(j) <= AGED_PRIORITY
+        # checks and landings (above AGED_PRIORITY) until the first drain has waited DRAIN_WAIT past its due
+        gate_first = prio(j) > AGED_PRIORITY and now <= due + drain_wait
+        behind = overdue and (weight or is_heavy) and not full and not mine(j) and not gate_first
         if behind and now + expect(j) > free_at:
             continue
         if weight and holding:

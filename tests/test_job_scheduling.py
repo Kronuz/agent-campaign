@@ -156,8 +156,8 @@ class Batches(unittest.TestCase):
         against 26: a drain admitted only once no light job runs leaves less for staging to win here, and a
         due drain's build claimed after the batch before it counts as light work between drains. At this
         one tick (30 s) the bounds are a tripwire for a gross change, not a measure: across twelve ticks
-        from 2 to 60 s staging adds 1.9 drains on average (0.8 at the code before this quest; paired 1.1,
-        SE 0.85), and all four bounds hold at 7 of the 12 (5 of 12 before)."""
+        from 2 to 60 s staging adds 2.6 drains on average (paired against the code before this quest,
+        1.75 more, SE 0.90), and all four bounds hold at 4 of the 12 (5 of 12 before)."""
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
         self.assertLess(after["light_wait"], 0.8 * before["light_wait"])

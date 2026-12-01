@@ -331,17 +331,29 @@ class Fairness(unittest.TestCase):
         self.assertLess(held[8][0], held[31][0], {n: held[n] for n in (7, 8, 31)})
 
     def test_a_gate_check_starts_beside_an_overdue_drain(self) -> None:
-        """N18: a built, due drain waits for a running light job that ends in 9 minutes. A gate check
-        (GATE_PRIORITY) expected to run 10 starts at once; evidence of the same length waits for the drain."""
-        built = self.job(1, "exclusive", "x", NOW - 7200, 300)
+        """N18: a built drain, due 5 minutes ago, waits for a running light job that ends in 9 minutes. A
+        gate check (GATE_PRIORITY) expected to run 10 starts at once; evidence of the same length waits for
+        the drain."""
+        built = self.job(1, "exclusive", "x", NOW - 1500, 300)
         built["state"] = {"state": "running", "phase": "built", "claimed": NOW - 700}
         built["spec"]["build"] = "make"
         light = self.job(2, "light", "z", NOW - 600, 600)
         light["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
         gate = self.job(3, "light", "y", NOW - 60, 600, priority=self.module.GATE_PRIORITY)
         evidence = self.job(4, "light", "w", NOW - 60, 600, priority=1)
-        start, _, _ = self.module.plan([built, light, gate, evidence], NOW, self.turn(NOW - 600))
+        start, _, _ = self.module.plan([built, light, gate, evidence], NOW, self.turn(NOW - 300))
         self.assertEqual([j["id"] for j in start], [gate["id"]])
+
+    def test_a_stream_of_gate_checks_holds_a_due_drain_a_drain_wait_at_most(self) -> None:
+        """N22: X's drain is due at 21 minutes while a 30-minute light job runs; gate checks (10 minutes,
+        GATE_PRIORITY) arrive every 4 minutes for 3 hours, so one always runs. They start beside the due
+        drain for DRAIN_WAIT past its due; then the drain goes: held within that and the running work's
+        end (30 minutes past its due), not after the stream."""
+        queue = [q(1, "light", "z", 0, 1800, minutes=30), q(2, "exclusive", "x", 60, 600)]
+        gate = self.module.GATE_PRIORITY
+        queue += light_stream(100, "g", (600, 600 + 3 * 3600), 240, took=600, minutes=10, priority=gate)
+        held = self.held(queue)
+        self.assertLessEqual(held[2][0] - (60 + self.drain_wait), 30 * 60, held[2])
 
     def test_campaign_window_shows_a_light_stretch_until_the_worker_ends_it(self) -> None:
         """N15: `campaign window` names the light stretch while its record sets dues, past its until too."""
@@ -358,9 +370,9 @@ class Fairness(unittest.TestCase):
     def test_the_2026_11_30_queue_admits_xapiands_drain_after_one_drain_and_the_stretch(self) -> None:
         """A4: the 2026-11-30 queue (tests/queue_sim.py INCIDENT) at the worker's 2 s tick, the plan knowing
         what it knew that morning: xapiand's drain 1ce080, due at 08:52:35 (its submit plus DRAIN_WAIT),
-        takes its hold second in its turn, after one of detent's drains, once that drain ends: within one
-        drain's run and the light stretch from its due to that drain's hold. The code before this quest
-        held six of detent's drains ahead of it."""
+        takes its hold within 40 minutes of its due (36.4 in the replay), second in its turn: the turn's
+        first drain, one of detent's, is held and ends inside that bound, and 1ce080 follows at its end.
+        The code before this quest held six of detent's drains ahead of it, 132 minutes past its due."""
         queue = queue_sim.incident_queue()
         run = queue_sim.simulate(self.module, queue, tick=queue_sim.WORKER_TICK, known=True)
         rows = {q["record"]: q for q in queue}
@@ -371,8 +383,10 @@ class Fairness(unittest.TestCase):
         detent = [r for r, q in rows.items() if q["level"] == "exclusive" and q["campaign"] == "detent"]
         ahead = [r for r in detent if held[ids[r]][0] < admitted and rows[r]["submitted"] < due]
         self.assertLessEqual(len(ahead), 1, f"detent's drains held ahead of it: {ahead}")
-        end = max([due, *(held[ids[r]][1] for r in ahead)])  # the stretch, and the drain ahead's run
-        self.assertLessEqual(admitted, end + 60, f"{(admitted - due) / 60:.1f} min past its due")
+        self.assertLessEqual(admitted - due, 40 * 60, f"{(admitted - due) / 60:.1f} min past its due")
+        first = [held[ids[r]] for r in ahead]  # the turn's first drain: held, and 1ce080 right after it
+        self.assertEqual(len(first), 1, "the turn's first drain")
+        self.assertLessEqual(admitted, first[0][1] + 60, f"the first drain ended at {first[0][1] / 60:.1f} min")
 
 
 def light_stream(first: int, campaign: str, span: tuple[float, float], every: float, **kw: Any) -> list[dict[str, Any]]:
