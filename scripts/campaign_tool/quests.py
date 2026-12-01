@@ -119,6 +119,11 @@ def cmd_config(a: argparse.Namespace) -> int:
                 elif key == "tested_docs" and sep:
                     c.state["tested_docs"] = csv(value)
                 elif key == "env" and sep and all(re.fullmatch(r"[A-Za-z_]\w*=\S*", x) for x in csv(value)):
+                    if quiet := [n for n, _, _ in (x.partition("=") for x in csv(value)) if n.startswith("QUIET_")]:
+                        die(
+                            f"env= can't set {', '.join(quiet)}: quiet's settings belong to the host or a job's "
+                            "--env, since the worker plans a job's drain without the campaign's env"
+                        )
                     c.state["env"] = csv(value)  # every job's environment, read when it runs
                 elif key == "disk_warn" and sep and re.fullmatch(r"\d+(\.\d+)?|", value):
                     c.state.pop("disk_warn", None)
