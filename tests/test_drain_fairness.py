@@ -17,6 +17,7 @@ from typing import Any
 from unittest import mock
 
 import queue_sim
+import quiet
 from harness import campaign_module
 
 NOW = 1_800_000_000.0
@@ -29,7 +30,13 @@ class Fairness(unittest.TestCase):
 
     def setUp(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_")}
-        for patch in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "cpu_count", lambda: 16)):
+        for patch in (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(os, "cpu_count", lambda: 16),
+            mock.patch.object(
+                quiet, "splits_cores", lambda environ=None: True
+            ),  # strict jobs keep a heavy slot beside light work
+        ):
             patch.start()
             self.addCleanup(patch.stop)
         self.module = campaign_module()

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
+import quiet
 from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
 
 
@@ -25,7 +27,13 @@ class Batches(unittest.TestCase):
 
     def setUp(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_")}
-        for patch in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "cpu_count", lambda: 16)):
+        for patch in (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(os, "cpu_count", lambda: 16),
+            mock.patch.object(
+                quiet, "splits_cores", lambda environ=None: True
+            ),  # strict jobs keep a heavy slot beside light work
+        ):
             patch.start()
             self.addCleanup(patch.stop)  # 8 light slots, 4 beside a heavy job
         self.module = campaign_module()

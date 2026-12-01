@@ -1,5 +1,5 @@
 """quiet: measurements end at their deadline, holds outlive the stop, builds are not starved, and
-strict holds get their cores (Linux) or pause light work (QUIET_PAUSE)."""
+strict holds get their cores (Linux), drain light work where cores can't split, or pause it (QUIET_PAUSE)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from harness import alone, scratch
 
 QUIET = Path(__file__).resolve().parent.parent / "scripts" / "quiet.py"
 LINUX = sys.platform == "linux"
-NCPU = os.cpu_count() or 1
+NCPU = quiet.NCPU  # the host's, as quiet reads it
 HANG = 120  # seconds that end a hung test only: under load, starved quiet processes take tens
 
 
@@ -115,7 +115,7 @@ class Quiet(unittest.TestCase):
         return f"echo {name}-start >> {self.log}; sleep {seconds}; echo {name}-end >> {self.log}"
 
     def events(self) -> list[str]:
-        return self.log.read_text().split()
+        return self.log.read_text().split() if self.log.exists() else []  # none written yet
 
     def listed(self) -> str:
         return subprocess.run([sys.executable, str(QUIET), "list"], env=self.env, text=True, capture_output=True).stdout
@@ -289,45 +289,36 @@ class Quiet(unittest.TestCase):
         before, during = map(int, out.split())
         self.assertEqual(before, during)
 
-    def test_where_cores_cannot_split_strict_runs_beside_light_work_and_names_it(self) -> None:
-        whole = {"QUIET_STRICT_CPUS": f"0-{NCPU - 1}"}  # no partition, as on a Mac
-        whole["QUIET_LIGHT_SLOTS"] = "2"  # L and M run together, even on a 3-core runner (one slot)
-        go = self.dir / "go"
+    def test_where_cores_cannot_split_strict_drains_light_work_and_says_so(self) -> None:
+        """A1: with no core split (a Mac; here a strict set of every CPU), a strict hold waits while a light
+        hold is held, and light requests made while it waits or runs wait for it, as an exclusive's would."""
+        whole = {"QUIET_STRICT_CPUS": f"0-{NCPU - 1}", "QUIET_LIGHT_SLOTS": "2", "QUIET_STARVE_MIN": "60"}
+        go, done = self.dir / "go", self.dir / "done"
         build = f"echo L-start >> {self.log}; until [ -e {go} ]; do sleep 0.1; done; echo L-end >> {self.log}"
         light = self.quiet("light", "L", "30", "a build", "--", "bash", "-c", build, **whole)
-        self.until(lambda: "L [" in self.listed())
-        beside = self.dir / "beside"
-        # S ends once M has: a slow runner admits M late, and S must still run beside it
-        wait_m = f"echo S-start >> {self.log}; until grep -q M-end {self.log}; do sleep 0.1; done"
-        strict = self.quiet(
-            "strict",
-            "S",
-            "30",
-            "measure",
-            "--",
-            "bash",
-            "-c",
-            f"{wait_m}; echo S-end >> {self.log}",
-            QUIET_BESIDE=str(beside),
-            **whole,
-        )
-        self.until(lambda: "S [strict, beside light holds]" in self.listed())
-        late = self.quiet("light", "M", "30", "a test", "--", "bash", "-c", self.mark("M", 1), **whole)  # 5 polls
-        self.until(lambda: self.log.exists() and "M-end" in self.events())
-        go.touch()  # the build ends after M: S ran beside both
+        self.until(lambda: "L-start" in self.events())  # held, and its command running
+        measure = f"echo S-start >> {self.log}; until [ -e {done} ]; do sleep 0.1; done; echo S-end >> {self.log}"
+        strict = self.quiet("strict", "S", "30", "measure", "--", "bash", "-c", measure, **whole)
+        self.until(lambda: "S.pending [waiting, strict: " in self.listed() or "S-start" in self.events())
+        early = self.quiet("light", "M", "30", "a test", "--", "bash", "-c", self.mark("M", 0), **whole)
+        time.sleep(1)  # five polls of each
+        self.assertEqual(self.events(), ["L-start"])  # S waits for L; M waits for S
+        self.assertIn("S.pending [waiting, strict: behind 1 light hold]: measure", self.listed())
+        go.touch()
+        self.until(lambda: "S-start" in self.events())
+        late = self.quiet("light", "N", "30", "a test", "--", "bash", "-c", self.mark("N", 0), **whole)
+        time.sleep(1)
+        self.assertEqual(self.events(), ["L-start", "L-end", "S-start"])  # nothing started beside S
+        done.touch()
         _, err = strict.communicate(timeout=HANG)
-        late.communicate(timeout=HANG)
-        light.communicate(timeout=HANG)
+        for p in (light, early, late):
+            p.communicate(timeout=HANG)
         self.assertEqual(strict.returncode, 0, err)
         events = self.events()
-        self.assertLess(events.index("S-start"), events.index("L-end"))  # it never waited for the build
-        self.assertLess(events.index("M-end"), events.index("S-end"))  # nor did new light work wait for it
-        self.assertIn("S starts beside light holds: L (a build", err)
-        self.assertIn("S ran beside 2 light holds", err)
-        self.assertEqual([x.split()[0] for x in beside.read_text().splitlines()], ["L", "M"])
-        p = self.quiet("exclusive", "X", "30", "alone", "--", "bash", "-c", self.mark("X", 0), **whole)
-        p.communicate(timeout=HANG)
-        self.assertEqual(self.events()[-1], "X-end")  # exclusive still waits for every light hold
+        self.assertEqual(events[:4], ["L-start", "L-end", "S-start", "S-end"])
+        self.assertEqual(sorted(events[4:]), ["M-end", "M-start", "N-end", "N-start"])
+        self.assertIn("quiet: S: strict drains: no core split here", err)
+        self.assertNotIn("beside", err)
 
     @unittest.skipUnless(LINUX and NCPU >= 2, "cores are partitioned on Linux")
     def test_strict_and_light_holds_split_the_cores(self) -> None:
