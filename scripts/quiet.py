@@ -31,6 +31,7 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from types import FrameType
+from typing import NamedTuple
 
 import report
 from style import add_help, mark, paint, show_help
@@ -74,9 +75,10 @@ refused, since it would wait for its own parent.
 
 A throttled CPU measures slow: before CMD starts, strict and exclusive holds wait for the CPU speed
 limit to read 100 (at most QUIET_THERMAL_WAIT minutes), and sample it while CMD runs. A run that
-starts throttled after the wait or meets a limit below 100 ends with exit 124 and names the lowest
-limit and when it was seen. The limit is macOS's CPU_Speed_Limit (`pmset -g therm`) or, on Linux,
-a rise in the kernel's thermal throttle counters; a host that reports neither is unthrottled.
+starts throttled after the wait, meets a limit below 100 or fails to read it ends with exit 124 and
+names the lowest limit or the failure and when it was seen (a command that could not start keeps
+126 or 127). The limit is macOS's CPU_Speed_Limit (`pmset -g therm`) or, on Linux, a rise in the
+kernel's thermal throttle counters, CPU by CPU; a host that reports neither is unthrottled.
 
 Platforms: Linux pins cores with CPU affinity, FreeBSD with cpuset. Macs and single-CPU machines
 can't split cores: strict runs beside light holds (nice 19), or with QUIET_PAUSE=1 stops them
@@ -458,59 +460,124 @@ def locked() -> Iterator[None]:
 
 
 # CPU speed limit: a measurement taken while the CPU is thermally throttled is not the number it
-# claims to be (an i9-9980HK at CPU_Speed_Limit=60 put a 713-745 us p99 at 1000-1095 us).
+# claims to be (an i9-9980HK at CPU_Speed_Limit=60 put a 713-745 us p99 at 1000-1095 us). The read's
+# states and what each does to a run: the thermal-gate journal's lifecycle table.
 
-Reading = tuple[int, str]  # (limit in percent, 100 unthrottled; what it says, for logs and pills)
+CPU_SYS = Path("/sys/devices/system/cpu")
+PMSET_TIMEOUT = 2  # seconds; a read takes about 25 ms, and the gate's runs under the directory lock
 
 
-def pmset_limit() -> int | None:
-    """macOS's CPU_Speed_Limit from `pmset -g therm` (about 30 ms); None when it reports none."""
+class Read(NamedTuple):
+    """One read of the CPU speed limit. LIMIT is in percent, 100 unthrottled (Linux's counters read
+    0 for a rise of EVENTS), or None where the host reports none; ERROR says why a read failed."""
+
+    limit: int | None = None
+    words: str = ""
+    events: int = 0
+    error: str = ""
+
+
+def stamp(t: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+def pmset_read(seen: bool) -> Read:
+    """macOS's CPU_Speed_Limit from `pmset -g therm`. SEEN: this run read one before, so output
+    without it is a failed read, not a host that reports none."""
     try:
-        out = subprocess.run(["pmset", "-g", "therm"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", out)
-    return int(m.group(1)) if m else None
+        done = subprocess.run(["pmset", "-g", "therm"], capture_output=True, timeout=PMSET_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return Read(error=f"pmset took over {PMSET_TIMEOUT} s")
+    except OSError as e:
+        return Read(error=f"pmset did not start: {e.strerror or e}")
+    if done.returncode != 0:
+        return Read(error=f"pmset exited {done.returncode}")
+    try:
+        out = done.stdout.decode()
+    except UnicodeDecodeError:
+        return Read(error="pmset printed undecodable output")
+    m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)\s*$", out, re.M)
+    if m:
+        limit = int(m.group(1))
+        return Read(limit, f"CPU speed limit {limit}%")
+    if "CPU_Speed_Limit" in out:
+        return Read(error="pmset printed a CPU_Speed_Limit that does not parse")
+    if not out.strip():
+        return Read(error="pmset printed nothing")
+    if seen:
+        return Read(error="pmset stopped printing CPU_Speed_Limit")
+    return Read()
 
 
-def throttle_count() -> int | None:
-    """Linux's thermal throttle events since boot over every CPU; None where the kernel counts none."""
-    total, found = 0, False
-    for f in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/thermal_throttle/*_throttle_count"):
-        with contextlib.suppress(OSError, ValueError):
-            total += int(f.read_text())
-            found = True
-    return total if found else None
+def throttle_counts() -> tuple[dict[str, int], list[str]]:
+    """Linux's thermal throttle events since boot per `*_throttle_count` file (cpu3/thermal_throttle/
+    core_throttle_count), and the files that did not read."""
+    counts: dict[str, int] = {}
+    unread: list[str] = []
+    try:
+        files = sorted(CPU_SYS.glob("cpu[0-9]*/thermal_throttle/*_throttle_count"))
+    except OSError as e:
+        return counts, [f"{CPU_SYS} ({e.strerror or e})"]
+    for f in files:
+        name = str(f.relative_to(CPU_SYS))
+        try:
+            counts[name] = int(f.read_text())
+        except (OSError, ValueError):
+            unread.append(name)
+    return counts, unread
+
+
+def counters_read(before: dict[str, int]) -> tuple[Read, dict[str, int]]:
+    """The throttle events since BEFORE, file by file, and the counts to compare the next read with.
+    A file in only one of the two reads, one that did not read, or one whose count went down is a
+    failed read for that file, never a difference."""
+    now, unread = throttle_counts()
+    both = sorted(now.keys() & before.keys())
+    rise = sum(now[f] - before[f] for f in both if now[f] > before[f])
+    bad = [
+        *(f"{f} did not read" for f in unread),
+        *(f"{f} vanished" for f in sorted(before.keys() - now.keys() - set(unread))),
+        *(f"{f} appeared" for f in sorted(now.keys() - before.keys())),
+        *(f"{f} went down" for f in both if now[f] < before[f]),
+    ]
+    words = f"{rise} thermal throttle event{'s' if rise > 1 else ''}" if rise else "no throttling"
+    return Read(0 if rise else 100, words, rise, "; ".join(bad)), now
 
 
 class Thermal:
     """A strict or exclusive run's CPU speed limit: waited for before the run, sampled during it,
-    and its lowest reading since the hold was taken. Linux's counters give no percentage, so a
-    rise since the last read reads as limit 0."""
+    and what it met since the run started: its lowest limit, throttle events and failed reads."""
 
     def __init__(self, name: str) -> None:
         self.name = name
+        self.counts: dict[str, int] = {}
         self.source = "pmset" if shutil.which("pmset") else ""
-        self.count = None if self.source else throttle_count()
-        self.source = self.source or ("counters" if self.count is not None else "")
+        if not self.source:
+            self.counts, unread = throttle_counts()
+            self.source = "counters" if self.counts or unread else ""
+        self.seen = False  # pmset printed a limit during this run's reads
         self.read_at = time.time()
         self.waiting: float | None = None  # when it first waited for the limit
         self.lowest: tuple[int, str, float] | None = None
+        self.events, self.first_event = 0, 0.0
+        self.failures: list[tuple[str, float]] = []
+        self.logged = ""
         self.noted = False
 
-    def read(self) -> Reading | None:
+    def read(self) -> Read:
+        """A read of the limit; whatever goes wrong is a failed read, never an exception."""
         self.read_at = time.time()
-        if self.source == "pmset":
-            limit = pmset_limit()
-            return None if limit is None else (limit, f"CPU speed limit {limit}%")
-        if self.source == "counters":
-            now, before = throttle_count(), self.count
-            if now is None or before is None:
-                return None
-            self.count = now
-            rise = max(now - before, 0)
-            return (0, f"{rise} thermal throttle event{'s' if rise > 1 else ''}") if rise else (100, "no throttling")
-        return None
+        try:
+            if self.source == "pmset":
+                got = pmset_read(self.seen)
+                self.seen = self.seen or got.limit is not None
+                return got
+            if self.source == "counters":
+                got, self.counts = counters_read(self.counts)
+                return got
+        except Exception as e:  # a failed read invalidates the run; it never ends the hold
+            return Read(error=f"reading the CPU speed limit raised {e!r}")
+        return Read()
 
     def settle(self) -> None:
         """Lets the counters' first interval run a second, so the first read can see a rise."""
@@ -518,36 +585,49 @@ class Thermal:
             nap(self.read_at + 1 - time.time())
 
     def gate(self) -> str:
-        """Why the run waits ("" once it may start): a limit below 100, for at most QUIET_THERMAL_WAIT
-        minutes since it was first seen. The reading it starts on is the run's first sample."""
-        reading = self.read()
-        if reading is None:
+        """Why the run waits ("" once it may start): a limit below 100 or a failed read, for at most
+        QUIET_THERMAL_WAIT minutes since the first. The reading it starts on is the run's first sample."""
+        got = self.read()
+        if got.limit is None and not got.error:
             self.note()
-            return ""
-        if reading[0] < 100:
+        elif got.error or (got.limit is not None and got.limit < 100):
+            why = f"CPU speed limit unread: {got.error}" if got.error else got.words
+            self.log(got.error)
             self.waiting = self.waiting or time.time()
             waited = time.time() - self.waiting
             if waited < MINUTE * float(env("QUIET_THERMAL_WAIT", "15")):
-                return reading[1]
+                return why
             print(
-                f"quiet: {self.name} starts at {reading[1]} after waiting {waited / MINUTE:.1f} minutes for 100; "
+                f"quiet: {self.name} starts at {why} after waiting {waited / MINUTE:.1f} minutes for 100; "
                 "its result will be invalid",
                 file=sys.stderr,
             )
-        self.lowest = None
-        self.see(reading)
+        self.lowest, self.events = None, 0
+        self.failures.clear()
+        self.see(got)
         return ""
 
     def sample(self, force: bool = False) -> None:
         """Reads the limit every QUIET_THERMAL_SAMPLE seconds, or now with force."""
         if force or time.time() - self.read_at >= float(env("QUIET_THERMAL_SAMPLE", "10")):
-            reading = self.read()
-            if reading is not None:
-                self.see(reading)
+            self.see(self.read())
 
-    def see(self, reading: Reading) -> None:
-        if self.lowest is None or reading[0] < self.lowest[0]:
-            self.lowest = (*reading, time.time())
+    def see(self, got: Read) -> None:
+        now = time.time()
+        if got.error:
+            self.failures.append((got.error, now))
+            self.log(got.error)
+        if got.limit is not None and (self.lowest is None or got.limit < self.lowest[0]):
+            self.lowest = (got.limit, got.words, now)
+        if got.events:
+            self.first_event = self.first_event if self.events else now
+            self.events += got.events
+
+    def log(self, error: str) -> None:
+        """Says why a read failed, when the cause changes."""
+        if error and error != self.logged:
+            print(f"quiet: {self.name}: CPU speed limit unread at {stamp(time.time())}: {error}", file=sys.stderr)
+        self.logged = error
 
     def note(self) -> None:
         if not self.noted:
@@ -558,11 +638,18 @@ class Thermal:
             self.noted = True
 
     def invalid(self) -> str:
-        """The log line of a run that met a limit below 100, else ""."""
-        if self.lowest is None or self.lowest[0] >= 100:
-            return ""
-        _, words, seen = self.lowest
-        return f"quiet: {self.name} met {words} at {time.strftime('%H:%M:%S', time.localtime(seen))}; its result is invalid"
+        """The log line of a run that met a limit below 100 or a failed read, else ""."""
+        met: list[str] = []
+        if self.events:
+            met.append(
+                f"met {self.events} thermal throttle event{'s' if self.events > 1 else ''} from {stamp(self.first_event)}"
+            )
+        elif self.lowest is not None and self.lowest[0] < 100:
+            met.append(f"met {self.lowest[1]} at {stamp(self.lowest[2])}")
+        if self.failures:
+            (cause, at), n = self.failures[0], len(self.failures)
+            met.append(f"could not read the CPU speed limit {n} time{'s' if n > 1 else ''} from {stamp(at)} ({cause})")
+        return f"quiet: {self.name} {' and '.join(met)}; its result is invalid" if met else ""
 
 
 # Taking a hold
@@ -1087,8 +1174,8 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
         if thermal is not None and not STOPPING:
             thermal.sample(force=True)
             invalid = thermal.invalid()
-            if invalid:
-                print(f"{invalid} (exit 124; the command's was {code})", file=sys.stderr)
+            if invalid and code not in (126, 127):  # those never ran the command: nothing was measured
+                print(invalid + ("" if code == 124 else f" (exit 124; the command's was {code})"), file=sys.stderr)
                 code = 124
         return code
     finally:
@@ -1193,16 +1280,16 @@ def show_speed_limit() -> None:
     """Prints the CPU speed limit where the host reports one; it never changes check's exit."""
     thermal = Thermal("check")
     if thermal.source == "counters":
-        print(f"{paint('cpu', 'dim')}: {thermal.count} thermal throttle events since boot")
+        print(f"{paint('cpu', 'dim')}: {sum(thermal.counts.values())} thermal throttle events since boot")
         return
-    reading = thermal.read()
-    if reading is None:
-        return
-    if reading[0] < 100:
+    got = thermal.read()
+    if got.error:
+        print(f"{mark('❗')}{paint('cpu', 'yellow')}: speed limit unread: {got.error}")
+    elif got.limit is not None and got.limit < 100:
         print(
-            f"{mark('❗')}{paint('cpu', 'yellow')}: speed limit {reading[0]}%: strict and exclusive holds wait for 100"
+            f"{mark('❗')}{paint('cpu', 'yellow')}: speed limit {got.limit}%: strict and exclusive holds wait for 100"
         )
-    else:
+    elif got.limit is not None:
         print(f"{mark('✅')}{paint('cpu', 'green')}: speed limit 100%")
 
 

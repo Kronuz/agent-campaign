@@ -5,9 +5,10 @@ marked `alone` (they load the whole machine or time it) one at a time with nothi
   python3 run.py [-j JOBS] [--durations N] [TEST ...]
 
 TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`). Every test
-isolates its own repositories, job queue and quiet directory, so the order does not matter;
-`python3 -m unittest` runs the same tests one by one. Every test reads a CPU speed limit of 100 from
-a stub `pmset` first on PATH (quiet reads it before Linux's throttle counters), never the host's.
+isolates its own repositories, job queue and quiet directory, so the order does not matter.
+Every test reads a CPU speed limit of 100 from a stub `pmset` that run.py puts first on PATH (quiet
+reads it before Linux's throttle counters), never the host's. `python3 -m unittest` runs the same
+tests one by one without that stub, so on a throttled host their strict and exclusive jobs wait.
 """
 
 from __future__ import annotations

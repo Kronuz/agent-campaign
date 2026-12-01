@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,9 +26,31 @@ NCPU = os.cpu_count() or 1
 HANG = 120  # seconds that end a hung test only: under load, starved quiet processes take tens
 
 
-def therm(limit: int) -> str:
-    """What `pmset -g therm` prints on a Mac whose CPU speed limit is LIMIT."""
-    return f"2026-11-30 14:49:03 -0800 CPU Power notify\n\tCPU_Scheduler_Limit \t= 100\n\tCPU_Speed_Limit \t= {limit}\n"
+# A stub `pmset -g therm`: the Nth call answers the Nth line of its script, the last line after that.
+# A number prints that CPU_Speed_Limit; the words are the ways a read goes wrong, and "none" is a
+# host that records no limit (Apple Silicon, an Intel Mac before its first thermal event).
+PMSET = """#!/bin/sh
+echo "$*" >> {calls}
+n=$(($(wc -l < {calls})))
+line=$(sed -n "${{n}}p" {script})
+[ -n "$line" ] || line=$(tail -n 1 {script})
+case "$line" in
+  fail) exit 1 ;;
+  hang) exec sleep 30 ;;
+  bad) printf '\\377\\n' ;;
+  garbled) printf 'CPU Power notify\\n\\tCPU_Speed_Limit \\t= ?\\n' ;;
+  empty) ;;
+  none) echo 'Note: No CPU power status has been recorded' ;;
+  *) printf 'CPU Power notify\\n\\tCPU_Scheduler_Limit \\t= 100\\n\\tCPU_Speed_Limit \\t= %s\\n' "$line" ;;
+esac
+"""
+FAILED_READS = {  # each way a read fails, and the cause quiet names
+    "fail": "pmset exited 1",
+    "hang": "pmset took over 2 s",
+    "bad": "pmset printed undecodable output",
+    "garbled": "pmset printed a CPU_Speed_Limit that does not parse",
+    "empty": "pmset printed nothing",
+}
 
 
 def affinity(pid: int) -> list[int]:
@@ -58,15 +81,23 @@ class Quiet(unittest.TestCase):
         )
         # every test reads the CPU speed limit from this stub, never the host's own temperature
         self.therm, self.pmset_calls = self.dir / "therm", self.dir / "pmset-calls"
-        self.therm.write_text(therm(100))
+        self.limits("100")
         stub = self.dir / "pmset-bin"
         stub.mkdir()
-        (stub / "pmset").write_text(f'#!/bin/sh\necho "$*" >> {self.pmset_calls}\ncat {self.therm}\n')
+        (stub / "pmset").write_text(PMSET.format(calls=self.pmset_calls, script=self.therm))
         (stub / "pmset").chmod(0o755)
         self.env["PATH"] = f"{stub}:{self.env['PATH']}"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def limits(self, *lines: str) -> None:
+        """What the stub pmset answers from its next call on, one line per call."""
+        self.pmset_calls.unlink(missing_ok=True)
+        self.therm.write_text("".join(f"{x}\n" for x in lines))
+
+    def calls(self) -> int:
+        return len(self.pmset_calls.read_text().splitlines()) if self.pmset_calls.exists() else 0
 
     def quiet(self, *args: str, **env: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
@@ -369,20 +400,20 @@ class Quiet(unittest.TestCase):
                 f.wait()
 
     def test_a_measurement_waits_for_the_cpu_speed_limit(self) -> None:
-        self.therm.write_text(therm(60))
+        self.limits("60")
         p = self.quiet("strict", "S", "10", "measure", "--", "bash", "-c", self.mark("S", 0), QUIET_THERMAL_WAIT="60")
         self.until(lambda: "S.pending" in self.listed() or self.log.exists())
         time.sleep(1)  # five polls at 60%
         self.assertFalse(self.log.exists(), "a measurement started at a CPU speed limit of 60%")
         self.assertIn("S.pending [waiting, strict: CPU speed limit 60%]: measure", self.listed())
-        self.therm.write_text(therm(100))
+        self.limits("100")
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 0, err)
         self.assertEqual(self.events(), ["S-start", "S-end"])
         self.assertNotIn("invalid", err)
 
     def test_a_measurement_that_waited_out_its_wait_still_throttled_is_invalid(self) -> None:
-        self.therm.write_text(therm(70))
+        self.limits("70")
         p = self.quiet("exclusive", "X", "10", "measure", "--", "true", QUIET_THERMAL_WAIT="0")
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 124, err)
@@ -393,7 +424,7 @@ class Quiet(unittest.TestCase):
 
     def test_a_run_that_meets_a_cpu_speed_limit_is_invalid(self) -> None:
         # the limit is back at 100 when the command ends: only a sample taken during the run sees 55
-        dip = f"printf '{therm(55)}' > {self.therm}; sleep 1.5; printf '{therm(100)}' > {self.therm}"
+        dip = f"echo 55 > {self.therm}; sleep 1.5; echo 100 > {self.therm}"
         for level in ("strict", "exclusive"):
             with self.subTest(level):
                 p = self.quiet(level, "M", "10", "measure", "--", "bash", "-c", dip, QUIET_THERMAL_SAMPLE="0.2")
@@ -404,28 +435,103 @@ class Quiet(unittest.TestCase):
     def test_a_run_at_full_speed_keeps_its_exit(self) -> None:
         for level in ("strict", "exclusive"):
             with self.subTest(level):
-                self.pmset_calls.unlink(missing_ok=True)
+                self.limits("100")
                 p = self.quiet(
                     level, "M", "10", "measure", "--", "bash", "-c", "sleep 1.5; exit 3", QUIET_THERMAL_SAMPLE="0.2"
                 )
                 _, err = p.communicate(timeout=HANG)
                 self.assertEqual(p.returncode, 3, err)
-                self.assertGreaterEqual(len(self.pmset_calls.read_text().splitlines()), 3)  # sampled, not skipped
+                self.assertGreaterEqual(self.calls(), 3)  # sampled, not skipped
                 self.assertNotIn("invalid", err)
 
     def test_a_light_hold_never_reads_or_waits_for_the_cpu_speed_limit(self) -> None:
-        self.therm.write_text(therm(50))
+        self.limits("50")
         p = self.quiet("light", "L", "10", "build", "--", "bash", "-c", "exit 5", QUIET_THERMAL_WAIT="60")
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 5, err)
         self.assertFalse(self.pmset_calls.exists(), "a light hold read the CPU speed limit")
 
     def test_a_host_without_a_speed_limit_says_so_once_and_runs(self) -> None:
-        self.therm.write_text("Note: No CPU power status has been recorded\n")
+        self.limits("none")
         p = self.quiet("strict", "S", "10", "measure", "--", "sleep", "1", QUIET_THERMAL_SAMPLE="0.2")
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 0, err)
         self.assertEqual(err.count("reports no CPU speed limit"), 1, err)
+
+    def test_the_read_at_exit_counts(self) -> None:
+        # the command ends long before the first sample: only the read after it sees 55
+        p = self.quiet("strict", "E", "10", "measure", "--", "bash", "-c", f"echo 55 > {self.therm}")
+        _, err = p.communicate(timeout=HANG)
+        self.assertEqual(p.returncode, 124, err)
+        self.assertRegex(err, r"E met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
+
+    def test_a_throttled_run_is_invalid_unless_its_command_never_ran(self) -> None:
+        self.limits("60")
+        for cmd, code, said in (
+            (["bash", "-c", "exit 3"], 124, "N met CPU speed limit 60% at"),
+            ([str(self.dir / "missing")], 127, "cannot run"),  # nothing was measured: its code stays
+        ):
+            with self.subTest(code):
+                p = self.quiet("strict", "N", "10", "measure", "--", *cmd, QUIET_THERMAL_WAIT="0")
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, code, err)
+                self.assertIn(said, err)
+                self.assertEqual("(exit 124; the command's was 3)" in err, code == 124, err)
+
+    def test_a_failed_read_is_never_a_host_without_a_limit(self) -> None:
+        for kind, cause in FAILED_READS.items():
+            with self.subTest(kind):
+                self.limits(kind)
+                p = self.quiet("strict", "F", "10", "measure", "--", "bash", "-c", "exit 0", QUIET_THERMAL_WAIT="0")
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, 124, err)
+                self.assertIn("CPU speed limit unread at ", err)
+                self.assertIn(cause, err)
+                self.assertNotIn("reports no CPU speed limit", err)
+                self.assertNotIn("Traceback", err)
+                self.assertRegex(
+                    err,
+                    rf"F could not read the CPU speed limit \d+ times? from \d\d:\d\d:\d\d \({cause}\); its result is invalid",
+                )
+
+    def test_a_failed_read_never_ends_a_wait(self) -> None:
+        for kind, cause in FAILED_READS.items():
+            with self.subTest(kind):
+                self.limits("60", "60", kind, "100")
+                started = self.dir / "started"
+                started.unlink(missing_ok=True)
+                cmd = f"wc -l < {self.pmset_calls} > {started}"
+                p = self.quiet("strict", "W", "10", "measure", "--", "bash", "-c", cmd, QUIET_THERMAL_WAIT="60")
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, 0, err)  # the failure came before the run, which read 100
+                self.assertEqual(int(started.read_text()), 4, "the run started before the limit read 100")
+                self.assertIn(cause, err)
+                self.assertNotIn("Traceback", err)
+
+    def test_a_failed_read_during_the_run_keeps_the_hold_and_invalidates_it(self) -> None:
+        held = self.dir / "held"
+        listing = f"sleep 1; {sys.executable} {QUIET} list > {held}"  # the hold is still there at the end
+        for kind, cause in {**FAILED_READS, "none": "pmset stopped printing CPU_Speed_Limit"}.items():
+            with self.subTest(kind):
+                self.limits("100", kind, "100")
+                held.unlink(missing_ok=True)
+                p = self.quiet(
+                    "exclusive", "R", "10", "measure", "--", "bash", "-c", listing, QUIET_THERMAL_SAMPLE="0.2"
+                )
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, 124, err)
+                self.assertIn(cause, err)
+                self.assertNotIn("Traceback", err)
+                self.assertIn("R [exclusive]: measure", held.read_text())
+                self.assertRegex(err, rf"R could not read the CPU speed limit 1 time from \d\d:\d\d:\d\d \({cause}\)")
+
+    def test_check_names_a_failed_read_and_keeps_its_exit(self) -> None:
+        for kind, cause in FAILED_READS.items():
+            with self.subTest(kind):
+                self.limits(kind)
+                p = self.quiet("check", QUIET_DISK_WARN_GB="0")
+                out, err = p.communicate(timeout=HANG)
+                self.assertEqual((p.returncode, out, err), (0, f"cpu: speed limit unread: {cause}\nfree\n", ""))
 
     def test_a_light_hold_waits_for_memory(self) -> None:
         p = self.quiet("light", "mem", "1", "build", "--", "true", QUIET_MIN_MEM_GB="100000", QUIET_LIGHT_WAIT="0")
@@ -479,15 +585,111 @@ class ExclusiveIsolation(unittest.TestCase):
 class SpeedLimit(unittest.TestCase):
     """Linux's throttle counters read as a limit, and a waiting request's reason keeps its place."""
 
-    @mock.patch.object(quiet.shutil, "which", mock.Mock(return_value=None))  # no pmset: Linux
-    def test_a_rise_in_the_throttle_counters_reads_as_throttled(self) -> None:
-        counts = iter([5, 5, 8, 8])
-        with mock.patch.object(quiet, "throttle_count", lambda: next(counts)):
-            thermal = quiet.Thermal("t")
-            self.assertEqual(thermal.source, "counters")
-            self.assertEqual(thermal.read(), (100, "no throttling"))
-            self.assertEqual(thermal.read(), (0, "3 thermal throttle events"))
-            self.assertEqual(thermal.read(), (100, "no throttling"))
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=scratch())
+        self.addCleanup(tmp.cleanup)
+        self.sys = Path(tmp.name)  # a fake /sys/devices/system/cpu: 4 CPUs, 2 counts each, and the files beside them
+        for cpu in range(4):
+            group = self.sys / f"cpu{cpu}" / "thermal_throttle"
+            group.mkdir(parents=True)
+            for kind in ("core", "package"):
+                (group / f"{kind}_throttle_count").write_text(f"{cpu + 1}\n")
+                (group / f"{kind}_throttle_total_time_ms").write_text("9999\n")
+            (self.sys / f"cpu{cpu}" / "cpufreq").mkdir()
+            (self.sys / f"cpu{cpu}" / "cpufreq" / "scaling_cur_freq").write_text("2400000\n")
+        for patch in (
+            mock.patch.object(quiet, "CPU_SYS", self.sys),
+            mock.patch.object(quiet.shutil, "which", mock.Mock(return_value=None)),  # no pmset: Linux
+            mock.patch.dict(os.environ, {"QUIET_THERMAL_WAIT": "15"}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def count(self, cpu: int, value: str, kind: str = "core") -> None:
+        (self.sys / f"cpu{cpu}" / "thermal_throttle" / f"{kind}_throttle_count").write_text(value)
+
+    def offline(self, cpu: int) -> None:
+        shutil.rmtree(self.sys / f"cpu{cpu}" / "thermal_throttle")
+
+    def test_the_counters_are_read_file_by_file(self) -> None:
+        counts, unread = quiet.throttle_counts()
+        self.assertEqual(unread, [])
+        self.assertEqual(counts["cpu2/thermal_throttle/package_throttle_count"], 3)
+        self.assertEqual(sorted(counts.values()), [1, 1, 2, 2, 3, 3, 4, 4])  # no time_ms, no cpufreq
+
+    def test_a_rise_reads_as_throttled_and_no_change_as_unthrottled(self) -> None:
+        thermal = quiet.Thermal("t")
+        self.assertEqual(thermal.source, "counters")
+        self.assertEqual(thermal.read(), quiet.Read(100, "no throttling"))
+        self.count(1, "5")
+        self.count(2, "4", "package")
+        self.assertEqual(thermal.read(), quiet.Read(0, "4 thermal throttle events", 4))
+        self.assertEqual(thermal.read(), quiet.Read(100, "no throttling"))
+
+    def test_a_cpu_going_offline_is_a_failed_read_never_a_difference(self) -> None:
+        thermal = quiet.Thermal("t")
+        self.count(1, "5")  # cpu1 rises by 3 while cpu3 (4 + 4 events) goes away
+        self.offline(3)
+        got = thermal.read()
+        self.assertEqual((got.limit, got.events), (0, 3))
+        self.assertEqual(
+            got.error,
+            "cpu3/thermal_throttle/core_throttle_count vanished; cpu3/thermal_throttle/package_throttle_count vanished",
+        )
+        self.assertEqual(thermal.read(), quiet.Read(100, "no throttling"))  # the next interval compares cpu0-2
+
+    def test_a_cpu_coming_online_is_a_failed_read_never_a_burst(self) -> None:
+        self.offline(3)
+        thermal = quiet.Thermal("t")
+        group = self.sys / "cpu3" / "thermal_throttle"
+        group.mkdir()
+        (group / "core_throttle_count").write_text("17\n")
+        got = thermal.read()
+        self.assertEqual((got.limit, got.events), (100, 0))
+        self.assertEqual(got.error, "cpu3/thermal_throttle/core_throttle_count appeared")
+
+    def test_an_unreadable_or_falling_count_is_a_failed_read(self) -> None:
+        thermal = quiet.Thermal("t")
+        self.count(1, "5")
+        self.count(2, "garbage")
+        self.count(0, "0", "package")
+        got = thermal.read()
+        self.assertEqual((got.limit, got.events), (0, 3))
+        self.assertEqual(
+            got.error,
+            "cpu2/thermal_throttle/core_throttle_count did not read; cpu0/thermal_throttle/package_throttle_count went down",
+        )
+
+    def test_a_failed_counter_read_waits_and_invalidates_the_run(self) -> None:
+        thermal = quiet.Thermal("t")
+        self.offline(3)
+        self.assertEqual(
+            thermal.gate(),
+            "CPU speed limit unread: cpu3/thermal_throttle/core_throttle_count vanished; cpu3/thermal_throttle/package_throttle_count vanished",
+        )
+        self.assertEqual(thermal.gate(), "")  # cpu0-2 again, unchanged: the run starts
+        self.assertEqual(thermal.invalid(), "")
+        self.count(0, "9")
+        self.offline(2)
+        thermal.sample(force=True)
+        self.assertRegex(
+            thermal.invalid(),
+            r"^quiet: t met 8 thermal throttle events from \d\d:\d\d:\d\d and could not read the CPU speed limit 1 time "
+            r"from \d\d:\d\d:\d\d \(cpu2/thermal_throttle/core_throttle_count vanished; .*\); its result is invalid$",
+        )
+
+    def test_any_exception_in_a_read_is_a_failed_read(self) -> None:
+        thermal = quiet.Thermal("t")
+        with mock.patch.object(quiet, "counters_read", mock.Mock(side_effect=RuntimeError("boom"))):
+            self.assertEqual(
+                thermal.read(), quiet.Read(error="reading the CPU speed limit raised RuntimeError('boom')")
+            )
+
+    def test_a_host_without_counters_or_pmset_reports_no_limit(self) -> None:
+        for cpu in range(4):
+            self.offline(cpu)
+        thermal = quiet.Thermal("t")
+        self.assertEqual((thermal.source, thermal.read()), ("", quiet.Read()))
 
     def test_a_waiting_reason_keeps_the_request_in_its_place(self) -> None:
         with tempfile.TemporaryDirectory(dir=scratch()) as tmp, mock.patch.object(quiet, "DIR", Path(tmp)):
