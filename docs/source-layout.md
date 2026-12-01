@@ -50,7 +50,7 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `ci.py` (574 lines): GitHub CI: the runs and jobs at a commit, asked in the background and read
   once per command. Boundary: the tool's only conversation with GitHub (`gh`). Opened alone when CI
   evidence is missing or a command waits on GitHub.
-- `evidence.py` (1,000 lines): Criteria and their evidence: the quest file's criteria, journal rows,
+- `evidence.py` (997 lines): Criteria and their evidence: the quest file's criteria, journal rows,
   tagged jobs and checks; and when evidence runs: the one State decision (`iterating`), who holds a
   job asked by which quest (`holders_of`, `held_by`), and what `job rerun` and `verify` do with one
   (`rerun_hold`, `verify_hold`), which the commands, the to-do and the hints of `status` and `land`
@@ -99,7 +99,7 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `wait.py` (288 lines): Waiting: sleeping until a quest branch moves, a job ends, a message
   arrives, or the lead's to-do list has an item it has not been shown. Boundary: the wait command and what wakes it. Opened alone when a wait wakes too late or
   not at all.
-- `jobcmds.py` (652 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
+- `jobcmds.py` (653 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
   `message`. Boundary: the `job` and `message` command lines over the job store and mail. Opened
   alone to change a job command's options or output.
 - `checks.py` (254 lines): `check` and `verify`: the campaign's consistency, housekeeping, and a
