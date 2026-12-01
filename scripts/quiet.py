@@ -5,7 +5,7 @@ Levels:
   light      Builds, tests, fuzz. A few run at once, at nice 19, on the cores a strict hold
              leaves free.
   strict     A measurement on its own cores, one at a time, beside light work. Macs can't
-             split cores, so there it shares them with light work at nice 19.
+             split cores, so there it drains light work as exclusive does.
   exclusive  A measurement with the machine to itself, for cache-sensitive A/Bs and numbers
              you publish.
 
@@ -21,6 +21,7 @@ import argparse
 import contextlib
 import errno
 import fcntl
+import functools
 import os
 import re
 import shutil
@@ -81,11 +82,13 @@ names the lowest limit or the failure and when it was seen (a command that could
 126 or 127). The limit is macOS's CPU_Speed_Limit (`pmset -g therm`) or, on Linux, a rise in the
 kernel's thermal throttle counters, CPU by CPU; a host that reports neither is unthrottled.
 
-Platforms: Linux pins cores with CPU affinity, FreeBSD with cpuset. Macs and single-CPU machines
-can't split cores: strict runs beside light holds (nice 19), or with QUIET_PAUSE=1 stops them
-(SIGSTOP) while it runs and resumes them after. Either way it prints the light holds beside it,
-and appends them to the file $QUIET_BESIDE names. On Linux strict also moves qemu VMs (QUIET_VM
-names the measured one), so a measurement inside a VM can be strict; elsewhere use exclusive.""",
+Platforms: Linux pins cores with CPU affinity, FreeBSD with cpuset; strict prints the light holds
+that ran beside it on the other cores, and appends them to the file $QUIET_BESIDE names. Macs and
+single-CPU machines can't split cores: there strict drains as exclusive does (it waits for every
+light hold and for the load to settle, and keeps new ones out until it ends), or with QUIET_PAUSE=1
+stops them (SIGSTOP) while it runs and resumes them after. On Linux strict also moves qemu VMs
+(QUIET_VM names the measured one), so a measurement inside a VM can be strict; elsewhere use
+exclusive.""",
         """environment:
   QUIET_STRICT_CPUS    the strict core set (default: upper half of the physical cores,
                        SMT siblings together, e.g. 4-7)
@@ -140,7 +143,8 @@ SUFFIXES = (".tmp", ".pending", ".starving")
 # 32 MB random walk slowed 58% beside a 4-job build on an 8-core VM), which is why cache-sensitive
 # numbers take exclusive. macOS has no affinity: beside a measurement, 4 build-like loads cost
 # 7-8% (Intel) and 5-10% (Apple Silicon) of CPU-bound timing at nice 19 or background QoS alike,
-# and nothing when SIGSTOPped, so a strict hold there shares the machine (or pauses light holds).
+# and nothing when SIGSTOPped, and the heat they make throttles it, so a strict hold there drains
+# light work as an exclusive one does (or pauses light holds).
 PIN = (
     "affinity"
     if sys.platform == "linux"
@@ -212,6 +216,13 @@ def strict_set(exclusive: bool) -> str:
     s = env("QUIET_STRICT_CPUS", "") or core_set()
     rest = complement(s)
     return s if rest and rest != complement("") else ""
+
+
+@functools.cache
+def splits_cores() -> bool:
+    """Whether a strict hold gets cores of its own here; where it can't, it drains light work as an
+    exclusive hold does. The worker's plan reads this too, once per process."""
+    return bool(strict_set(False))
 
 
 # Hold files
@@ -335,7 +346,7 @@ def strict_beside(name: str, starving: bool) -> str | None:
         if not live(info):
             drop(path)
             continue
-        if (not pending and get(info, "level") == "light") or get(info, "shared") == "1":
+        if not pending and get(info, "level") == "light":
             continue
         cpus = get(info, "cpus")
         if not cpus:
@@ -426,14 +437,7 @@ def grace(level: str) -> int:
     return TERM_GRACE + 5 if level == "strict" or KILL else 0
 
 
-def shares(exclusive: bool) -> bool:
-    """Whether a strict hold runs beside light holds without its own cores: where cores can't be split."""
-    return not exclusive and not strict_set(exclusive) and env("QUIET_PAUSE", "") != "1"
-
-
-def write_hold(
-    name: str, minutes: int, what: str, pid: int, level: str, *, cpus: str = "", pause: str = "", shared: bool = False
-) -> None:
+def write_hold(name: str, minutes: int, what: str, pid: int, level: str, *, cpus: str = "", pause: str = "") -> None:
     who = os.environ.get("QUIET_WHO") or f"{os.environ.get('USER', '')} in {Path.cwd().name} (ppid {os.getppid()})"
     put(
         DIR / name,
@@ -447,7 +451,6 @@ def write_hold(
             ("who", who),
             ("cpus", cpus),
             ("pause", pause),
-            ("shared", "1" if shared else ""),
         ],
     )
 
@@ -755,9 +758,7 @@ def strict_turn(name: str, exclusive: bool, start: float) -> tuple[tuple[str, st
         return (None, "light holds on its cores") if unpinned_light(name, complement(cpus)) else ((cpus, ""), "")
     if env("QUIET_PAUSE", "") == "1" and not exclusive:  # light holds are paused instead of waited out
         return (None, "a light hold that can't pause") if unpausable_light(name) else (("", "1"), "")
-    if shares(exclusive):  # light holds keep running at nice 19 beside it
-        return ("", ""), ""
-    lights = count("light", name)
+    lights = count("light", name)  # no cores of its own: it drains, as an exclusive hold does
     if lights:
         return None, f"behind {lights} light hold{'s' if lights > 1 else ''}"
     # let the load settle, but not forever: other sessions' work isn't ours to wait out
@@ -785,7 +786,6 @@ def claim_name(name: str, minutes: int, what: str, level: str, exclusive: bool) 
                     ("what", what),
                     ("since", time.strftime("%H:%M:%S")),
                     ("level", "strict"),
-                    ("shared", "1" if shares(exclusive) else ""),
                 ],
             )
     return ""
@@ -861,8 +861,7 @@ def acquire(name: str, minutes: int, what: str, level: str, exclusive: bool, *, 
         with locked():
             got, why = try_hold(name, level, exclusive, start, thermal)
             if got is not None:
-                shared = level == "strict" and shares(exclusive)
-                write_hold(name, minutes, what, me, level, cpus=got[0], pause=got[1], shared=shared)
+                write_hold(name, minutes, what, me, level, cpus=got[0], pause=got[1])
                 for path in (DIR / f"{name}.pending", marker):
                     path.unlink(missing_ok=True)
                 return True
@@ -1185,6 +1184,8 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
     if clash:
         print(f"quiet: {name} is already held or awaited by {clash}; use another name", file=sys.stderr)
         return 2
+    if level == "strict" and not exclusive and not splits_cores() and env("QUIET_PAUSE", "") != "1":
+        print(f"quiet: {name}: strict drains: no core split here", file=sys.stderr)
     hold = DIR / name
     started, code = 0.0, 1
     guard: subprocess.Popen[bytes] | None = None
@@ -1202,8 +1203,7 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
         pill(name, minutes, f"{level}: {what}", "hammer")
         info = read(hold)
         cpus, until = get(info, "cpus"), int(get(info, "until"))
-        shared = get(info, "shared") == "1"
-        kind = "exclusive" if exclusive or (level == "strict" and not cpus and not shared) else level
+        kind = "exclusive" if exclusive or (level == "strict" and not cpus) else level
         os.environ["QUIET_HELD"] = f"{name} {kind} {os.getpid()}"  # quiet inside the command runs under this hold
         if level == "strict" and get(info, "pause") == "1":
             pause_light(name)
@@ -1270,12 +1270,9 @@ def show_holds(out: bool) -> int:
     state = 1
     for path, info in live_holds():
         level, cpus, who = get(info, "level") or "strict", get(info, "cpus"), get(info, "who")
-        shared = get(info, "shared") == "1"
-        label = "exclusive" if level == "strict" and not cpus and not shared else level
+        label = "exclusive" if level == "strict" and not cpus else level
         if get(info, "pause") == "1":
             label = "strict, pausing light holds"
-        elif shared:
-            label = "strict, beside light holds"
         if out:
             on = f" cpus {cpus}" if cpus else ""
             by = f", by {who}" if who else ""
@@ -1283,9 +1280,9 @@ def show_holds(out: bool) -> int:
             print(
                 f"{mark(emoji)}{path.name} [{paint(label, color)}{on}]: {get(info, 'what')} (since {get(info, 'since')}, until {clock(get(info, 'until'))}{by})"
             )
-        if level != "light" and not cpus and not shared:  # needs the whole machine
+        if level != "light" and not cpus:  # needs the whole machine
             state = 0
-        elif state:  # light, or strict on its own cores or shared, which leaves room for light holds
+        elif state:  # light, or strict on its own cores, which leaves room for light holds
             state = 2
     return state
 

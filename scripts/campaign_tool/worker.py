@@ -18,6 +18,8 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+import quiet
+
 from .alarm import watch_calls
 from .core import ENTRY, HEAVY, LIGHT_RUN, SHORT_RUN, Json, atomic_write, jobs_dir, plural, sh, stamp
 from .disk import daily_prune
@@ -26,7 +28,6 @@ from .reuse import what_stem
 from .runner import admit, reap, spawn, worker_alive
 
 
-# a strict hold pins its own cores only where quiet can (Linux, FreeBSD's cpuset); elsewhere it drains
 def expected_seconds(spec: Json, took: dict[tuple[str, str, str], list[float]]) -> float:
     """How long a job should run: the longest of its command's last three runs, at most its --minutes."""
     declared = 60.0 * int(spec.get("minutes") or 30)
@@ -41,8 +42,9 @@ def run_kind(spec: Json) -> tuple[str, str, str]:
 
 def drains(job: Json) -> bool:
     """A job whose hold waits for every light hold and blocks new ones while it waits: an exclusive
-    one. A strict hold runs beside light holds, on its own cores where the host can split them."""
-    return bool(job["spec"].get("level") == "exclusive")
+    one, and a strict one where quiet can't give it cores of its own (`quiet.splits_cores`)."""
+    level = job["spec"].get("level")
+    return level == "exclusive" or (level == "strict" and not quiet.splits_cores())
 
 
 def window_info() -> Json:
