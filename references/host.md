@@ -89,7 +89,15 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   there and reset to the ref per job (a build dir configured from `$JOB_REF_NAME` stays valid);
   without a slot they live under the job's own directory. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
-- **Builds for measurements.** `--after` only orders jobs. `--build CMD` runs CMD as a light job (30
+- **A slot runs its build's chain.** Before a job builds or runs in a slot, the runner stamps it
+  (`NAME.commit`: the slot's commit and `--ref` commits, then the jobs that ran there at them) and
+  logs the stamp it found, so every result traces to the outputs it ran on. A job queued `--after` a
+  job that passed in its slot binds the slot to that build: until every such job has ended, a job at
+  other code that runs after none of them (a mutant, another head's, another `--ref`'s) waits, as for
+  a held slot; one at the build's code runs. A bound job that finds the slot moved since its build
+  (a `--sync` job, a slot made again) ends 125 ("slot moved: built at X by J; K at Y ran since")
+  without running its command: rerun its build, then it `--after` that build.
+- **Builds for measurements.** `--after` orders jobs (in one slot it also binds the slot, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
   heavy hold, keeping the slot.
 - **Scheduling.** The worker starts with the first submit or wait and exits when idle while cmux lists no recorded lead, whose to-do it mails. It runs one strict or exclusive job at a time and up to half the CPUs' worth of light
