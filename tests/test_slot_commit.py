@@ -353,7 +353,7 @@ class Stamp(Slot):
         rebuilt = self.run_in(self.c, f"{self.BUILD}; true rebuilt", "--sync")
         shutil.rmtree(self.slot)  # removed by hand, its stamp left: the runner makes the slot again
         self.git(self.home, "worktree", "prune")
-        again = self.run_in(self.c, self.SUITE, "--after", rebuilt, "--sync")
+        again = self.run_in(self.c, f"{self.SUITE}; true again", "--after", rebuilt, "--sync")  # no twin to reuse
         self.moved(again, f"slot moved: built at {self.c[:12]} by {rebuilt}; the slot holds no stamp of it")
 
     def test_a3_the_stamp_keeps_awaited_builds_and_the_last_runs(self) -> None:
@@ -415,7 +415,7 @@ class Stamp(Slot):
         go2.touch()
         self.wait(blocker2, late)
         self.assertEqual(self.job(late)["exit"], 125)
-        self.assertFalse(slot.exists())
+        self.wait_until(lambda: not slot.exists())  # the runner drops it after recording the result
 
 
 class Remedy(Slot):
