@@ -1,4 +1,5 @@
-"""A task's probe that must fail is submitted with --fails-without and never holds its merge."""
+"""A task's probe that must fail is submitted with --fails-without and never holds its merge, and only
+a job still queued or running that reads from the task's worktree does."""
 
 from __future__ import annotations
 
@@ -55,4 +56,21 @@ class TaskProbes(CampaignCase):
         spec["submitted"] = times[probe] - 1
         specs[plain].write_text(json.dumps(spec))
         shutil.rmtree(self.root / "jobs" / ".index")  # it keeps a finished job's spec
+        self.ok(self.home, "task", "merge", "fix", "lib")
+
+    def test_an_ended_job_that_read_from_the_task_never_holds_its_merge(self) -> None:
+        task = self.task()
+        reader = self.submit(self.home, "--", f"cat {task / 'lib' / 'util.py'}")
+        self.ok(self.home, "wait", reader, "--timeout", "60")
+        self.assertEqual(self.job(reader)["state"], "done")
+        self.ok(self.home, "task", "merge", "fix", "lib")
+        self.assertFalse(task.exists(), "the merge left the task's worktree")
+
+    def test_a_running_reader_holds_the_merge_naming_it_until_it_ends(self) -> None:
+        task = self.task()
+        reader = self.submit(self.home, "--", f"sleep 60; cat {task / 'lib' / 'util.py'}")
+        self.fails(self.home, "task", "merge", "fix", "lib", match=f"job {reader} reads from {task}")
+        self.ok(self.home, "job", "cancel", reader)
+        self.run_cli(self.home, "wait", reader, "--timeout", "60")
+        self.assertEqual(self.job(reader)["state"], "cancelled")
         self.ok(self.home, "task", "merge", "fix", "lib")
