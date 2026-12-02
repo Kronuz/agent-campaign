@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -44,12 +45,30 @@ from .core import (
     stamp,
     write_json,
 )
-from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, attempt_dir, campaign_env, finish, load_job, slot_of
+from .jobs import (
+    FAILS_WITHOUT,
+    NO_RUN,
+    all_jobs,
+    attempt_dir,
+    awaited,
+    campaign_env,
+    finish,
+    load_job,
+    read_stamp,
+    shown,
+    slot_code,
+    slot_moved,
+    slot_of,
+    stamp_file,
+    write_stamp,
+)
 from .mirrors import mirror_env, mirror_pins
 from .repo import _listed, rev
 from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
 TREE_DEPTH = 3  # slot/ref-x/.deps/y-subbuild: how far down a slot's build trees are looked for
+# seconds a runner beats through its prepare from the slot's lock on; past it reap reads it as hung
+SETUP_LIMIT = float(os.environ.get("CAMPAIGN_SETUP_SECONDS", str(30 * 60)))
 
 
 def drop_slot(slot: Path) -> bool:
@@ -62,6 +81,7 @@ def drop_slot(slot: Path) -> bool:
     with fh:
         common = git(slot, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
         worktree_remove(str(Path(common).parent) if common else str(slot), slot)
+        stamp_file(slot.name).unlink(missing_ok=True)
         slot.with_name(slot.name + ".lock").unlink(missing_ok=True)  # a waiter that opened it retries
     return True
 
@@ -170,11 +190,13 @@ def kill_group(child: subprocess.Popen[bytes], beat: Path) -> None:
 
 
 def worktree_add(repo: Path, path: Path, commit: str, beat: Path | None = None) -> None:
+    """Checks out COMMIT at PATH, the runner's own: `-f -f` replaces a registration a killed add left
+    there, locked or not."""
     for attempt in range(10):
         if beat:
             beat.touch()
         p = subprocess.run(
-            ["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(path), commit],
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-f", "-f", "--detach", str(path), commit],
             capture_output=True,
             text=True,
         )
@@ -186,8 +208,9 @@ def worktree_add(repo: Path, path: Path, commit: str, beat: Path | None = None) 
 
 
 def worktree_remove(repo: str, path: Path) -> None:
+    """Removes the runner's own checkout at PATH and its registration, locked by a killed add or not."""
     if path.exists():
-        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(path)], capture_output=True)
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "-f", "-f", str(path)], capture_output=True)
         shutil.rmtree(path, ignore_errors=True)
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
 
@@ -202,7 +225,7 @@ def slot_lock_try(slot: Path) -> TextIO | None:
     lock.parent.mkdir(parents=True, exist_ok=True)
     while True:
         if lock.is_dir():  # an older runner's lock: wait while the runner its pid names lives
-            with contextlib.suppress(FileNotFoundError, ValueError):
+            with contextlib.suppress(FileNotFoundError, NotADirectoryError, ValueError):
                 if not runs(int((lock / "pid").read_text()), " _run "):
                     shutil.rmtree(lock, ignore_errors=True)
             if lock.is_dir():
@@ -228,9 +251,10 @@ def slot_idle(slot: Path) -> bool:
     if not lock.exists():
         return True
     if lock.is_dir():
-        with contextlib.suppress(FileNotFoundError, ValueError):
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError, ValueError):
             return not runs(int((lock / "pid").read_text()), " _run ")
-        return False
+        if lock.is_dir():
+            return False  # a runner is writing its pid
     fh = slot_lock_try(slot)
     if fh is not None:
         fh.close()
@@ -245,35 +269,124 @@ def slot_lock(slot: Path, beat: Path) -> None:
     _slot_locks[slot.name] = fh
 
 
-def prepare(spec: Json, d: Path) -> Path:
-    """The job's sources at its exact commits; the agent's own worktree is never used."""
-    if not spec.get("commit"):
-        return Path(spec["cwd"])
-    repo = Path(spec["repo"])
-    if spec.get("slot"):
-        slot = jobs_dir() / "slots" / spec["slot"]
-        slot_lock(slot, d / "heartbeat")
-        if not (slot / ".git").exists():
-            shutil.rmtree(slot, ignore_errors=True)
-            worktree_add(repo, slot, spec["commit"], d / "heartbeat")
+@contextlib.contextmanager
+def beating(beat: Path, limit: float | None = None) -> Iterator[None]:
+    """Touches BEAT every BEAT seconds while the block runs, for at most LIMIT: a slow step (a fresh
+    `git worktree add` on a loaded host) is the runner at work, never a dead runner for reap to kill
+    mid-add, which leaves the checkout naming a registration git's cleanup already deleted."""
+    done = threading.Event()
+
+    def run() -> None:
+        end = time.time() + (SETUP_LIMIT if limit is None else limit)
+        while not done.wait(BEAT) and time.time() < end:
+            with contextlib.suppress(OSError):
+                beat.touch()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def unregistered(tree: Path) -> str:
+    """Why checkout TREE is not a work tree git knows, or "" when it is: its `.git` names an admin dir
+    whose `gitdir` names that `.git` back. A killed `git worktree add` deletes the admin dir before
+    the tree, and the admin dir's name may since belong to another tree."""
+    dotgit = tree / ".git"
+    if dotgit.is_dir():
+        return ""
+    try:
+        admin = Path(dotgit.read_text().strip().removeprefix("gitdir:").strip())
+    except OSError:
+        return "it has no .git"
+    admin = admin if admin.is_absolute() else tree / admin
+    try:
+        back = Path((admin / "gitdir").read_text().strip())
+    except OSError:
+        return f"its .git names {admin}, which {'has no gitdir' if admin.is_dir() else 'is gone'}"
+    back = back if back.is_absolute() else admin / back
+    if back.resolve() != dotgit.resolve():
+        return f"its .git names {admin}, the work tree at {back.parent}"
+    return ""
+
+
+def reset(tree: Path, commit: str) -> str:
+    """Checks out COMMIT in TREE: "" once TREE is clean there, else why not."""
+    p = subprocess.run(
+        ["git", "-C", str(tree), "checkout", "-q", "--detach", "--force", commit], capture_output=True, text=True
+    )
+    if p.returncode:
+        return f"its reset to {commit[:12]} failed: {p.stderr.strip()}"
+    if rev(tree, "HEAD") != commit or git(tree, "status", "--porcelain", "--untracked-files=no"):
+        return f"it is not clean at {commit[:12]}"
+    return ""
+
+
+def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
+    """The job's sources at its exact commits; the agent's own worktree is never used. A slot that is
+    not a work tree git knows, or whose reset fails, is made again (SAY names why), its stamp with it.
+    The runner beats through it from the slot's lock on (slot_lock beats while it waits)."""
+    beat = d / "heartbeat"
+    slot = jobs_dir() / "slots" / spec["slot"] if spec.get("commit") and spec.get("slot") else None
+    if slot:
+        slot_lock(slot, beat)
+    with beating(beat):
+        if not spec.get("commit"):
+            checkout_refs(spec, d)
+            return Path(spec["cwd"])
+        repo = Path(spec["repo"])
+        if slot:
+            why = unregistered(slot) or reset(slot, spec["commit"])
+            if why:
+                if slot.exists():
+                    say(f"campaign: slot {slot.name} made again: {why}")
+                stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
+                shutil.rmtree(slot, ignore_errors=True)
+                worktree_add(repo, slot, spec["commit"], beat)
+                if why := reset(slot, spec["commit"]):
+                    die(f"slot {slot} made again: {why}")
+            root = slot
         else:
-            git(slot, "checkout", "-q", "--detach", "--force", spec["commit"])
-        if rev(slot, "HEAD") != spec["commit"] or git(slot, "status", "--porcelain", "--untracked-files=no"):
-            die(f"slot {slot} is not clean at {spec['commit'][:12]}")
-        root = slot
-    else:
-        root = d / "src"
-        worktree_remove(str(repo), root)
-        worktree_add(repo, root, spec["commit"], d / "heartbeat")
-    for name, ref in spec["refs"].items():
+            root = d / "src"
+            worktree_remove(str(repo), root)
+            worktree_add(repo, root, spec["commit"], beat)
+        checkout_refs(spec, d)
+        return root / spec["cwd"]
+
+
+def restamp(spec: Json, jid: str, log: Path) -> str:
+    """Logs the stamp a slot job finds at its start and adds its own line, under the slot's lock; a job
+    whose build the slot no longer holds (slot_moved) leaves the stamp and gets the cause."""
+    slot = spec["slot"]
+    lines = read_stamp(slot)
+    moved = slot_moved(spec, lines)
+    with open(log, "a") as note:
+        last = (
+            f"stamped at {shown(lines[-1][0], lines[-1][1])} by {lines[-1][0]} ({len(lines)} kept)"
+            if lines
+            else "not stamped"
+        )
+        print(f"campaign: slot {slot} {last}", file=note)
+        if moved:  # `job rerun` takes the job's stale same-slot ancestry with it, each build afresh
+            print(f"campaign: {moved}. The command did not run: `campaign job rerun {jid}`", file=note)
+    if not moved:
+        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
+    return moved
+
+
+def checkout_refs(spec: Json, d: Path) -> None:
+    """Each --ref at its commit, from its own repository: an unversioned job's too."""
+    for name, ref in spec.get("refs", {}).items():
         path = ref_path(spec, d, name)
         reset = ["checkout", "-q", "--detach", "--force", ref["commit"]]
-        if slot_of(spec) and (path / ".git").exists() and git_ok(path, *reset):
+        if slot_of(spec) and not unregistered(path) and git_ok(path, *reset):
             continue  # a slot's ref keeps its path and its untracked files, reset to the ref
         worktree_remove(ref["repo"], path)
         git_ok(Path(ref["repo"]), "worktree", "prune")  # a slot removed whole leaves its refs registered
         worktree_add(Path(ref["repo"]), path, ref["commit"], d / "heartbeat")
-    return root / spec["cwd"]
 
 
 def ref_path(spec: Json, d: Path, name: str) -> Path:
@@ -368,11 +481,13 @@ def release(spec: Json, d: Path) -> None:
     fh = _slot_locks.pop(spec.get("slot") or "", None)
     if fh is not None:
         fh.close()
-    if spec.get("commit") and not spec.get("keep"):
+    if spec.get("keep"):
+        return
+    if spec.get("commit"):
         worktree_remove(spec["repo"], d / "src")
-        for name, ref in spec.get("refs", {}).items():
-            if not slot_of(spec):
-                worktree_remove(ref["repo"], ref_path(spec, d, name))
+    for name, ref in spec.get("refs", {}).items():
+        if not slot_of(spec):
+            worktree_remove(ref["repo"], ref_path(spec, d, name))
 
 
 def quiet_argv() -> list[str]:
@@ -472,6 +587,16 @@ def admission(d: Path, limit: float) -> str:
     return ""
 
 
+def admitted(job: Json, wait_max: float) -> str:
+    """Waits for the worker to admit JOB (phase "built") to its hold, then records its start in its
+    state: "" once admitted, else "cancelled" or "timeout"."""
+    d = job["dir"]
+    why = admission(d, time.time() + wait_max) or ("cancelled" if (d / "cancel").exists() else "")
+    job["state"] = {**load_job(d)["state"], **({} if why else {"phase": "run", "started": time.time()})}
+    write_json(d / "state.json", job["state"])
+    return why
+
+
 def admit(job: Json) -> bool:
     """Admits a built job (its runner waits in `admission`) to its hold, with the state plan gave it."""
     try:
@@ -488,9 +613,11 @@ def cmd_run(a: argparse.Namespace) -> int:
     job = load_job(d)
     spec, st = job["spec"], job["state"]
     me = os.getpid()
-    # a staged job's build is light work: its hold, and so its start, comes once the worker admits it
+    # a staged job's build is light work: its hold, and so its start, comes once the worker admits it;
+    # a drain claimed before its turn (phase "built", no build) waits for that admission too
     staged = st.get("phase") == "build"
-    began = {"build": {"started": time.time()}} if staged else {"started": time.time()}
+    gated = st.get("phase") == "built" and not spec.get("build")
+    began = {"build": {"started": time.time()}} if staged else {} if gated else {"started": time.time()}
     st.update(state="running", runner=me, sid=os.getsid(0), boot=boot_id(), host=HOST, **began)
     write_json(d / "state.json", st)
     job["state"] = st
@@ -503,11 +630,21 @@ def cmd_run(a: argparse.Namespace) -> int:
         finish(job, -1, "cancelled", fence=me)
         return 0
     try:
-        cwd = prepare(spec, d)
+        with open(ad / "log", "a") as note:
+            cwd = prepare(spec, d, lambda x: print(x, file=note, flush=True))
     except CampaignError as e:
         release(spec, d)
         (ad / "exit").write_text("125")
         finish(job, 125, "failed", f"could not prepare sources: {e}", fence=me)
+        with contextlib.suppress(CampaignError, OSError):
+            drop_quest_slot(spec)
+        return 0
+    moved = restamp(spec, d.name, ad / "log") if slot_of(spec) else ""
+    if moved:  # never a result, a --fails-without job's included: its command did not run
+        release(spec, d)
+        finish(job, 125, "failed", moved, fence=me)
+        with contextlib.suppress(CampaignError, OSError):
+            drop_quest_slot(spec)
         return 0
     env = dict(os.environ)
     env.pop("CMUX_WORKSPACE_ID", None)  # the worker may have started in another workspace
@@ -534,7 +671,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     )
     if spec.get("fails_without", 0) >= FAILS_WITHOUT:
         env["QUIET_EXPECT"] = "fail"  # its failing is its passing: no failure notice
-    for name in spec["refs"]:
+    for name in spec.get("refs", {}):
         env[f"JOB_REF_{name.upper()}"] = str(ref_path(spec, d, name))
     env.update(mirror_env(env))
     if spec.get("commit") and env.get("CAMPAIGN_GIT"):
@@ -550,11 +687,17 @@ def cmd_run(a: argparse.Namespace) -> int:
                 clear_stale_trees(slot, env.get("CMAKE_GENERATOR", ""), sources, lambda x: print(x, file=note))
         except OSError as e:  # the job still runs, and fails on its own if the tree was the cause
             print(f"campaign: clearing stale build trees failed: {e}", file=sys.stderr)
+    wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
+    if gated:
+        why = admitted(job, wait_max)
+        if why:
+            release(spec, d)
+            finish(job, -1, why, fence=me)
+            return 0
     if spec.get("build"):  # built under light in this checkout, then run at the job's level
         what = f"build for {spec.get('what') or spec['cmd'][:60]}"
         built = [*quiet_argv(), "light", f"job-{d.name}-build", str(LIGHT_RUN), what, "--", "bash", "-c", spec["build"]]
         light_env = {"CMAKE_BUILD_PARALLEL_LEVEL": str(LIGHT_BUILD_JOBS), **env}
-        wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
         since = float(st.get("build", {}).get("started") or time.time())
         code, cancelled, timed_out = attend(built, cwd, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
         sweep(os.getsid(0), beat)
@@ -562,9 +705,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         if code == 0 and not cancelled and not timed_out and staged:
             st["phase"] = "built"
             write_json(d / "state.json", st)
-            why = admission(d, time.time() + wait_max) or ("cancelled" if (d / "cancel").exists() else "")
-            st = job["state"] = {**load_job(d)["state"], **({} if why else {"phase": "run", "started": time.time()})}
-            write_json(d / "state.json", st)
+            why = admitted(job, wait_max)
             cancelled, timed_out = why == "cancelled", why == "timeout"
         if code != 0 or cancelled or timed_out:
             (ad / "exit").write_text(str(code))

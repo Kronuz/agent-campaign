@@ -23,14 +23,15 @@ Tag each job with the criteria it proves: `campaign verify <ID> --for A1`, `camp
 --quest <ID> --for A2 -- <cmd>`, and for a fix's test `--for A2 --fails-without` on the plain test
 at a mutant, revert or the base (passes when it fails there). An [artifact], [decision] or [manual] criterion gets its journal row (a `path`, a PLAN.md id,
 who checked what). Sanitizers, platforms and `ci:` checks are CI's. Evidence survives journal
-commits and merges from main; run each job once. Done means `campaign brief` shows every
-criterion met (paste its Evidence table into the journal), the Result says what changed with its
-numbers and the docs it wrote, and State says "ready for review"; commit the journal before your
-final message.
+commits and merges from main; run each job once. A round: commit the code, commit State
+"ready for review", submit its evidence, then commit State "waiting on jobs <ids>". Done means `campaign
+brief` shows every criterion met (paste its Evidence table into the journal) and the Result says
+what changed with its numbers and the docs it wrote; commit the journal before your final message.
 ```
 
 Add when relevant: the review to fold in ("fix the blocking findings C1, C2 in
-.campaign/<campaign>/reviews/<ID>-<lens>.md, each with a test that fails without it"); the
+.campaign/<campaign>/reviews/<ID>-<lens>.md, each with a test that fails without it, and sweep each
+finding's class: every transition of it gets a value-checking test"); the
 experiment budget for performance work (about five, stop at the target or the third loser in a row).
 
 ## Exploration
@@ -78,7 +79,8 @@ Review commit <sha> on <branch> in <worktree>: `git log main..<sha>` and its dif
 increments <ranges>>. Quest: <home>/.campaign/<campaign>/quests/<ID>.md. Journal: <journal path>
 (its evidence and rulings; `campaign get <ID> journal` locates it in another repository).
 Risks to probe: <three to five concrete questions>.<
-Re-review of a fix: only <sha-before>..<sha>, for findings <ids>.>
+Re-review of a fix: <sha-before>..<sha>, for findings <ids>; a fix in a lifecycle is re-reviewed as
+the whole mechanism.>
 
 Do not rebuild what the suite job or CI shows. Probe from
 <home>/.scratch/<campaign>/review-<ID>-<lens>/ (a one-line `.purpose` first). Write only

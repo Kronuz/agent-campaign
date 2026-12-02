@@ -44,16 +44,54 @@ def campaigns_led_by(surface: str, but: str = "") -> list[str]:
     return [n for n in names if n != but and recorded_lead(n) == surface]
 
 
-def wake_lead(c: Campaign, whom: str, nid: str, text: str, by: str) -> str:
+def live_surfaces() -> set[str] | None:
+    """The surfaces cmux lists in every window, or None when cmux is absent or does not answer."""
+    spaces = surface_spaces()
+    return None if spaces is None else set(spaces)
+
+
+def surface_spaces() -> dict[str, str] | None:
+    """Each surface cmux lists in every window -> its workspace, or None when cmux is absent or
+    does not answer."""
+    exe = shutil.which("cmux")
+    if not exe:
+        return None
+    try:
+        args = [exe, "--json", "--id-format", "uuids", "tree", "--all"]
+        done = subprocess.run(args, capture_output=True, text=True, timeout=10)
+        tree: Any = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(tree, dict) or not isinstance(tree.get("windows"), list):
+        return None
+    found: dict[str, str] = {}
+    for window in tree["windows"]:
+        for space in window.get("workspaces", []) if isinstance(window, dict) else []:
+            for pane in space.get("panes", []) if isinstance(space, dict) else []:
+                if isinstance(pane, dict):
+                    for s in pane.get("surfaces", []):
+                        if isinstance(s, dict):
+                            found[str(s.get("id"))] = str(space.get("id", ""))
+    return found
+
+
+def lead_gone(surface: str) -> bool:
+    """Whether cmux answers and no longer lists SURFACE; a cmux that does not answer keeps the lead."""
+    live = live_surfaces()
+    return live is not None and surface not in live
+
+
+def wake_lead(c: Campaign, whom: str, nid: str, text: str, by: str, *, shown: bool = False) -> str:
     """Wakes the campaign's lead in cmux with the message (an idle session reads it at once; a busy
-    one at its next step); "" once woken, else why it was not."""
+    one at its next step); "" once woken, else why it was not. SHOWN: the running command printed
+    the message or was given it, so it needs no cmux message when its session is the lead."""
     surface = recorded_lead(c.name)
     if not shutil.which("cmux"):
         return "no cmux here"
     if not surface:
         return f"no lead of {c.name} recorded in cmux"
-    if surface == os.environ.get("CMUX_SURFACE_ID"):
-        return ""  # the lead itself: its own commands show the message
+    if shown and surface == os.environ.get("CMUX_SURFACE_ID"):
+        return ""
     body = f"campaign {c.name}: {nid} for {whom}, from {by}: {text} (close or answer it by that id)"
     try:
         done = subprocess.run(
@@ -77,9 +115,10 @@ INBOX_STALE = 15 * 60  # seconds a message to a lead waits undelivered before th
 REANNOUNCE = float(os.environ.get("CAMPAIGN_REANNOUNCE", "300"))  # seconds between tries to wake a lead
 
 
-def announce(c: Campaign, path: Path, message: Json, whom: str) -> str:
-    """Wakes the lead with the message at PATH and records the try in it; "" once woken, else why not."""
-    why = wake_lead(c, whom, str(message["id"]), str(message["text"]), str(message["by"]))
+def announce(c: Campaign, path: Path, message: Json, whom: str, *, shown: bool = False) -> str:
+    """Wakes the lead with the message at PATH and records the try in it; "" once woken, else why not.
+    SHOWN as in `wake_lead`."""
+    why = wake_lead(c, whom, str(message["id"]), str(message["text"]), str(message["by"]), shown=shown)
     if why == "no cmux here":
         return why  # nothing to retry outside cmux
     record = {k: v for k, v in message.items() if k not in ("announced", "unannounced")}
@@ -94,6 +133,10 @@ def settled(c: Campaign, m: Json) -> str:
     """Why a message the tool left has closed itself, or "": the quests it announced started; or the
     other campaign's quest whose start it reported landed or dropped, or ours named all order after it."""
     s = m.get("settles") or {}
+    if s.get("todo"):
+        current = str((todo_mail(c).get(c.ident) or {}).get("token", ""))
+        if current != s["todo"]:
+            return "a newer to-do replaced it" if current else "its to-do is done"
     if s.get("start") and all(c.quests.get(k, {}).get("status") not in ("planned", "blocked") for k in s["start"]):
         return "its quests started"
     if s.get("quest"):
@@ -106,6 +149,18 @@ def settled(c: Campaign, m: Json) -> str:
     return ""
 
 
+def todo_mail_file(c: Campaign) -> Path:
+    """What the worker mailed of each campaign's to-do, and when, in the home's .git (`mail_todo`)."""
+    return Path(common_dir(c.home)) / "campaign-todo-mail.json"
+
+
+def todo_mail(c: Campaign) -> Json:
+    """The to-do mail record of the home: campaign ident -> its last look, message and items."""
+    with contextlib.suppress(OSError, CampaignError):
+        return read_json(todo_mail_file(c)) or {}
+    return {}
+
+
 def mailbox(c: Campaign, pid: str) -> Path:
     """Where messages for a quest ("" for the campaign's lead) wait, in the home's .git: any
     agent on the machine can leave one there without being the campaign's one writer."""
@@ -116,10 +171,20 @@ def mailbox(c: Campaign, pid: str) -> Path:
 
 
 def leave_message(
-    c: Campaign, pid: str, text: str, by: str, origin: str = "", *, wake: bool = True, **extra: Any
+    c: Campaign,
+    pid: str,
+    text: str,
+    by: str,
+    origin: str = "",
+    *,
+    wake: bool = True,
+    shown: bool = False,
+    quietly: bool = False,
+    **extra: Any,
 ) -> str:
-    """Leaves a message for a quest ("" for the lead) under a fresh id, and notifies. EXTRA holds what
-    closes a message the tool leaves by itself (`settled`)."""
+    """Leaves a message for a quest ("" for the lead) under a fresh id, and notifies the owner (but
+    QUIETLY). SHOWN as in `wake_lead`; EXTRA holds what closes a message the tool leaves by itself
+    (`settled`)."""
     folder = mailbox(c, pid)
     folder.mkdir(parents=True, exist_ok=True)
     record = c.quests[pid] if pid else c.state
@@ -137,9 +202,10 @@ def leave_message(
             n += 1
         finally:
             tmp.unlink(missing_ok=True)
-    notify(f"Message for {pid or c.name}", f"{by}: {text}"[:200])
+    if not quietly:
+        notify(f"Message for {pid or c.name}", f"{by}: {text}"[:200])
     if wake:
-        announce(c, folder / f"msg-{n}.json", message, pid or "the lead")
+        announce(c, folder / f"msg-{n}.json", message, pid or "the lead", shown=shown)
     return f"msg-{n}"
 
 
@@ -163,7 +229,8 @@ def settle_mail(c: Campaign) -> list[Path]:
     c.closing = []
     for m in inbox(c, "", settled_too=True):
         if (f := mailbox(c, "") / f"{m['id']}.json") not in gone and (why := settled(c, m)):
-            c.state.setdefault("messages", []).append({**m, "closed": why})
+            kept = {k: m[k] for k in ("id", "at", "by")} if "todo" in (m.get("settles") or {}) else m
+            c.state.setdefault("messages", []).append({**kept, "closed": why})  # a to-do's id, not its text
             gone.append(f)
     return gone
 

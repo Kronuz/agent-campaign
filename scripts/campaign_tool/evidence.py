@@ -1,24 +1,409 @@
-"""Criteria and their evidence: the quest file's criteria, journal rows, tagged jobs and checks."""
+"""Criteria and their evidence: the quest file's criteria, journal rows, tagged jobs and checks; and
+when evidence runs: the one State decision (`iterating`), who holds a job asked by which quest
+(`held_by`), and what `job rerun` and `verify` do with one (`rerun_hold`, `verify_hold`)."""
 
 from __future__ import annotations
 
 import contextlib
+import fnmatch
+import functools
+import hashlib
 import json
+import os
 import re
-from collections.abc import Callable, Collection
+import sys
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .ci import ci_covers, ci_gate, ci_job
-from .core import CI_CHECK, CI_CITE, FAILED, CampaignError, Json, csv, die, jobs_dir, section, table_cells
-from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, derived, load_job
-from .journals import decisions
-from .repo import SHA, file_at, read_object, same_repo
-from .reuse import descends, docs_note, job_at, job_for_check, shape
-from .state import gates
+from .core import (
+    CI_CHECK,
+    CI_CITE,
+    FAILED,
+    TERMINAL,
+    CampaignError,
+    Json,
+    csv,
+    die,
+    git,
+    jobs_dir,
+    section,
+    table_cells,
+)
+from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, derived, job_key, key_links, load_job, resolve_job
+from .journals import decisions, state_of
+from .repo import (
+    SHA,
+    ancestor,
+    file_at,
+    has_ref,
+    main_branch,
+    merge_base,
+    on_commits,
+    read_object,
+    rev,
+    same_repo,
+)
+from .reuse import (
+    build_test,
+    carried_ancestors,
+    check_spec,
+    descends,
+    docs_note,
+    job_at,
+    job_for_check,
+    shape,
+    tested_docs,
+)
+from .state import branches, gates
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
+
+
+ROUND_END = re.compile(r"(?:ready for review|waiting on jobs)\b", re.I)
+
+
+def ready(state: str) -> bool:
+    """A journal State that ends a round, the table's two: "ready for review" or "waiting on jobs",
+    each with any detail after it."""
+    return bool(ROUND_END.match(state))
+
+
+State = tuple[int, str, str]  # a journal commit's time, its State, and the commit
+_states: dict[tuple[str, ...], tuple[str, list[State], str]] = {}
+
+
+def journal_states(c: Campaign, p: Json, name: str, branch: str) -> tuple[str, list[State], str]:
+    """The head's code commit; the State (the journal's first State line) at each journal commit at or
+    after it, newest first, with its commit time; and the State the code found. In one repository
+    "after" is by ancestry, across two (a quest in another repository) by commit time. Read once per
+    command and head."""
+    repo, path = c.repo(p), f"{c.meta}/journal/{name}.md"
+    if not (branch and has_ref(repo, branch) and has_ref(c.home, branch)):
+        return "", [], ""  # a quest not started, or its branch gone: no State
+    key = (str(repo), str(c.home), path, rev(repo, branch), rev(c.home, branch))
+    if key not in _states:
+        _states[key] = read_states(c.home, repo, path, key[3], key[4])
+    return _states[key]
+
+
+def read_states(home: Path, repo: Path, path: str, head: str, journal: str) -> tuple[str, list[State], str]:
+    """`journal_states` at the code's HEAD and the journal's JOURNAL commit. In one repository it walks
+    only the commits since the code; across two, the journal's history back to the code's time."""
+    code = git(repo, "log", "-1", "--first-parent", "--format=%H %ct", head, "--", ".", ":(exclude).campaign")
+    k, k_at = code.split() if code else ("", "0")
+    mine = same_repo(repo, home)
+    base = f"{k}^" if mine and k and has_ref(home, f"{k}^") else ""  # the code's parent bounds the walk
+    after: list[State] = []
+    for line in git(home, "log", "--format=%H %ct", f"{base}..{journal}" if base else journal, "--", path).splitlines():
+        commit, at = line.split()
+        shown = git(home, "show", f"{commit}:{path}", check=False)
+        if k and (ancestor(repo, commit, k) and commit != k if mine else int(at) < int(k_at)):
+            return k, after, state_of(shown)
+        after.append((int(at), state_of(shown), commit))
+    return k, after, state_of(git(home, "show", f"{base}:{path}", check=False) if base else "")
+
+
+def set_at_head(states: list[State], found: str) -> bool:
+    """Whether the State was set at the head: a commit at or after the head's code changed its value
+    (`journal_states`' STATES and FOUND)."""
+    return bool(states) and any(s != states[0][1] for s in [found, *(x[1] for x in states)])
+
+
+READY = "ready for review"  # the journal State that ends a round: its evidence runs then
+
+
+def journal_of(p: Json, pid: str, task: str = "") -> tuple[str, str]:
+    """The journal and branch a quest's (or task's) evidence answers to: a live task's own, else the
+    quest's (a merged or dropped task's jobs answer to the quest)."""
+    t = p.get("tasks", {}).get(task) if task else None
+    if t and not t.get("merged") and t.get("status") != "dropped":
+        return f"{pid}--{task}", t["branch"]
+    return pid, p.get("branch", "")
+
+
+def committed_state(c: Campaign, pid: str, task: str = "") -> str:
+    """The journal State at the head, as committed (what `iterating` reads)."""
+    p = c.quests[pid]
+    _, states, found = journal_states(c, p, *journal_of(p, pid, task))
+    return states[0][1] if states else found
+
+
+def iterating(c: Campaign, pid: str, task: str = "", *, verify: bool = False) -> str:
+    """The one State decision (references/host.md, "When evidence runs"): why a quest's (or task's)
+    round is open, so its evidence and gate checks hold; "" when they queue: a landed quest, a tasked
+    quest's `verify` once every task merged or was dropped, or a committed State that ends a round
+    (`ready`) set at the head (a commit at or after the head's code changed it). The hold, the to-do,
+    and the hints of `status` and `land` all ask it."""
+    if os.environ.get("CAMPAIGN_EVIDENCE_HOLD") == "0":
+        return ""
+    p = c.quests[pid]
+    tasks = p.get("tasks", {})
+    if p.get("status") == "landed":
+        return ""
+    if verify and tasks and all(t.get("merged") or t.get("status") == "dropped" for t in tasks.values()):
+        return ""
+    code, states, found = journal_states(c, p, *journal_of(p, pid, task))
+    state = states[0][1] if states else found
+    if not ready(state):
+        return f"the journal State is {state!r}" + (f": set State {READY} at {code[:12]}" if code else "")
+    return (
+        ""
+        if set_at_head(states, found)
+        else f"State {state!r} was set before the head {code[:12]}: set State at {code[:12]}"
+    )
+
+
+Holder = tuple["Campaign", str, bool]  # a lifecycle table that governs a job: campaign, quest, a gate check
+Asker = tuple[str, str]  # the quest that asks (its campaign's ident, its id): whose gaps list the job
+Stamp = tuple[int, int, int]
+_campaigns: dict[str, tuple[Stamp, Campaign | None]] = {}  # each other campaign, as its state.json was
+
+
+def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
+    """The campaign whose directory is IDENT (how jobs and tags name it): C when it is that one, else
+    as its state.json is now (a long-lived reader sees another campaign's landing, D14)."""
+    if c is not None and c.ident == ident:
+        return c
+    if not ident:
+        return None
+    now = (0, 0, 0)
+    with contextlib.suppress(OSError):
+        st = (Path(ident) / "state.json").stat()
+        now = (st.st_mtime_ns, st.st_size, st.st_ino)
+    if ident not in _campaigns or _campaigns[ident][0] != now:
+        from .campaign import Campaign  # noqa: PLC0415  # campaign.py is below this module (docs/source-layout.md)
+
+        found = None
+        with contextlib.suppress(CampaignError, OSError, IndexError):
+            found = Campaign(Path(ident).parents[1], Path(ident).name)
+        _campaigns[ident] = (now, found)
+    return _campaigns[ident][1]
+
+
+def gate_check(spec: Json, quest: Json) -> str:
+    """The name of QUEST's check that SPEC's job is (`verify` and `land` queue them), else ""."""
+    m = re.match(rf"{re.escape(spec.get('quest') or '')} (?:deferred )?check (\S+) at ", spec.get("what", ""))
+    return m[1] if m and any(x["name"] == m[1] for x in quest.get("checks", [])) else ""
+
+
+def holders_of(job: Json, c: Campaign | None) -> list[Holder]:
+    """The lifecycle tables a rerun of JOB answers to, one per quest: the quest whose gate check it is,
+    as a gate check (tagged or not, as `verify` decides it), and each quest it is tagged as evidence
+    for, in the campaign its tag names."""
+    out: dict[tuple[str, str], Holder] = {}
+    spec = job["spec"]
+    h = campaign_at(spec.get("campaign") or "", c)
+    if h is not None and spec.get("quest") in h.quests and gate_check(spec, h.quests[spec["quest"]]):
+        out[h.ident, spec["quest"]] = (h, spec["quest"], True)
+    for t in job.get("tags", []):
+        if (h := campaign_at(t["campaign"], c)) is not None and t["quest"] in h.quests:
+            out.setdefault((h.ident, t["quest"]), (h, t["quest"], False))
+    return list(out.values())
+
+
+def own_quest(spec: Json, c: Campaign | None) -> Asker:
+    """The quest a job ran for, as (campaign, quest): `job rerun` asks as it, and aims at it."""
+    return spec.get("campaign") or (c.ident if c is not None else ""), spec.get("quest") or ""
+
+
+def held_by(holders: list[Holder], spec: Json, asker: Asker) -> str:
+    """The hold's question for one job SPEC, asked by ASKER, the quest SPEC runs for (references/host.md,
+    "When evidence runs"): why the first of HOLDERS whose round is open (`iterating`), the asker's own
+    first, holds it, else "". SPEC's task is asked of the asker only; a holder other than the asker is
+    named, with its campaign when that is another. Every reader that queues a job, or names or holds
+    its rerun or verify, asks this."""
+    for h, pid, gate in sorted(holders, key=lambda x: (x[0].ident, x[1]) != asker):
+        if why := iterating(h, pid, spec.get("task", "") if (h.ident, pid) == asker else "", verify=gate):
+            if (h.ident, pid) == asker:
+                return why
+            return f"{pid if h.ident == asker[0] else f'{Path(h.ident).name}/{pid}'}'s round: {why}"
+    return ""
+
+
+PATH_TOKEN = re.compile(r"(?<![\w.~/-])~?/[^\s'\"`;|&()<>,=]+")  # an absolute or ~ path in a command
+
+
+def outside_roots(repo: str) -> list[Path]:
+    """The job store and every checkout of REPO: where a command's paths are another job's files."""
+    roots = [jobs_dir().resolve()]
+    if repo:
+        listing = git(Path(repo), "worktree", "list", "--porcelain", check=False)
+        roots += [Path(x[len("worktree ") :]).resolve() for x in listing.splitlines() if x.startswith("worktree ")]
+    return roots
+
+
+def script_digests(command: str, repo: str) -> dict[str, str]:
+    """The files a command names outside its checkout (in the job store, a checkout of REPO or the
+    user's home), each with a digest of its bytes: what an evidence job's identity adds."""
+    roots = [*outside_roots(repo), Path.home().resolve()]
+    out: dict[str, str] = {}
+    for token in dict.fromkeys(PATH_TOKEN.findall(command)):
+        path = Path(token).expanduser().resolve()
+        if path.is_file() and any(path.is_relative_to(r) for r in roots):
+            with contextlib.suppress(OSError), path.open("rb") as f:
+                digest = hashlib.file_digest(f, "sha256") if sys.version_info >= (3, 11) else hashlib.sha256(f.read())
+                out[token] = digest.hexdigest()[:24]
+    return out
+
+
+def reused_by(spec: Json, exact: bool = False) -> str:
+    """The earlier job `submit` hands back for SPEC instead of queuing one (its test, the order of
+    its `after` included), else "": the same code tree, or unless EXACT a passed twin."""
+    spec = {"refs": {}, "env": {}, "after": [], "quest": "", **spec}
+    after = sorted(spec["after"])
+    for jid in key_links(job_key(spec)):
+        old = load_job(jobs_dir() / jid)
+        st = old["state"]
+        same = sorted(old["spec"].get("after", [])) == after
+        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed"):
+            return str(old["id"])
+    twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
+    ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
+    return str(twin["id"]) if ok and twin is not None else ""
+
+
+def evidence_hold(
+    c: Campaign | None,
+    spec: Json,
+    holders: list[Holder],
+    job: Json | None = None,
+    *,
+    exact: bool = False,
+) -> tuple[str, str]:
+    """The one hold decision, for every entry point that queues evidence SPEC (a rerun of JOB, when
+    given) and every hint that names one, asked as the quest SPEC runs for (`own_quest`). What queues
+    nothing passes at any State: ("valid", head) for a passed fails-without job that still holds at
+    its quest's head, ("reused", id) for an earlier job that answers SPEC. Then HOLDERS' lifecycle
+    tables: ("held", why), else ("", "") and it queues."""
+    if job is not None and (head := still_holds(c, job)):
+        return "valid", head
+    why = held_by(holders, spec, own_quest(spec, c))
+    if not why:
+        return "", ""
+    if spec.get("commit") and (old := reused_by(spec, exact)):
+        return "reused", old  # submit hands it back, so nothing queues
+    return "held", why
+
+
+def mutant_head(c: Campaign, spec: Json) -> str:
+    """The head of the quest (or live task) a fails-without job ran for, where its result may still
+    hold; a merged or dropped task's answers at the quest's head. "" when it has none."""
+    with contextlib.suppress(CampaignError, KeyError):
+        if spec.get("quest") in c.quests and spec.get("commit"):
+            repo, p = Path(spec["repo"]), c.quests[spec["quest"]]
+            branch = journal_of(p, spec["quest"], spec.get("task", ""))[1]
+            return rev(repo, branch if has_ref(repo, branch) else p["branch"])
+    return ""
+
+
+def still_holds(c: Campaign | None, job: Json) -> str:
+    """The quest head where a passed fails-without job still holds, else "": its rerun asks nothing.
+    The quest is read in the job's own campaign (its spec's), wherever the rerun runs."""
+    if not job["spec"].get("fails_without") or not fails_without_met(job):
+        return ""
+    h = campaign_at(job["spec"].get("campaign") or "", c)
+    if h is None:
+        return ""
+    head = mutant_head(h, job["spec"])
+    return head if head and mutant_holds(job, [head], h.quests.get(job["spec"].get("quest", ""))) else ""
+
+
+def job_ok_or_pending(jid: str) -> bool:
+    """Whether job JID passed or has not ended yet: a job ordered after it can still run."""
+    with contextlib.suppress(CampaignError):
+        return resolve_job(jid)["state"].get("state") not in set(TERMINAL) - {"done"}
+    return False
+
+
+def rerun_line(c: Campaign | None, spec: Json, at: str | None) -> tuple[str, Path | None, list[str]]:
+    """Where `job rerun` aims SPEC with no --commit (AT): the branch of its own quest (or live task), in
+    its own campaign, with that quest's repository and every branch its code is on (its tasks', main)."""
+    h = campaign_at(own_quest(spec, c)[0], c)
+    if at or not spec.get("quest") or h is None:
+        return "", None, []
+    with contextlib.suppress(CampaignError):
+        quest = h.quest(spec["quest"])
+        home = h.repo(quest)
+        branch = journal_of(quest, spec["quest"], spec.get("task", ""))[1]
+        branch = branch if has_ref(home, branch) else quest.get("branch", "")
+        return branch, home, [b for _, b, _, _ in branches(h, spec["quest"])] + [main_branch(home)]
+    return "", None, []
+
+
+def rerun_aim(c: Campaign | None, spec: Json, at: str | None, batch: Collection[str] = ()) -> tuple[Json, list[str]]:
+    """SPEC as `job rerun` (--commit AT) submits it: at the commit it reruns at, and without the
+    predecessors outside BATCH (the jobs rerun with it) that ended unpassed, which it returns."""
+    spec = dict(spec)
+    branch, home, _ = rerun_line(c, spec, at)
+    commit = ""
+    if branch and home is not None and not same_repo(Path(spec["repo"]), home):
+        refs = {k: dict(r) for k, r in spec.get("refs", {}).items()}
+        for r in refs.values():
+            if same_repo(Path(r["repo"]), home):  # the quest's code is a ref: move it, keep the job's commit
+                r["commit"], commit = rev(Path(r["repo"]), branch), spec["commit"]
+        spec["refs"] = refs
+        branch = ""  # the job's own repository does not hold the quest's branch
+    commit = commit or rev(Path(spec["repo"]), at or branch or "HEAD")
+    if (mine := rerun_asker(c, spec, at)) != own_quest(spec, c):  # --commit names a quest's line: it runs for it
+        spec.update(campaign=mine[0], quest=mine[1], task="")
+    if spec.get("quest"):  # an evidence job's outside scripts as they are now
+        spec["scripts"] = script_digests(spec["cmd"], spec["repo"])
+    what, old = spec.get("what", ""), f" at {spec['commit'][:12]}"
+    ended = [x for x in spec.get("after", []) if x not in batch and not job_ok_or_pending(x)]
+    spec.update(
+        commit=commit,
+        after=[x for x in spec.get("after", []) if x not in ended],
+        cmux=os.environ.get("CMUX_WORKSPACE_ID", ""),
+        what=(what[: -len(old)] if what.endswith(old) else what) + f" at {commit[:12]}",
+    )
+    return spec, ended
+
+
+def aimed_for(c: Campaign, pid: str, spec: Json) -> str | None:
+    """The --commit a rerun of SPEC takes to run at quest PID's head: None for PID's own job (its rerun
+    aims there), else PID's branch (another quest's or campaign's job aims at its own quest)."""
+    return None if own_quest(spec, c) == (c.ident, pid) else c.quests[pid]["branch"]
+
+
+def rerun_asker(c: Campaign | None, spec: Json, at: str | None) -> Asker:
+    """The quest a rerun of SPEC (--commit AT) asks as, the one whose line it runs on: the quest of C
+    whose branch AT names, else SPEC's own (`aimed_for` gives a quest's gaps that --commit)."""
+    mine = [pid for pid, p in (c.quests.items() if c is not None and at else ()) if p.get("branch") == at]
+    return (c.ident, mine[0]) if c is not None and mine else own_quest(spec, c)
+
+
+def rerun_hold(c: Campaign, job: Json, at: str | None) -> tuple[str, str]:
+    """What `campaign job rerun JOB` (--commit AT) does: `evidence_hold` on the spec it submits, which
+    runs for `rerun_asker`. The hints of `status`, `land` and a task's line ask it."""
+    spec = rerun_aim(c, job["spec"], at, {job["id"]})[0]
+    return evidence_hold(c, spec, holders_of(job, c), job)
+
+
+def verify_spec(c: Campaign, qid: str, check: Json, commit: str) -> Json:
+    """The job `verify` queues for QID's CHECK at COMMIT (its scheduling fields aside)."""
+    return {
+        **check_spec(c.repo(c.quests[qid]), commit, check),
+        "minutes": check["minutes"],
+        "quest": qid,
+        "campaign": c.ident,
+        "what": f"{qid} {'deferred ' if check.get('later') else ''}check {check['name']} at {commit[:12]}",
+    }
+
+
+def verify_hold(
+    c: Campaign, qid: str, check: Json, commit: str, *, hold: bool = True, force: bool = False
+) -> tuple[str, str]:
+    """What `verify` (--force: FORCE) does with QID's CHECK at COMMIT before it queues: ("docs", "id
+    (reused: how)") for a run at code that differs only in docs, then `evidence_hold` with QID's table
+    as verify while HOLD. The verify hint of `status` and `land` asks it."""
+    spec, exact = verify_spec(c, qid, check, commit), build_test(check)
+    earlier = None if force else job_at(spec, commit, exact=exact, merged=ci_covers(c) or not exact)
+    if earlier is not None and docs_note(earlier) and not earlier["state"].get("slimmed"):
+        return "docs", f"{earlier['id']} (reused: {docs_note(earlier)})"
+    return evidence_hold(c, spec, [(c, qid, True)] if hold else [], exact=exact)
 
 
 PROOF = ("job", "artifact", "decision", "manual", "ci")  # what a criterion's evidence must be; job by default
@@ -61,23 +446,26 @@ def unparsed_criteria(c: Campaign, pid: str, *, filled: bool = True) -> str:
     return ""
 
 
-def proof(c: Campaign, repo: Path, commits: list[str]) -> Callable[[str, str], list[str]]:
+def proof(c: Campaign, p: Json, commits: list[str]) -> Callable[[str, str], list[str]]:
     """What keeps an Evidence row's text from proving a criterion of a kind, at one of these commits:
     a job criterion needs a job that passed at the code; an artifact one a `path` in the commit; a
     decision one an id from PLAN.md's Decisions table; a manual one only a non-empty row. Every job a row
-    names must have passed, whatever its kind."""
-    job = job_problem(repo, commits)
+    names must have passed, whatever its kind, and a `ci:JOB` by the land gate's rule (`ci_named`)."""
+    repo = c.repo(p)
+    job = job_problem(repo, commits, p)
     recorded = decisions(c)
 
     def check(kind: str, text: str) -> list[str]:
         cited = list(dict.fromkeys(JOB_ID.findall(text)))
         why = [w for w in map(job, cited) if w]
         for name in dict.fromkeys(CI_CITE.findall(text)):
-            state = ci_job(repo, commits[0], name.strip()) if commits else "no commit"
+            state = ci_named(c, p, commits, name.strip())
             if state == "success":
                 cited.append(f"ci:{name}")
             else:
                 why.append(state)
+        for name in dict.fromkeys(x.rstrip(".") for x in BARE_CI.findall(CODE.sub("", text))):
+            why.append(f"ci:{name} is read only in backticks: cite it as `ci:{name}`")
         for path, quote in QUOTED.findall(text):
             if commits and not any(quoted(repo, k, path, quote) for k in commits):
                 why.append(f'"{quote[:60]}" is not in {path} at {commits[0][:12]}')
@@ -100,6 +488,8 @@ def proof(c: Campaign, repo: Path, commits: list[str]) -> Callable[[str, str], l
     return check
 
 
+BARE_CI = re.compile(r"(?<![\w/])ci:([\w.+-]+)")  # a `ci:JOB` citation written without its backticks
+CODE = re.compile(r"`[^`]*`")
 UNMET = re.compile(r"<|(pending|queued|running|failed|missing|open|todo|none)\b", re.I)
 QUOTE = re.compile(r'"[^"]+"')
 QUOTED = re.compile(r'`([^`\s]+)`:?\s*"([^"]+)"')  # `path`: "text the file holds"
@@ -118,7 +508,7 @@ def quoted(repo: Path, commit: str, path: str, quote: str) -> bool:
 JOB_ID = re.compile(r"\b\d{6}-\d{6}-[0-9a-f]{6}\b")
 
 
-def job_problem(repo: Path | None, commits: list[str]) -> Callable[[str], str]:
+def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None) -> Callable[[str], str]:
     """What is wrong with a job as evidence; "" when it, or the same job rerun, passed at the code of
     one of these commits in REPO (`campaign job rerun` makes that one command)."""
 
@@ -134,14 +524,183 @@ def job_problem(repo: Path | None, commits: list[str]) -> Callable[[str], str]:
             return f"{jid} is unversioned"
         if repo is not None and not same_repo(Path(job["spec"]["repo"]), repo):
             return f"{jid} ran in {job['spec']['repo']}, not the quest's repository"
+        if job["spec"].get("fails_without"):
+            held = fails_without_met(job) and mutant_holds(job, commits, quest)
+            return "" if held else stale_mutant(job, commits, quest)
         for commit in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                twin = job_at(job["spec"], commit, merged=True)
+                twin = job_at(job["spec"], commit, merged=True, files=(quest or {}).get("files"))
                 if twin and twin["state"].get("state") == "done":
                     return ""
         return f"{jid} ran other code"
 
     return problem
+
+
+def ci_named(c: Campaign, p: Json, commits: list[str], name: str) -> str:
+    """ "success" when CI job NAME passed at one of COMMITS by the land gate's rule (`ci_gate`: its own
+    runs, else those of a commit before clean merges from main); else why not, at the first."""
+    repo = c.repo(p)
+    first = "no commit"
+    for i, k in enumerate(commits):
+        state = ci_gate(c, p, k, lambda x: ci_job(repo, x, name)).state
+        if state == "success":
+            return state
+        first = state if i == 0 else first
+    return first
+
+
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+")
+WHOLE = [[0, 1 << 62]]  # a file changed with no line ranges (binary, a mode): all of it
+
+
+def hunks(repo: Path, a: str, b: str) -> dict[str, list[list[int]]]:
+    """Each file B changes from A, with the line ranges [first, end) of A that it changes (`diff -U0`)."""
+
+    def ask() -> dict[str, list[list[int]]]:
+        out: dict[str, list[list[int]]] = {}
+        path = ""
+        for line in git(repo, "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", a, b).splitlines():
+            if line.startswith("diff --git a/"):
+                path = line[len("diff --git a/") :].rpartition(" b/")[0]
+                out[path] = []
+            elif path and (m := HUNK.match(line)):
+                start = int(m[1])
+                out[path].append([start, start + max(int(m[2] if m[2] is not None else 1), 1)])
+        return out
+
+    found: dict[str, list[list[int]]] = on_commits(("hunks", str(repo), a, b), ask)
+    return found
+
+
+MUTATES = re.compile(r"\bsed\b[^|;&]*\s-i|\bperl\b[^|;&]*\s-\w*i|\bpatch\b|\bgit\s+apply\b")  # an edit in a command
+
+
+def main_code(repo: Path, commit: str, head: str, quest: Json | None) -> bool:
+    """Whether COMMIT is main's code, not the quest's: on main and off HEAD's history, at or before the
+    quest's base, or off its own first-parent line since (merged from main). An increment leaves the
+    quest's own commits its own. Without the quest, whatever main's history holds."""
+    main = main_branch(repo)
+    on_main = has_ref(repo, main) and ancestor(repo, commit, rev(repo, main))
+    if not ancestor(repo, commit, head):
+        return on_main
+    base = (quest or {}).get("base", "")
+    if not base:
+        return on_main and ancestor(repo, commit, merge_base(repo, rev(repo, main), head))
+    if ancestor(repo, commit, base):
+        return True
+    line = on_commits(
+        ("first-parent", str(repo), base, head), lambda: git(repo, "rev-list", "--first-parent", f"{base}..{head}")
+    )
+    return commit not in line.split()
+
+
+def differ(repo: Path, a: str, b: str) -> list[str]:
+    """Paths that differ between the trees of A and B, a rename as its two paths."""
+    return list(
+        on_commits(
+            ("differ", str(repo), a, b),
+            lambda: [x for x in git(repo, "diff", "--name-only", "--no-renames", a, b).splitlines() if x],
+        )
+    )
+
+
+def set_moved(repo: Path, since: str, head: str, quest: Json | None) -> list[str]:
+    """The quest's files (its file set, else any code) that changed from SINCE to HEAD."""
+    files = (quest or {}).get("files") or []
+    moved = [x for x in differ(repo, since, head) if not x.startswith(".campaign/")]
+    return [x for x in moved if not files or any(fnmatch.fnmatch(x, g) for g in files)]
+
+
+@functools.cache
+def ran_at(repo: Path, head: str, at: int) -> str:
+    """The commit on HEAD's first-parent line that was the head at time AT (its newest commit by then)."""
+    return git(repo, "rev-list", "-1", "--first-parent", f"--before={at}", head) if at else ""
+
+
+DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
+
+
+def module_named(path: str, cmd: str) -> bool:
+    """Whether CMD names the Python file PATH by its dotted module id (`run.py test_x.Case.test_y`,
+    `-m unittest tests.test_x`): the id starts with the module's dotted path or a tail of it."""
+    if not path.endswith(".py"):
+        return False
+    parts = path[:-3].split("/")
+    tails = {".".join(parts[i:]) for i in range(len(parts))}
+    ids = [x for x in DOTTED.findall(cmd) if not x.endswith(".py")]  # a file name is no module id
+    return any(x == t or x.startswith(f"{t}.") for x in ids for t in tails)
+
+
+def own_line(repo: Path, spec: Json, quest: Json | None, head: str) -> str:
+    """The head of the line a job ran on: its task's branch while it lives, the head the task merged
+    at after; HEAD for a quest's job."""
+    t = (quest or {}).get("tasks", {}).get(spec.get("task") or "")
+    if not t:
+        return head
+    if t.get("branch") and has_ref(repo, t["branch"]):
+        return rev(repo, t["branch"])
+    return t.get("merged") or head
+
+
+def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
+    """Where a fails-without job's evidence changed by HEAD: [] while its result holds.
+    - A mutant or revert commit (off HEAD's history) reverts the lines its diff from its parent
+      changes; the files its command names (the test it ran) count whole, a rename as a change.
+    - One whose change was the head's when it ran (the new test on its base, cut from the line it ran
+      on: the quest's, or its task's, `own_line`), or a run at main's code with the quest's code from a
+      ref, moves with any change to the quest's file set since it ran. One cut from another line is a
+      revert.
+    - A run at the quest's own commit mutates, in its command, the files it names; a mutation the
+      command does not show (a script, a binary) moves with any change to the quest's file set.
+    - Any other run at main's code lacks the whole fix, which the head's own runs test."""
+    repo, commit, cmd, cwd = Path(spec["repo"]), spec["commit"], spec["cmd"], spec.get("cwd") or ""
+
+    def named(paths: Collection[str]) -> list[str]:
+        return [x for x in paths if x in cmd or (cwd and os.path.relpath(x, cwd) in cmd) or module_named(x, cmd)]
+
+    if main_code(repo, commit, head, quest):
+        cuts = [r["commit"] for r in spec.get("refs", {}).values() if same_repo(Path(r["repo"]), repo)]
+        return [x for k in cuts for x in set_moved(repo, k, head, quest)]
+    if ancestor(repo, commit, head):
+        moved = set_moved(repo, commit, head, None)
+        if named(moved) or MUTATES.search(cmd):
+            return named(moved)
+        return set_moved(repo, commit, head, quest)
+    parent = git(repo, "rev-parse", f"{commit}^")
+    mutation, moved = hunks(repo, parent, commit), hunks(repo, parent, head)
+    then = ran_at(repo, own_line(repo, spec, quest, head), int(float(spec.get("submitted") or 0)))
+    unchanged = [x for x in mutation if x not in differ(repo, commit, then or head)]
+    if unchanged and (not then or ancestor(repo, parent, then)):  # the head's own change, on its base
+        return set_moved(repo, then, head, quest) if then else unchanged
+    lines = [
+        x
+        for x, ranges in mutation.items()
+        if x in moved and any(a < d and c < b for a, b in ranges or WHOLE for c, d in moved[x] or WHOLE)
+    ]
+    return lines + [x for x in named(moved) if x not in mutation]
+
+
+def mutant_holds(job: Json, commits: list[str], quest: Json | None = None) -> bool:
+    """Whether a fails-without job's result holds at one of COMMITS (mutant_moved finds nothing)."""
+    for k in commits:
+        with contextlib.suppress(CampaignError, KeyError):
+            if not mutant_moved(job["spec"], k, quest):
+                return True
+    return False
+
+
+def stale_mutant(job: Json, commits: list[str], quest: Json | None = None) -> str:
+    """Why a fails-without job is no evidence at COMMITS: it never failed without the fix, or the code
+    its mutation reverts, or the test it ran, changed since."""
+    if not fails_without_met(job):
+        return fails_without_why(job)
+    moved: list[str] = []
+    with contextlib.suppress(CampaignError, KeyError):
+        moved = mutant_moved(job["spec"], commits[0], quest) if commits else []
+    where = f" ({', '.join(moved[:4])})" if moved else ""
+    at = f" at {commits[0][:12]}" if commits else ""
+    return f"{job['id']}: the code its mutation reverts, or its test, changed{where}: submit a mutant of the code{at}"
 
 
 def evidence(
@@ -165,6 +724,97 @@ def evidence(
                         {"journal": name, "evidence": " | ".join(rest), "met": met and not why, "why": why}
                     )
     return rows
+
+
+def citations(journals: dict[str, str], wanted: Collection[str]) -> dict[str, list[tuple[str, str]]]:
+    """Each criterion's cited jobs, (journal, job id), from the rows of the journals' Evidence tables
+    that name it."""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for name, text in journals.items():
+        for row in section(text, "Evidence").splitlines():
+            cells = table_cells(row)
+            if len(cells) < 2:
+                continue
+            for jid in dict.fromkeys(JOB_ID.findall(" ".join(cells[1:]))):
+                for cid in re.findall(r"\bA\d+\b", cells[0]):
+                    if cid in wanted:
+                        out.setdefault(cid, []).append((name, jid))
+    return out
+
+
+def cited_in_flight(journals: dict[str, str], wanted: Collection[str]) -> dict[str, Json]:
+    """For each criterion whose Evidence rows cite a job still queued or running, a row that keeps it
+    unmet: its proof is not in yet, whatever else proves it."""
+    out: dict[str, Json] = {}
+    for cid, cited in citations(journals, wanted).items():
+        for name, jid in cited:
+            d = jobs_dir() / jid
+            state = load_job(d)["state"].get("state") if (d / "spec.json").exists() else None
+            if state in ("queued", "running"):
+                flight = out.setdefault(cid, {"journal": name, "evidence": "", "met": False, "why": []})
+                flight["why"].append(f"{jid} {state}: land waits for its result")
+    return out
+
+
+NO_RESULT = (124, 125, *NO_RUN)  # invalid or past its deadline, could not run, could not start
+
+
+def failed_run(job: Json) -> bool:
+    """Whether a job is counter-evidence wherever its code is: its command failed (exit nonzero, not
+    124-127, which mean no result) and it is not a fails-without job, whose failure is its pass."""
+    st = job["state"]
+    return (
+        st.get("state") == "failed"
+        and st.get("exit") not in (None, 0, *NO_RESULT)
+        and not job["spec"].get("fails_without")
+    )
+
+
+def failed_at(
+    repo: Path, commits: list[str], runs: list[tuple[Json, bool]], files: Sequence[str]
+) -> dict[str, dict[str, str]]:
+    """Each of COMMITS at whose code one of RUNS failed (`failed_run`), with each failed job's id and
+    why: where the same job's pass would count (`job_at`): its identity at the commit (`job_key`,
+    the code by its tree) or at an ancestor whose evidence `carried_ancestors` carries there, across
+    merges from main when the run's MERGED says so. A later run that passed at that code changes nothing."""
+    out: dict[str, dict[str, str]] = {}
+    for j, merged in {j["id"]: (j, m) for j, m in runs}.values():
+        spec = j["spec"]
+        if not spec.get("commit") or not failed_run(j) or not same_repo(Path(spec.get("repo") or "/"), repo):
+            continue
+        key = spec.get("key") or job_key(spec)
+        for k in commits:
+            with contextlib.suppress(CampaignError, KeyError):
+                if job_key({**spec, "commit": k}) == key or any(
+                    job_key({**spec, "commit": x}) == key
+                    for x, _, _ in carried_ancestors(repo, k, spec, tested_docs(spec), merged=merged, files=files)
+                ):
+                    why = f"{j['id']} failed (exit {j['state'].get('exit')}) at the code of {k[:12]}"
+                    clear = (
+                        f"a commit that changes that code clears it, or the lead's `land --waive {j['id']} --reason R`"
+                    )
+                    out.setdefault(k, {})[j["id"]] = f"{why}: {clear}"
+    return out
+
+
+def check_runs(c: Campaign, p: Json, text: str, jobs: list[Json]) -> list[tuple[Json, bool]]:
+    """The failed runs among JOBS of the one gate check a criterion's TEXT names (`named_check`):
+    its command, level and inputs, in any directory of the quest's repository, each with whether it
+    carries across merges from main by `job_for_check`'s rule (`failed_at` places them)."""
+    names = list(dict.fromkeys(NAMED_CHECK.findall(text)))
+    check = {x["name"]: x for x in gates(p)}.get(names[0]) if len(names) == 1 else None
+    if check is None or check["cmd"].startswith(CI_CHECK):
+        return []
+    want = run_identity({"cmd": check["cmd"], "level": check["level"], "inputs": check.get("inputs")})
+    merged = ci_covers(c) or not build_test(check)
+    return [(j, merged) for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
+
+
+def run_identity(spec: Json) -> list[Any]:
+    """What makes two jobs runs of one command, their code aside: a gate check's job is any job with
+    its command, level and inputs, and no directory, environment, other repository or build."""
+    fields = ("cmd", "cwd", "level", "inputs", "env", "refs", "build")
+    return [spec.get(k) or None for k in fields]
 
 
 def stray_rows(journals: dict[str, str], wanted: Collection[str]) -> list[str]:
@@ -196,7 +846,8 @@ def evidence_shape(spec: Json) -> str:
 
 def tagged(c: Campaign, pid: str, jobs: list[Json]) -> dict[str, Json]:
     """Each criterion the quest's jobs are tagged for (`job submit --for`): the newest job of each
-    tagged command ("runs"), and the jobs tagged as failing without the fix ("fails")."""
+    tagged command ("runs"), every job tagged to pass ("ran"), and the jobs tagged as failing without
+    the fix ("fails")."""
 
     def index(jobs: list[Json]) -> dict[tuple[Any, Any], list[tuple[Json, Json]]]:
         tags: dict[tuple[Any, Any], list[tuple[Json, Json]]] = {}
@@ -208,11 +859,12 @@ def tagged(c: Campaign, pid: str, jobs: list[Json]) -> dict[str, Json]:
     out: dict[str, Json] = {}
     for j, t in derived(jobs, "tags", index).get((c.ident, pid), []):
         for cid in t.get("for", []):
-            entry = out.setdefault(cid, {"runs": {}, "fails": []})
+            entry = out.setdefault(cid, {"runs": {}, "ran": [], "fails": []})
             if t.get("fails_without"):
                 entry["fails"].append(j)
             else:
                 entry["runs"][evidence_shape(j["spec"])] = j
+                entry["ran"].append(j)
     return out
 
 
@@ -232,7 +884,7 @@ def named_check(c: Campaign, p: Json, text: str, commits: list[str]) -> Json | N
     check, repo = checks[names[0]], c.repo(p)
     for k in commits:
         if check["cmd"].startswith(CI_CHECK):
-            if ci_job(repo, k, check["cmd"][len(CI_CHECK) :].strip()) == "success":
+            if ci_named(c, p, [k], check["cmd"][len(CI_CHECK) :].strip()) == "success":
                 return {"journal": "checks", "evidence": check["cmd"], "met": True, "why": []}
             continue
         job = job_for_check(repo, k, check, c.state.get("tested_docs", []), ci=ci_covers(c), files=p["files"])
@@ -262,7 +914,9 @@ def fails_without_why(j: Json) -> str:
     return f"{j['id']} {state}: no result yet" if state in ("queued", "running") else f"{j['id']} {state}"
 
 
-def tagged_row(repo: Path, commits: list[str], entry: Json, named: Json | None = None) -> Json:
+def tagged_row(
+    repo: Path, commits: list[str], entry: Json, named: Json | None = None, quest: Json | None = None
+) -> Json:
     """A tagged criterion's evidence: a run of one of its tagged jobs, or the check its text names,
     that passed at one of COMMITS' code (across merges from main), and, when any is tagged, a
     fails-without job that exited 0."""
@@ -273,7 +927,7 @@ def tagged_row(repo: Path, commits: list[str], entry: Json, named: Json | None =
         twin = None
         for k in commits if mine else []:
             with contextlib.suppress(CampaignError, KeyError):
-                found = job_at(j["spec"], k, merged=True)
+                found = job_at(j["spec"], k, merged=True, files=(quest or {}).get("files"))
                 twin = twin or (found if found and found["state"].get("state") == "done" else None)
         state = j["state"].get("state")
         if twin is not None:
@@ -282,9 +936,9 @@ def tagged_row(repo: Path, commits: list[str], entry: Json, named: Json | None =
             why.append(f"{j['id']} ran in {j['spec'].get('repo')}, not the quest's repository")
         else:
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
-    fails = [j["id"] for j in entry["fails"] if fails_without_met(j)]
+    fails = [j["id"] for j in entry["fails"] if fails_without_met(j) and mutant_holds(j, commits, quest)]
     if entry["fails"] and not fails:
-        why += [fails_without_why(j) for j in entry["fails"]]
+        why += [stale_mutant(j, commits, quest) for j in entry["fails"]]
     text = ", ".join(passed) + (f"; fails without: {', '.join(fails)}" if fails else "")
     met = bool(passed) and (bool(fails) or not entry["fails"])
     return {"journal": "jobs", "evidence": text or "none passed", "met": met, "why": [] if met else why}
@@ -319,31 +973,106 @@ def criteria_evidence(
     jobs: list[Json] | None = None,
     *,
     ci: bool = True,
+    waived: Collection[str] = (),
 ) -> dict[str, list[Json]]:
     """Each criterion's evidence at one of COMMITS: the jobs tagged for it or the gate check its text
     names, CI for a [ci] one (waived when not CI), else its rows in the journals' Evidence tables
-    (journals written before tags, and the other kinds)."""
+    (journals written before tags, and the other kinds). A job criterion is met only at a commit where
+    no run tagged for it, cited in its rows or of the check its text names failed at the code
+    (`failed_at`), but the WAIVED jobs (`land --waive`); its failure row lists them ("failed"). A row
+    citing a job still queued or running keeps its criterion unmet (`cited_in_flight`)."""
+    commits = list(dict.fromkeys(commits))  # a repeated tip is one commit
     wanted = criteria(c, pid)
     p = c.quests[pid]
+    every = all_jobs() if jobs is None else jobs
+    tags = {x: t for x, t in tagged(c, pid, every).items() if wanted.get(x, {}).get("kind") == "job"}
+    by_id = {j["id"]: j for j in every}
+    cited = citations(journals, wanted)
+    against: dict[str, dict[str, dict[str, str]]] = {}
+    for x in (x for x, w in wanted.items() if w["kind"] == "job"):
+        runs = [
+            *((j, True) for j in tags.get(x, {}).get("ran", [])),
+            *((j, True) for j in filter(None, (cited_job(by_id, j) for _, j in cited.get(x, [])))),
+            *check_runs(c, p, wanted[x]["whole"], every),
+        ]
+        runs = [(j, m) for j, m in runs if j["id"] not in waived]
+        if blocked := failed_at(c.repo(p), commits, runs, p["files"]):
+            against[x] = blocked
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for x in wanted:  # each criterion at the commits nothing failed at, or at all when it failed at each
+        groups.setdefault(tuple(k for k in commits if k not in against.get(x, {})) or tuple(commits), []).append(x)
+    found: dict[str, list[Json]] = {}
+    for at, xs in groups.items():
+        found.update(evidence_at(c, p, list(at), journals, {x: wanted[x] for x in xs}, tags=tags, ci=ci))
+    for x, blocked in against.items():
+        rows = found[x] if len(blocked) < len(commits) else [{**r, "met": False} for r in found[x]]
+        ids = list(dict.fromkeys(jid for k in commits for jid in blocked.get(k, {})))
+        why = list(dict.fromkeys(w for k in commits for w in blocked.get(k, {}).values()))
+        found[x] = [*rows, {"journal": "jobs", "evidence": "", "met": False, "why": why, "failed": ids}]
+    for x, flight in cited_in_flight(journals, wanted).items():
+        found[x] = [flight, *({**r, "met": False} for r in found[x])]
+    return {x: found[x] for x in wanted}
+
+
+def waivers(
+    c: Campaign, pid: str, target: str, journals: dict[str, str], *, waive: list[str], reason: str
+) -> dict[str, str]:
+    """`land --waive JOB --reason R`: each job WAIVE names, with the reason, when it is a failed run
+    that keeps a criterion of the quest unmet at TARGET (a failure row's "failed"); else it refuses."""
+    if not waive:
+        return {}
+    if not reason:
+        die("--waive needs --reason: why the failed run says nothing about the code")
+    rows = criteria_evidence(c, pid, [target], journals)
+    failed = {jid for found in rows.values() for r in found for jid in r.get("failed", [])}
+    for jid in waive:
+        if jid not in failed:
+            named = f" ({', '.join(sorted(failed))})" if failed else ""
+            die(f"--waive {jid}: not a failed run keeping a criterion of {pid} unmet at {target[:12]}{named}")
+    return dict.fromkeys(waive, reason)
+
+
+def cited_job(by_id: dict[str, Json], jid: str) -> Json | None:
+    """A cited job's record: from the jobs read, else this machine's store; None when it has none."""
+    d = jobs_dir() / jid
+    return by_id.get(jid) or (load_job(d) if (d / "spec.json").exists() else None)
+
+
+def evidence_at(
+    c: Campaign,
+    p: Json,
+    commits: list[str],
+    journals: dict[str, str],
+    wanted: dict[str, Json],
+    *,
+    tags: dict[str, Json],
+    ci: bool,
+) -> dict[str, list[Json]]:
+    """What proves each of WANTED at one of COMMITS, failures aside (`criteria_evidence`)."""
     repo = c.repo(p)
-    tags = {
-        x: t
-        for x, t in tagged(c, pid, all_jobs() if jobs is None else jobs).items()
-        if wanted.get(x, {}).get("kind") == "job"
-    }
     rows = evidence(
-        journals, {x: w for x, w in wanted.items() if x not in tags and w["kind"] != "ci"}, proof(c, repo, commits)
+        journals, {x: w for x, w in wanted.items() if x not in tags and w["kind"] != "ci"}, proof(c, p, commits)
     )
     named = {x: named_check(c, p, w["whole"], commits) for x, w in wanted.items() if w["kind"] == "job"}
     ran = ci_row(c, p, commits, ci) if any(w["kind"] == "ci" for w in wanted.values()) else {}
     return {
-        x: [tagged_row(repo, commits, tags[x], named.get(x))]
+        x: [tagged_row(repo, commits, tags[x], named.get(x), p)]
         if x in tags
         else [ran]
         if w["kind"] == "ci"
         else [n for n in [named.get(x)] if n] + rows[x]
         for x, w in wanted.items()
     }
+
+
+def unmet_why(rows: dict[str, list[Json]], unproven: Collection[str]) -> str:
+    """What keeps each unproven criterion unmet, for the landing gap that lists them: the jobs and
+    paths its rows name and why, or that nothing it cites proves it."""
+    out = []
+    for cid in unproven:
+        why = list(dict.fromkeys(w for r in rows.get(cid, []) for w in r["why"])) or ["nothing cited proves it"]
+        out.append(f"{cid}: {', '.join(why)}")
+    return "; ".join(out)
 
 
 def evidence_table(rows: dict[str, list[Json]]) -> list[str]:

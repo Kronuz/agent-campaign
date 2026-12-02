@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import functools
 import hashlib
 import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -75,10 +76,20 @@ def named_paths(cmd: str, cwd: str) -> list[str]:
     return [x for x in dict.fromkeys(out) if x and not x.startswith("..")]
 
 
+@functools.lru_cache(maxsize=1 << 12)
+def named_code(cmd: str, cwd: str) -> tuple[str, ...]:
+    """The paths a command run in CWD makes code, each with what lies under it: every path it names
+    (named_paths) and that path's folder below the root (a script there reads its siblings)."""
+    out: list[str] = []
+    for x in named_paths(cmd, cwd):
+        out += [x, *([x.rsplit("/", 1)[0]] if "/" in x else [])]
+    return tuple(dict.fromkeys(out))
+
+
 def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
     """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: what its
-    globs match, the build files, and the paths its command names (a named folder, all of it)."""
-    globs, named = spec["inputs"], named_paths(spec["cmd"], spec.get("cwd", ""))
+    globs match, the build files, and what its command makes code (named_code)."""
+    globs, named = spec["inputs"], named_code(spec["cmd"], spec.get("cwd", ""))
 
     def wanted(path: str) -> bool:
         if is_meta(path):
@@ -380,6 +391,127 @@ def claim(job: Json) -> bool:
 def slot_of(spec: Json) -> str:
     """The build slot a job checks its commit out in, or "" when it has its own checkout."""
     return str(spec.get("slot") or "") if spec.get("commit") else ""
+
+
+def slot_code(spec: Json) -> str:
+    """The code a job puts in its build slot, as reuse keys it (`job_key`): the code tree of its commit
+    (without .campaign/), then each --ref's as NAME=TREE. A commit git cannot read stands for itself."""
+
+    def tree(repo: str, commit: str) -> str:
+        try:
+            return code_tree(Path(repo), commit)
+        except (CampaignError, OSError):
+            return commit
+
+    refs = sorted(f"{name}={tree(r['repo'], r['commit'])}" for name, r in spec.get("refs", {}).items())
+    commit = str(spec.get("commit") or "")
+    return " ".join([tree(str(spec.get("repo") or ""), commit) if commit else "", *refs])
+
+
+def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
+    """The jobs SPEC runs --after that are in its build slot (JOBS by id), at any code: its builds."""
+    slot = slot_of(spec)
+    found = [jobs.get(x) for x in spec.get("after", [])] if slot else []
+    return [b for b in found if b is not None and slot_of(b["spec"]) == slot]
+
+
+def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
+    """The builds whose outputs SPEC runs on: those at its own code. A build at other code (a gate a
+    mutant is ordered after) only orders it."""
+    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec)]
+
+
+STAMP_KEEP = 8  # a stamp's last lines kept beyond the builds a pending job still runs after
+
+
+def stamp_file(slot: str) -> Path:
+    """Build slot SLOT's stamp, beside its lock: one `JOB CODE` line per job that ran there, oldest first."""
+    return jobs_dir() / "slots" / f"{slot}.commit"
+
+
+def read_stamp(slot: str) -> list[tuple[str, str]]:
+    """The (job, code) lines of SLOT's stamp, oldest first; none when no job stamped it."""
+    try:
+        text = stamp_file(slot).read_text()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [(jid, code) for jid, _, code in (x.partition(" ") for x in text.splitlines()) if jid]
+
+
+def write_stamp(slot: str, jid: str, code: str, awaited: Collection[str]) -> None:
+    """Appends job JID at CODE to SLOT's stamp, under the slot's lock, before the job builds or runs. It
+    keeps the lines from the oldest of AWAITED (the builds pending jobs run after) and the last ones."""
+    lines = [*read_stamp(slot), (jid, code)]
+    first = min((i for i, (x, _) in enumerate(lines) if x in awaited), default=len(lines))
+    kept = lines[min(first, max(0, len(lines) - STAMP_KEEP)) :]
+    atomic_write(stamp_file(slot), "".join(f"{x} {c}\n" for x, c in kept))
+
+
+def awaited(slot: str, jobs: list[Json]) -> set[str]:
+    """The jobs a queued or running job in SLOT runs --after: the stamp keeps their lines."""
+    by_id = {j["id"]: j for j in jobs}
+    pending = [j for j in jobs if slot_of(j["spec"]) == slot and j["state"].get("state") in ("queued", "running")]
+    return {b["id"] for j in pending for b in slot_builds(j["spec"], by_id)}
+
+
+def job_of(jid: str) -> Json | None:
+    """Job JID's record, or None when the store no longer has it."""
+    d = jobs_dir() / jid
+    return load_job(d) if (d / "spec.json").exists() else None
+
+
+def ancestry(spec: Json) -> set[str]:
+    """The builds SPEC runs on (`guards`), theirs, and so on: its same-slot, same-code ancestry."""
+    seen: set[str] = set()
+    todo = [spec]
+    while todo:
+        one = todo.pop()
+        for b in guards(one, {x: j for x in one.get("after", []) if (j := job_of(x)) is not None}):
+            if b["id"] not in seen:
+                seen.add(b["id"])
+                todo.append(b["spec"])
+    return seen
+
+
+def shown(jid: str, code: str) -> str:
+    """Job JID's commit and --ref commits, cut to 12 characters; its CODE when the store lost it."""
+    job = job_of(jid)
+    if job is None:
+        return " ".join(f"{k}={v[:12]}" if v else k[:12] for k, _, v in (x.partition("=") for x in code.split()))
+    refs = sorted(f"{k}={r['commit'][:12]}" for k, r in job["spec"].get("refs", {}).items())
+    return " ".join([str(job["spec"].get("commit") or "")[:12], *refs])
+
+
+def outsider(build: Json, lines: list[tuple[str, str]], allowed: Collection[str] = ()) -> str:
+    """Why the slot no longer holds BUILD's outputs, from its stamp LINES: no line of BUILD, or a job
+    since its last line that is neither of its chain (at its code, reaching it through same-code
+    builds) nor ALLOWED (the asking job's own ancestry). "" when the slot holds them."""
+    mine = [i for i, (x, _) in enumerate(lines) if x == build["id"]]
+    if not mine:
+        return "the slot holds no stamp of it (it never stamped there, or the slot was removed, made again or trimmed)"
+    code = slot_code(build["spec"])
+    for jid, at in lines[mine[-1] + 1 :]:
+        if jid in allowed:
+            continue
+        if at == code:
+            x = job_of(jid)
+            if x is not None and build["id"] in ancestry(x["spec"]):
+                continue
+            return f"{jid} at {shown(jid, at)} ran since, outside its chain"
+        return f"{jid} at {shown(jid, at)} ran since"
+    return ""
+
+
+def slot_moved(spec: Json, lines: list[tuple[str, str]]) -> str:
+    """Why a job must not run on its slot, stamped with LINES: a build it runs on (guards) whose outputs
+    the slot no longer holds for it. "" when it holds them all, or the job runs on none."""
+    after = spec.get("after", [])
+    mine = ancestry(spec)
+    for b in guards(spec, {x: j for x in after if (j := job_of(x)) is not None}):
+        why = outsider(b, lines, mine)
+        if why:
+            return f"slot moved: built at {shown(b['id'], slot_code(b['spec']))} by {b['id']}; {why}"
+    return ""
 
 
 def resolve_job(jid: str) -> Json:

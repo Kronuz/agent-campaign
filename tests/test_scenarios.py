@@ -16,6 +16,12 @@ from harness import SKILL, CampaignCase
 
 
 class Scenarios(CampaignCase):
+    """The documented flows end to end, with the evidence hold on as in every real run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env.pop("CAMPAIGN_EVIDENCE_HOLD")
+
     def test_a_small_bug_fix_needs_one_contributor_and_no_reviewer(self) -> None:
         wt = self.started("fix-off-by-one", files="app.py", risk="low")
         self.commit(wt, {"app.py": "print(1 + 1)\n"}, "fix the off-by-one")
@@ -108,6 +114,7 @@ class Scenarios(CampaignCase):
         self.fails(self.home, "land", "decoder", match="security review not accepted")
         self.review("decoder", "security", "CHANGES", findings=(("S1", "yes", "defect"),))
         self.commit(wt, {"lib/util.py": "def decode(b):\n    return bytes(b[:16])\n"}, "fix S1")
+        self.ready_for_review(wt, "decoder")
         self.verified("decoder")
         rerun = self.ok(self.home, "job", "rerun", fuzz).out.split(":")[0]
         self.ok(self.home, "wait", rerun)
@@ -132,6 +139,7 @@ class Scenarios(CampaignCase):
         )
         probe = self.submit(wt, "--quest", "wal", "--", "grep -q 'index.fsync' lib/util.py")
         self.ok(self.home, "wait", probe)
+        self.ready_for_review(wt, "wal")
         self.verified("wal")
         self.ok(self.home, "accept", "wal", "durability", "--confirm", f"D1={probe}")
         self.ok(self.home, "land", "wal")
@@ -154,7 +162,7 @@ class Scenarios(CampaignCase):
         self.assertEqual(view["status"], "active")
         self.assertEqual(view["journal"]["half"]["state"], "waiting on jobs (see Evidence)")
         self.assertEqual(view["journal"]["half"]["dirty"], 1)
-        again = self.ok(wt, "job", "submit", "--quest", "half", "--retries", "1", "--", "sleep 4").out
+        again = self.ok(wt, "job", "submit", "--quest", "half", "--retries", "1", "--", "sleep 4").err
         self.assertIn("reused", again)  # resuming does not duplicate the machine work
         self.ok(self.home, "wait", jid, "--timeout", "90", timeout=120)
         self.assertEqual(self.job(jid)["attempt"], 2)

@@ -5,7 +5,7 @@ Levels:
   light      Builds, tests, fuzz. A few run at once, at nice 19, on the cores a strict hold
              leaves free.
   strict     A measurement on its own cores, one at a time, beside light work. Macs can't
-             split cores, so there it shares them with light work at nice 19.
+             split cores, so there it drains light work as exclusive does.
   exclusive  A measurement with the machine to itself, for cache-sensitive A/Bs and numbers
              you publish.
 
@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
+import functools
 import os
 import re
 import shutil
@@ -28,9 +30,10 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from types import FrameType
+from typing import NamedTuple
 
 import report
 from style import add_help, mark, paint, show_help
@@ -72,11 +75,20 @@ Expect some noise from the shared cache and memory bandwidth. CMD is stopped at 
 unheld. Inside a strict or exclusive hold, CMD runs at once under it; inside a light one, it is
 refused, since it would wait for its own parent.
 
-Platforms: Linux pins cores with CPU affinity, FreeBSD with cpuset. Macs and single-CPU machines
-can't split cores: strict runs beside light holds (nice 19), or with QUIET_PAUSE=1 stops them
-(SIGSTOP) while it runs and resumes them after. Either way it prints the light holds beside it,
-and appends them to the file $QUIET_BESIDE names. On Linux strict also moves qemu VMs (QUIET_VM
-names the measured one), so a measurement inside a VM can be strict; elsewhere use exclusive.""",
+A throttled CPU measures slow: before CMD starts, strict and exclusive holds wait for the CPU speed
+limit to read 100 (at most QUIET_THERMAL_WAIT minutes), and sample it while CMD runs. A run that
+starts throttled after the wait, meets a limit below 100 or fails to read it ends with exit 124 and
+names the lowest limit or the failure and when it was seen (a command that could not start keeps
+126 or 127). The limit is macOS's CPU_Speed_Limit (`pmset -g therm`) or, on Linux, a rise in the
+kernel's thermal throttle counters, CPU by CPU; a host that reports neither is unthrottled.
+
+Platforms: Linux pins cores with CPU affinity, FreeBSD with cpuset; strict prints the light holds
+that ran beside it on the other cores, and appends them to the file $QUIET_BESIDE names. Macs and
+single-CPU machines can't split cores: there strict drains as exclusive does (it waits for every
+light hold and for the load to settle, and keeps new ones out until it ends), or with QUIET_PAUSE=1
+stops them (SIGSTOP) while it runs and resumes them after. On Linux strict also moves qemu VMs
+(QUIET_VM names the measured one), so a measurement inside a VM can be strict; elsewhere use
+exclusive.""",
         """environment:
   QUIET_STRICT_CPUS    the strict core set (default: upper half of the physical cores,
                        SMT siblings together, e.g. 4-7)
@@ -86,17 +98,22 @@ names the measured one), so a measurement inside a VM can be strict; elsewhere u
                        threads join the strict set, other qemu VMs of this user move to the
                        light set, and both are restored after
   QUIET_BESIDE         a file to append the light holds that ran beside it to
-  QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)""",
+  QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)
+  QUIET_THERMAL_WAIT   minutes to wait for the CPU speed limit to read 100 (default 15)
+  QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)""",
     ),
     "exclusive": (
         "a measurement alone: wait until the machine is quiet, then run CMD",
         """Waits for every hold to end and for the load to settle (at most QUIET_LOAD_WAIT minutes), then
 runs CMD with the machine to itself; nothing else starts until it ends. Use it for cache-sensitive
 A/Bs and numbers you publish. CMD is stopped at its deadline (exit 124), at most QUIET_MAX_MIN
-minutes away. Inside an exclusive hold, CMD runs at once under it.""",
+minutes away. Inside an exclusive hold, CMD runs at once under it. Like strict, it waits for the
+CPU speed limit to read 100 and ends with exit 124 when CMD met a lower one.""",
         """environment:
   QUIET_LOAD_WAIT      minutes to wait for the load to settle (default 10)
-  QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)""",
+  QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)
+  QUIET_THERMAL_WAIT   minutes to wait for the CPU speed limit to read 100 (default 15)
+  QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)""",
     ),
     "run": (
         "the same at $QUIET_LEVEL (default strict)",
@@ -114,7 +131,17 @@ def env(name: str, default: str) -> str:
 
 
 DIR = Path(env("QUIET_DIR", str(Path.home() / ".scratch" / "quiet")))
-NCPU = os.cpu_count() or 4
+
+
+def online_cpus() -> int:
+    """The host's online CPUs: sysconf, which no environment or -X option changes (os.cpu_count
+    reads PYTHON_CPU_COUNT on 3.13+), so every quiet and the worker read one host."""
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        return max(os.sysconf("SC_NPROCESSORS_ONLN"), 1)
+    return os.cpu_count() or 4
+
+
+NCPU = online_cpus()
 QUARTER = max(NCPU // 4, 1)
 MINUTE = float(env("QUIET_MINUTE", "60"))  # seconds per minute; tests shorten it
 KILL = env("QUIET_KILL", "0") == "1"
@@ -126,12 +153,14 @@ SUFFIXES = (".tmp", ".pending", ".starving")
 # 32 MB random walk slowed 58% beside a 4-job build on an 8-core VM), which is why cache-sensitive
 # numbers take exclusive. macOS has no affinity: beside a measurement, 4 build-like loads cost
 # 7-8% (Intel) and 5-10% (Apple Silicon) of CPU-bound timing at nice 19 or background QoS alike,
-# and nothing when SIGSTOPped, so a strict hold there shares the machine (or pauses light holds).
+# and nothing when SIGSTOPped, and the heat they make throttles it, so a strict hold there drains
+# light work as an exclusive one does (or pauses light holds).
+CPUSET = "/usr/bin/cpuset"  # FreeBSD's, by its path: PATH is a job's, not the host's
 PIN = (
     "affinity"
     if sys.platform == "linux"
     else "cpuset"
-    if sys.platform.startswith("freebsd") and shutil.which("cpuset")
+    if sys.platform.startswith("freebsd") and os.path.exists(CPUSET)
     else ""
 )
 
@@ -174,8 +203,10 @@ def set_affinity(pid: int, cpus: Collection[int]) -> None:
         os.sched_setaffinity(pid, cpus)
 
 
+@functools.cache
 def core_set() -> str:
-    """The default strict set: the upper half of the physical cores, SMT siblings together."""
+    """The default strict set: the upper half of the physical cores, SMT siblings together (the host's
+    topology, read once per process)."""
     p_cores: set[int] | None = None
     with contextlib.suppress(OSError):
         p_cores = set(expand(Path("/sys/devices/cpu_core/cpus").read_text().strip()))  # hybrid: P-cores only
@@ -191,13 +222,20 @@ def core_set() -> str:
     return ",".join(ordered[len(ordered) // 2 :])
 
 
-def strict_set(exclusive: bool) -> str:
-    """The cores a strict hold would use; empty when not partitioning."""
+def strict_set(exclusive: bool, environ: Mapping[str, str] | None = None) -> str:
+    """The cores a strict hold would use under ENVIRON (default this process's); empty when not
+    partitioning."""
     if exclusive or not PIN or NCPU < 2:
         return ""
-    s = env("QUIET_STRICT_CPUS", "") or core_set()
+    s = (os.environ if environ is None else environ).get("QUIET_STRICT_CPUS") or core_set()
     rest = complement(s)
     return s if rest and rest != complement("") else ""
+
+
+def splits_cores(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether a strict hold run under ENVIRON (default this process's) gets cores of its own; where it
+    can't, it drains light work as an exclusive hold does. The worker asks with each job's environment."""
+    return bool(strict_set(False, environ))
 
 
 # Hold files
@@ -321,7 +359,7 @@ def strict_beside(name: str, starving: bool) -> str | None:
         if not live(info):
             drop(path)
             continue
-        if (not pending and get(info, "level") == "light") or get(info, "shared") == "1":
+        if not pending and get(info, "level") == "light":
             continue
         cpus = get(info, "cpus")
         if not cpus:
@@ -412,14 +450,7 @@ def grace(level: str) -> int:
     return TERM_GRACE + 5 if level == "strict" or KILL else 0
 
 
-def shares(exclusive: bool) -> bool:
-    """Whether a strict hold runs beside light holds without its own cores: where cores can't be split."""
-    return not exclusive and not strict_set(exclusive) and env("QUIET_PAUSE", "") != "1"
-
-
-def write_hold(
-    name: str, minutes: int, what: str, pid: int, level: str, *, cpus: str = "", pause: str = "", shared: bool = False
-) -> None:
+def write_hold(name: str, minutes: int, what: str, pid: int, level: str, *, cpus: str = "", pause: str = "") -> None:
     who = os.environ.get("QUIET_WHO") or f"{os.environ.get('USER', '')} in {Path.cwd().name} (ppid {os.getppid()})"
     put(
         DIR / name,
@@ -433,7 +464,6 @@ def write_hold(
             ("who", who),
             ("cpus", cpus),
             ("pause", pause),
-            ("shared", "1" if shared else ""),
         ],
     )
 
@@ -446,35 +476,274 @@ def locked() -> Iterator[None]:
         yield
 
 
+# CPU speed limit: a measurement taken while the CPU is thermally throttled is not the number it
+# claims to be (an i9-9980HK at CPU_Speed_Limit=60 put a 713-745 us p99 at 1000-1095 us). The read's
+# states and what each does to a run: the thermal-gate journal's lifecycle table.
+
+CPU_SYS = Path("/sys/devices/system/cpu")
+PMSET_TIMEOUT = 2  # seconds; a read takes about 25 ms, and the gate's runs under the directory lock
+
+
+class Read(NamedTuple):
+    """One read of the CPU speed limit. LIMIT is in percent, 100 unthrottled (Linux's counters read
+    0 for a rise of EVENTS), or None where the host reports none; ERROR says why a read failed."""
+
+    limit: int | None = None
+    words: str = ""
+    events: int = 0
+    error: str = ""
+
+
+def stamp(t: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(t))
+
+
+def pmset_read(seen: bool) -> Read:
+    """macOS's CPU_Speed_Limit from `pmset -g therm`. SEEN: this run read one before, so output
+    without it is a failed read, not a host that reports none."""
+    try:
+        done = subprocess.run(["pmset", "-g", "therm"], capture_output=True, timeout=PMSET_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return Read(error=f"pmset took over {PMSET_TIMEOUT} s")
+    except OSError as e:
+        return Read(error=f"pmset did not start: {e.strerror or e}")
+    if done.returncode != 0:
+        return Read(error=f"pmset exited {done.returncode}")
+    try:
+        out = done.stdout.decode()
+    except UnicodeDecodeError:
+        return Read(error="pmset printed undecodable output")
+    m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)\s*$", out, re.M)
+    if m:
+        limit = int(m.group(1))
+        return Read(limit, f"CPU speed limit {limit}%")
+    if "CPU_Speed_Limit" in out:
+        return Read(error="pmset printed a CPU_Speed_Limit that does not parse")
+    if not out.strip():
+        return Read(error="pmset printed nothing")
+    if seen:
+        return Read(error="pmset stopped printing CPU_Speed_Limit")
+    return Read()
+
+
+def cause(e: OSError) -> str:
+    return errno.errorcode.get(e.errno or 0, "") or e.strerror or str(e)
+
+
+def listing(path: Path) -> list[str]:
+    """A directory's names; unlike pathlib's glob, a directory that cannot be listed raises."""
+    with os.scandir(path) as entries:
+        return sorted(entry.name for entry in entries)
+
+
+def throttle_counts() -> tuple[dict[str, int], dict[str, str]]:
+    """Linux's thermal throttle events since boot per `*_throttle_count` file (cpu3/thermal_throttle/
+    core_throttle_count), and what did not read, with why: a file, a CPU's thermal_throttle
+    directory, or "." for the cpu directory. An absent directory counts nothing: no counters there."""
+    counts: dict[str, int] = {}
+    unread: dict[str, str] = {}
+    try:
+        cpus = [n for n in listing(CPU_SYS) if re.fullmatch(r"cpu\d+", n)]
+    except FileNotFoundError:
+        return counts, unread
+    except OSError as e:
+        return counts, {".": cause(e)}
+    for cpu in cpus:
+        group = f"{cpu}/thermal_throttle"
+        try:
+            names = [n for n in listing(CPU_SYS / group) if n.endswith("_throttle_count")]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            unread[group] = cause(e)
+            continue
+        for n in names:
+            try:
+                counts[f"{group}/{n}"] = int((CPU_SYS / group / n).read_text())
+            except OSError as e:
+                unread[f"{group}/{n}"] = cause(e)
+            except ValueError:
+                unread[f"{group}/{n}"] = "not a number"
+    return counts, unread
+
+
+def tally(what: str, names: list[str], total: int, kind: str = "files") -> str:
+    """One name ("cpu3/thermal_throttle/core_throttle_count vanished"), or a count past one."""
+    if len(names) == 1:
+        return f"{names[0]} {what}"
+    return f"{len(names)} of {total} {kind} {what}"
+
+
+def unread_words(unread: dict[str, str], total: int) -> list[str]:
+    """What did not read, by cause: "cpu2/thermal_throttle/core_throttle_count did not read
+    (not a number)", "12 of 16 files did not read (EACCES)"."""
+    if "." in unread:
+        return [f"{CPU_SYS} did not list ({unread['.']})"]
+    groups = [g for g in unread if g.endswith("/thermal_throttle")]
+    files = [f for f in unread if f not in groups]
+    words = []
+    for names, what, of, kind in (
+        (groups, "did not list", len(groups), "directories"),
+        (files, "did not read", total, "files"),
+    ):
+        for why in dict.fromkeys(unread[x] for x in names):
+            words.append(tally(f"{what} ({why})", [x for x in names if unread[x] == why], of, kind))
+    return words
+
+
+def counters_read(before: dict[str, int], seen: bool) -> tuple[Read, dict[str, int]]:
+    """The throttle events since BEFORE, file by file, and the counts to compare the next read with.
+    A file in only one of the two reads, one that did not read, or one whose count went down is a
+    failed read, never a difference; so is finding no file after this run's reads found some (SEEN)."""
+    now, unread = throttle_counts()
+    both = sorted(now.keys() & before.keys())
+    rise = sum(now[f] - before[f] for f in both if now[f] > before[f])
+    total = len(now.keys() | before.keys() | {f for f in unread if f.endswith("_throttle_count")})
+
+    def named(f: str) -> bool:  # under something that did not read, so already named
+        return "." in unread or f in unread or f.rsplit("/", 1)[0] in unread
+
+    bad = unread_words(unread, total)
+    for what, names in (
+        ("vanished", sorted(f for f in before.keys() - now.keys() if not named(f))),
+        ("appeared", sorted(now.keys() - before.keys())),
+        ("went down", [f for f in both if now[f] < before[f]]),
+    ):
+        if names:
+            bad.append(tally(what, names, total))
+    if seen and not now and not bad:
+        bad.append(f"no thermal throttle counter under {CPU_SYS} any more")
+    words = f"{rise} thermal throttle event{'s' if rise > 1 else ''}" if rise else "no throttling"
+    return Read(0 if rise else 100, words, rise, "; ".join(bad)), now
+
+
+class Thermal:
+    """A strict or exclusive run's CPU speed limit: waited for before the run, sampled during it,
+    and what it met since the run started: its lowest limit, throttle events and failed reads."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.counts: dict[str, int] = {}
+        self.source = "pmset" if shutil.which("pmset") else ""
+        self.unread: dict[str, str] = {}
+        if not self.source:
+            self.counts, self.unread = throttle_counts()
+            self.source = "counters" if self.counts or self.unread else ""
+        self.seen = bool(self.counts)  # this run's reads found a limit (pmset) or a counter file
+        self.read_at = time.time()
+        self.waiting: float | None = None  # when it first waited for the limit
+        self.lowest: tuple[int, str, float] | None = None
+        self.events, self.first_event = 0, 0.0
+        self.failures: list[tuple[str, float]] = []
+        self.logged = ""
+        self.noted = False
+
+    def read(self) -> Read:
+        """A read of the limit; whatever goes wrong is a failed read, never an exception."""
+        self.read_at = time.time()
+        try:
+            if self.source == "pmset":
+                got = pmset_read(self.seen)
+                self.seen = self.seen or got.limit is not None
+                return got
+            if self.source == "counters":
+                got, self.counts = counters_read(self.counts, self.seen)
+                self.seen = self.seen or bool(self.counts)
+                return got
+        except Exception as e:  # a failed read invalidates the run; it never ends the hold
+            return Read(error=f"reading the CPU speed limit raised {e!r}")
+        return Read()
+
+    def settle(self) -> None:
+        """Lets the counters' first interval run a second, so the first read can see a rise."""
+        if self.source == "counters":
+            nap(self.read_at + 1 - time.time())
+
+    def gate(self) -> str:
+        """Why the run waits ("" once it may start): a limit below 100 or a failed read, for at most
+        QUIET_THERMAL_WAIT minutes since the first. The reading it starts on is the run's first sample."""
+        got = self.read()
+        if got.limit is None and not got.error:
+            self.note()
+        elif got.error or (got.limit is not None and got.limit < 100):
+            why = f"CPU speed limit unread: {got.error}" if got.error else got.words
+            self.log(got.error)
+            self.waiting = self.waiting or time.time()
+            waited = time.time() - self.waiting
+            if waited < MINUTE * float(env("QUIET_THERMAL_WAIT", "15")):
+                return why
+            print(
+                f"quiet: {self.name} starts at {why} after waiting {waited / MINUTE:.1f} minutes for 100; "
+                "its result will be invalid",
+                file=sys.stderr,
+            )
+        self.lowest, self.events = None, 0
+        self.failures.clear()
+        self.see(got)
+        return ""
+
+    def sample(self, force: bool = False) -> None:
+        """Reads the limit every QUIET_THERMAL_SAMPLE seconds, or now with force."""
+        if force or time.time() - self.read_at >= float(env("QUIET_THERMAL_SAMPLE", "10")):
+            self.see(self.read())
+
+    def see(self, got: Read) -> None:
+        now = time.time()
+        if got.error:
+            self.failures.append((got.error, now))
+            self.log(got.error)
+        if got.limit is not None and (self.lowest is None or got.limit < self.lowest[0]):
+            self.lowest = (got.limit, got.words, now)
+        if got.events:
+            self.first_event = self.first_event if self.events else now
+            self.events += got.events
+
+    def log(self, error: str) -> None:
+        """Says why a read failed, when the cause changes."""
+        if error and error != self.logged:
+            print(f"quiet: {self.name}: CPU speed limit unread at {stamp(time.time())}: {error}", file=sys.stderr)
+        self.logged = error
+
+    def note(self) -> None:
+        if not self.noted:
+            print(
+                f"quiet: {self.name}: this host reports no CPU speed limit, so the run counts as unthrottled",
+                file=sys.stderr,
+            )
+            self.noted = True
+
+    def invalid(self) -> str:
+        """The log line of a run that met a limit below 100 or a failed read, else ""."""
+        met: list[str] = []
+        if self.events:
+            met.append(
+                f"met {self.events} thermal throttle event{'s' if self.events > 1 else ''} from {stamp(self.first_event)}"
+            )
+        elif self.lowest is not None and self.lowest[0] < 100:
+            met.append(f"met {self.lowest[1]} at {stamp(self.lowest[2])}")
+        if self.failures:
+            (cause, at), n = self.failures[0], len(self.failures)
+            met.append(f"could not read the CPU speed limit {n} time{'s' if n > 1 else ''} from {stamp(at)} ({cause})")
+        return f"quiet: {self.name} {' and '.join(met)}; its result is invalid" if met else ""
+
+
 # Taking a hold
 
 
-def try_hold(name: str, level: str, exclusive: bool, start: float) -> tuple[tuple[str, str] | None, str]:
-    """The hold's cores and pause flag once its level's rule allows it, else None and why not."""
+def try_hold(
+    name: str, level: str, exclusive: bool, start: float, thermal: Thermal | None = None
+) -> tuple[tuple[str, str] | None, str]:
+    """The hold's cores and pause flag once its level's rule allows it, else None and why not. A
+    strict turn then waits for the CPU speed limit, read last so a request behind others never reads it."""
     if free_gb() < int(env("QUIET_DISK_MIN_GB", "5")):
         return None, "low disk"
     if level == "strict":
-        if count("strict", name):
-            return None, "behind a strict hold"
-        if older_pending(name):
-            return None, "behind an earlier strict request"
-        if starving(name):
-            return None, "a long-waiting light request goes first"
-        cpus = strict_set(exclusive)
-        if cpus:  # only light holds on other cores may overlap
-            return (None, "light holds on its cores") if unpinned_light(name, complement(cpus)) else ((cpus, ""), "")
-        if env("QUIET_PAUSE", "") == "1" and not exclusive:  # light holds are paused instead of waited out
-            return (None, "a light hold that can't pause") if unpausable_light(name) else (("", "1"), "")
-        if shares(exclusive):  # light holds keep running at nice 19 beside it
-            return ("", ""), ""
-        lights = count("light", name)
-        if lights:
-            return None, f"behind {lights} light hold{'s' if lights > 1 else ''}"
-        # let the load settle, but not forever: other sessions' work isn't ours to wait out
-        load = load1()
-        if load >= QUARTER and time.time() - start < 60 * float(env("QUIET_LOAD_WAIT", "10")):
-            return None, f"load {load:g} settling"
-        return ("", ""), ""
+        got, why = strict_turn(name, exclusive, start)
+        if got is not None and thermal is not None:
+            why = thermal.gate()
+            if why:
+                return None, why
+        return got, why
     beside = strict_beside(name, (DIR / f"{name}.starving").exists())
     if beside is None:
         return None, "a strict hold has the machine"
@@ -487,6 +756,29 @@ def try_hold(name: str, level: str, exclusive: bool, start: float) -> tuple[tupl
     if mem < float(env("QUIET_MIN_MEM_GB", "4")):
         return None, f"{mem:.1f} GiB of memory free"
     return ((complement(beside) if beside else ""), ""), ""
+
+
+def strict_turn(name: str, exclusive: bool, start: float) -> tuple[tuple[str, str] | None, str]:
+    """A strict or exclusive request's turn among the holds: its cores and pause flag, else why not."""
+    if count("strict", name):
+        return None, "behind a strict hold"
+    if older_pending(name):
+        return None, "behind an earlier strict request"
+    if starving(name):
+        return None, "a long-waiting light request goes first"
+    cpus = strict_set(exclusive)
+    if cpus:  # only light holds on other cores may overlap
+        return (None, "light holds on its cores") if unpinned_light(name, complement(cpus)) else ((cpus, ""), "")
+    if env("QUIET_PAUSE", "") == "1" and not exclusive:  # light holds are paused instead of waited out
+        return (None, "a light hold that can't pause") if unpausable_light(name) else (("", "1"), "")
+    lights = count("light", name)  # no cores of its own: it drains, as an exclusive hold does
+    if lights:
+        return None, f"behind {lights} light hold{'s' if lights > 1 else ''}"
+    # let the load settle, but not forever: other sessions' work isn't ours to wait out
+    load = load1()
+    if load >= QUARTER and time.time() - start < 60 * float(env("QUIET_LOAD_WAIT", "10")):
+        return None, f"load {load:g} settling"
+    return ("", ""), ""
 
 
 def claim_name(name: str, minutes: int, what: str, level: str, exclusive: bool) -> str:
@@ -507,7 +799,6 @@ def claim_name(name: str, minutes: int, what: str, level: str, exclusive: bool) 
                     ("what", what),
                     ("since", time.strftime("%H:%M:%S")),
                     ("level", "strict"),
-                    ("shared", "1" if shares(exclusive) else ""),
                 ],
             )
     return ""
@@ -541,12 +832,26 @@ def nested(level: str, exclusive: bool, cmd: list[str]) -> int | None:
         return 127 if isinstance(e, FileNotFoundError) else 126
 
 
-def acquire(name: str, minutes: int, what: str, level: str, exclusive: bool) -> bool:
+def note_why(name: str, why: str) -> None:
+    """Records why a strict request waits in its marker, for `list`; under the lock, keeping the
+    marker's mtime, which orders strict requests."""
+    path = DIR / f"{name}.pending"
+    info = read(path)
+    if not info:
+        return
+    st = path.stat()
+    put(path, [*((k, v) for k, vs in info.items() if k != "why" for v in vs), ("why", why)])
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def acquire(name: str, minutes: int, what: str, level: str, exclusive: bool, *, thermal: Thermal | None = None) -> bool:
     """Waits for the hold; False when a signal ended the wait."""
     me = os.getpid()
     marker = DIR / f"{name}.starving"
     start = time.time()
     shown = ""
+    if thermal is not None:
+        thermal.settle()
     while not STOPPING:
         # a light request that waited long enough goes before new strict holds (bounded service);
         # it says so before taking the lock, which busy pollers may hold most of the time
@@ -567,13 +872,14 @@ def acquire(name: str, minutes: int, what: str, level: str, exclusive: bool) -> 
                 ],
             )
         with locked():
-            got, why = try_hold(name, level, exclusive, start)
+            got, why = try_hold(name, level, exclusive, start, thermal)
             if got is not None:
-                shared = level == "strict" and shares(exclusive)
-                write_hold(name, minutes, what, me, level, cpus=got[0], pause=got[1], shared=shared)
+                write_hold(name, minutes, what, me, level, cpus=got[0], pause=got[1])
                 for path in (DIR / f"{name}.pending", marker):
                     path.unlink(missing_ok=True)
                 return True
+            if why != shown and level == "strict":
+                note_why(name, why)
         if why != shown:  # the pill says what it waits for
             pill(name, minutes, f"queued ({why}): {what}", "hourglass")
             shown = why
@@ -788,14 +1094,16 @@ def execute(
     cpus: str,
     deadline: float | None,
     look: Callable[[], None] | None = None,
-) -> int:
+    thermal: Thermal | None = None,
+) -> tuple[int, bool]:
     """Runs CMD at the hold's priority and on its cores, which quiet takes first so CMD inherits
-    them. With a deadline, CMD runs in its own process group (still in the caller's session, which
-    job runners sweep) and is stopped there: exit 124."""
+    them, sampling the CPU speed limit while it runs: its exit, and whether a signal to quiet
+    stopped it. With a deadline, CMD runs in its own process group (still in the caller's session,
+    which job runners sweep) and is stopped there: exit 124."""
     if light:
         os.nice(19)
     if cpus and PIN == "cpuset":
-        cmd = ["cpuset", "-l", cpus, *cmd]
+        cmd = [CPUSET, "-l", cpus, *cmd]
     elif cpus:
         set_affinity(0, expand(cpus))
     group = deadline is not None
@@ -803,15 +1111,17 @@ def execute(
         child = spawn(cmd, group)
     except OSError as e:
         print(f"quiet: cannot run {cmd[0]}: {e}", file=sys.stderr)
-        return 127 if isinstance(e, FileNotFoundError) else 126
+        return (127 if isinstance(e, FileNotFoundError) else 126), False
     looked = 0.0
     while True:
         if look is not None and time.time() - looked >= float(env("QUIET_POLL", "5")):
             look()
             looked = time.time()
+        if thermal is not None:
+            thermal.sample()
         with contextlib.suppress(subprocess.TimeoutExpired):
             code = child.wait(timeout=0.1)
-            return code if code >= 0 else 128 - code
+            return (code if code >= 0 else 128 - code), False  # it ended by itself, signal or not
         if STOPPING:
             if group:
                 stop_group(child)
@@ -820,14 +1130,14 @@ def execute(
                     with contextlib.suppress(ProcessLookupError):
                         child.send_signal(STOPPING[0])
                 child.wait()
-            return 128 + STOPPING[0]
+            return 128 + STOPPING[0], True
         if deadline is not None and time.time() >= deadline:
             stop_group(child)
             print(
                 f"quiet: {name} reached its {minutes}-minute deadline and was stopped; its result is invalid (split longer work)",
                 file=sys.stderr,
             )
-            return 124
+            return 124, False
 
 
 def light_beside(name: str) -> dict[str, None]:
@@ -887,6 +1197,8 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
     if clash:
         print(f"quiet: {name} is already held or awaited by {clash}; use another name", file=sys.stderr)
         return 2
+    if level == "strict" and not exclusive and not splits_cores() and env("QUIET_PAUSE", "") != "1":
+        print(f"quiet: {name}: strict drains: no core split here", file=sys.stderr)
     hold = DIR / name
     started, code = 0.0, 1
     guard: subprocess.Popen[bytes] | None = None
@@ -897,14 +1209,14 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
     try:
         reap_pills()
         pill(name, minutes, f"queued: {what}", "hourglass")
-        if not acquire(name, minutes, what, level, exclusive):
+        thermal = Thermal(name) if level == "strict" else None  # light holds never read it
+        if not acquire(name, minutes, what, level, exclusive, thermal=thermal):
             return 128 + STOPPING[0]
         started = time.time()
         pill(name, minutes, f"{level}: {what}", "hammer")
         info = read(hold)
         cpus, until = get(info, "cpus"), int(get(info, "until"))
-        shared = get(info, "shared") == "1"
-        kind = "exclusive" if exclusive or (level == "strict" and not cpus and not shared) else level
+        kind = "exclusive" if exclusive or (level == "strict" and not cpus) else level
         os.environ["QUIET_HELD"] = f"{name} {kind} {os.getpid()}"  # quiet inside the command runs under this hold
         if level == "strict" and get(info, "pause") == "1":
             pause_light(name)
@@ -919,12 +1231,28 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
             look()
             if beside:
                 print(f"quiet: {name} starts beside light holds: {'; '.join(beside)}", file=sys.stderr)
-        if STOPPING:
+        stopped = bool(STOPPING)  # before the command started, or quiet stopped it: 128+N
+        if stopped:
             code = 128 + STOPPING[0]
         else:
-            code = execute(
-                cmd, name=name, minutes=minutes, light=level == "light", cpus=cpus, deadline=deadline, look=look
+            code, stopped = execute(
+                cmd,
+                name=name,
+                minutes=minutes,
+                light=level == "light",
+                cpus=cpus,
+                deadline=deadline,
+                look=look,
+                thermal=thermal,
             )
+        if thermal is not None and not stopped:
+            thermal.sample(force=True)
+            invalid = thermal.invalid()
+            if invalid and code in (126, 127):  # the command may never have started: nothing to invalidate
+                print(f"{invalid} (exit {code} kept: the command may not have started)", file=sys.stderr)
+            elif invalid:
+                print(invalid + ("" if code == 124 else f" (exit 124; the command's was {code})"), file=sys.stderr)
+                code = 124
         return code
     finally:
         if beside:
@@ -955,12 +1283,9 @@ def show_holds(out: bool) -> int:
     state = 1
     for path, info in live_holds():
         level, cpus, who = get(info, "level") or "strict", get(info, "cpus"), get(info, "who")
-        shared = get(info, "shared") == "1"
-        label = "exclusive" if level == "strict" and not cpus and not shared else level
+        label = "exclusive" if level == "strict" and not cpus else level
         if get(info, "pause") == "1":
             label = "strict, pausing light holds"
-        elif shared:
-            label = "strict, beside light holds"
         if out:
             on = f" cpus {cpus}" if cpus else ""
             by = f", by {who}" if who else ""
@@ -968,9 +1293,9 @@ def show_holds(out: bool) -> int:
             print(
                 f"{mark(emoji)}{path.name} [{paint(label, color)}{on}]: {get(info, 'what')} (since {get(info, 'since')}, until {clock(get(info, 'until'))}{by})"
             )
-        if level != "light" and not cpus and not shared:  # needs the whole machine
+        if level != "light" and not cpus:  # needs the whole machine
             state = 0
-        elif state:  # light, or strict on its own cores or shared, which leaves room for light holds
+        elif state:  # light, or strict on its own cores, which leaves room for light holds
             state = 2
     return state
 
@@ -981,8 +1306,9 @@ def show_waiting() -> int:
         info = read(path)
         pid = get(info, "pid")
         if pid.isdigit() and alive(int(pid)):
+            why = f": {get(info, 'why')}" if get(info, "why") else ""
             print(
-                f"{mark('⏳')}{path.name} [waiting, {get(info, 'level')}]: {get(info, 'what')} (since {get(info, 'since')})"
+                f"{mark('⏳')}{path.name} [waiting, {get(info, 'level')}{why}]: {get(info, 'what')} (since {get(info, 'since')})"
             )
             shown += 1
     return shown
@@ -1017,9 +1343,32 @@ def check() -> int:
     if mem < floor:
         print(f"{mark('❗')}{paint('memory', 'yellow')}: {mem:.1f} GiB free, below {floor:g}: new light holds wait")
         code, warned = code or 2, True
+    show_speed_limit()
     if held == 1 and not warned:
         print(f"{mark('✅')}free")
     return code
+
+
+def show_speed_limit() -> None:
+    """Prints the CPU speed limit where the host reports one; it never changes check's exit."""
+    thermal = Thermal("check")
+    if thermal.source == "counters":
+        total = len(thermal.counts) + sum(f.endswith("_throttle_count") for f in thermal.unread)
+        if thermal.unread:
+            got = Read(error="; ".join(unread_words(thermal.unread, total)))
+        else:
+            print(f"{paint('cpu', 'dim')}: {sum(thermal.counts.values())} thermal throttle events since boot")
+            return
+    else:
+        got = thermal.read()
+    if got.error:
+        print(f"{mark('❗')}{paint('cpu', 'yellow')}: speed limit unread: {got.error}")
+    elif got.limit is not None and got.limit < 100:
+        print(
+            f"{mark('❗')}{paint('cpu', 'yellow')}: speed limit {got.limit}%: strict and exclusive holds wait for 100"
+        )
+    elif got.limit is not None:
+        print(f"{mark('✅')}{paint('cpu', 'green')}: speed limit 100%")
 
 
 def level_from_env() -> tuple[str, bool]:
@@ -1110,9 +1459,11 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "check",
         help="exit 0 free; 2 busy, work can still start; 1 blocked",
-        description="""Prints the holds and any disk or load warning ("free" when there is none), and exits 0 when
+        description="""Prints the holds, any disk or load warning ("free" when there is none) and the CPU speed
+limit where the host reports one (macOS's `pmset -g therm`, Linux's throttle counters). Exits 0 when
 the machine is free, 2 when it is busy but light work can still start, and 1 when it is blocked (an
-exclusive hold, or too little disk). Run it before starting builds, tests or measurements.""",
+exclusive hold, or too little disk); the speed limit never changes it. Run it before starting
+builds, tests or measurements.""",
         epilog="""environment:
   QUIET_DISK_MIN_GB    blocked below this free disk (default 5)
   QUIET_DISK_WARN_GB   warn below this free disk (default 20)

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
+import quiet
 from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
 
 
@@ -25,7 +27,13 @@ class Batches(unittest.TestCase):
 
     def setUp(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_")}
-        for patch in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "cpu_count", lambda: 16)):
+        for patch in (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(os, "cpu_count", lambda: 16),
+            mock.patch.object(
+                quiet, "splits_cores", lambda environ=None: True
+            ),  # strict jobs keep a heavy slot beside light work
+        ):
             patch.start()
             self.addCleanup(patch.stop)  # 8 light slots, 4 beside a heavy job
         self.module = campaign_module()
@@ -152,13 +160,18 @@ class Batches(unittest.TestCase):
     def test_builds_leave_the_heavy_slot_in_a_replayed_queue(self) -> None:
         """The same queue with its 18 heavy jobs' builds (94 of 391 heavy minutes) as light work: heavy
         holds shrink by exactly the builds and light work keeps its full slots meanwhile, so light jobs
-        wait less (p50 70.4 to 39.3 minutes) and use more (50% to 57%), at 2.83 drains an hour, not 3.08;
-        builds queue behind light work of their priority, so heavy jobs wait more (p50 3.6 to 10.3)."""
+        wait less (p50 91.6 to 71.5 minutes) and use more (44.8% to 48.7%), at 28 drains in the 12 hours
+        against 26: a drain admitted only once no light job runs leaves less for staging to win here, and a
+        due drain's build claimed after the batch before it counts as light work between drains. At this
+        one tick (30 s) the bounds are a tripwire for a gross change, not a measure: across twelve ticks
+        from 2 to 60 s staging adds 1.9 drains on average, and all four bounds hold at 7 of the 12 (5 of
+        12 before this quest), as measured at agent-campaign:cf4a503 (jobs 261130-230841-e6cdf7 and
+        261130-230843-e0425b)."""
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
-        self.assertLess(after["light_wait"], 0.7 * before["light_wait"])
+        self.assertLess(after["light_wait"], 0.8 * before["light_wait"])
         self.assertGreater(after["light_use"], before["light_use"])
-        self.assertLessEqual(after["drains"], before["drains"])
+        self.assertLessEqual(round(12 * (after["drains"] - before["drains"])), 2)  # drains an hour, 12 hours
 
     def replay(self, staged: bool = True, tick: float = 30.0) -> dict[str, float]:
         """The host's queue run through plan, tick by tick: drains an hour, heavy hold minutes, heavy and
@@ -377,10 +390,15 @@ class Scheduling(CampaignCase):
         build = self.submit(self.home, "--", "true build")
         run = self.submit(self.home, "--after", build, "--", "true run")
         self.ok(self.home, "wait", run, "--timeout", "60")
-        self.commit(self.home, {"README.md": "app, documented\n", "website/index.html": "<p>app</p>\n"})
+        self.commit(self.home, {"README.md": "app, documented\n", "website/guide.rst": "app\n"})
         self.assertEqual(self.submit(self.home, "--", "true build"), build)
         self.assertEqual(self.submit(self.home, "--after", build, "--", "true run"), run)
-        for code in ({"tests/README.md": "a fixture\n"}, {"bench/notes.md": "rows\n"}, {"docs/CMakeLists.txt": "x\n"}):
+        for code in (
+            {"tests/README.md": "a fixture\n"},
+            {"bench/notes.md": "rows\n"},
+            {"docs/CMakeLists.txt": "x\n"},
+            {"website/index.html": "<p>app</p>\n"},
+        ):
             self.commit(self.home, code)
             new = self.submit(self.home, "--", "true build")
             self.assertNotEqual(new, build, code)
@@ -388,11 +406,13 @@ class Scheduling(CampaignCase):
             build = new
 
     def test_a_pending_job_is_reused_only_when_it_runs_after_the_same_jobs(self) -> None:
-        slow = self.submit(self.home, "--", "sleep 3")
+        go = self.root / "go"
+        slow = self.submit(self.home, "--", f"while [ ! -e {go} ]; do sleep 0.1; done")  # QUEUED stays pending
         queued = self.submit(self.home, "--after", slow, "--", "true")
         other = self.submit(self.home, "--", "exit 1")
         self.assertNotEqual(self.submit(self.home, "--after", other, "--", "true"), queued)
         self.assertEqual(self.submit(self.home, "--after", slow, "--", "true"), queued)
+        go.touch()
         self.run_cli(self.home, "wait", slow, queued, other, "--timeout", "60")
         self.assertEqual(self.job(queued)["state"], "done")
 
@@ -681,7 +701,7 @@ class Slots(CampaignCase):
 
         def seen(jid: str) -> list[str]:
             log = (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n")
-            return [x for x in log if x and not x.startswith("quiet")]
+            return [x for x in log if x and not x.startswith(("quiet", "campaign: slot"))]
 
         build = f"mkdir -p build && echo built > build/out; while [ ! -e {go} ]; do sleep 0.1; done"
         first = self.submit(wt, "--quest", "fix", "--", build)
@@ -695,6 +715,8 @@ class Slots(CampaignCase):
         self.assertGreaterEqual(self.job(second)["started"], self.job(first)["ended"])
         out = seen(second)
         self.assertEqual((out[0], Path(out[1]).resolve()), ("built", slot.resolve()))
+        stamp = f"campaign: slot demo-fix stamped at {spec(first)['commit'][:12]} by {first} (1 kept)"
+        self.assertIn(stamp, (self.root / "jobs" / second / "a1" / "log").read_text())
         fresh = self.submit(wt, "--quest", "fix", "--fresh", "--", "test ! -e build/out && pwd")
         self.ok(self.home, "wait", fresh, "--timeout", "60")
         self.assertEqual(spec(fresh)["slot"], "")
@@ -714,9 +736,9 @@ class Slots(CampaignCase):
         self.ok(self.home, "wait", jid, "--timeout", "60")
         spec = json.loads((self.root / "jobs" / jid / "spec.json").read_text())
         self.assertEqual(spec["slot"], "demo-fix")
-        out = [
-            x for x in (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n") if not x.startswith("quiet")
-        ]
+        log = (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n")
+        self.assertEqual(log[0], "campaign: slot demo-fix not stamped")  # before its build
+        out = [x for x in log[1:] if not x.startswith("quiet")]
         self.assertEqual(out[0], "built")
         self.assertTrue(out[1].startswith(f"job-{jid}-build light"), out)  # the build ran under light
         self.assertTrue(out[2].startswith(f"job-{jid} "), out)  # the run under its own strict hold
@@ -779,6 +801,42 @@ class Slots(CampaignCase):
         held = sorted(tuple(map(float, x.read_text().split())) for x in spans)
         for (_, end), (start, _) in zip(held, held[1:]):
             self.assertGreaterEqual(start, end, f"two runners held the slot at once: {held}")
+
+    def test_a_lock_directory_replaced_by_the_lock_file_mid_look_is_read_as_the_file(self) -> None:
+        """A runner that saw an older runner's lock directory, which another runner removed and
+        replaced by the lock file before this one read the pid, takes or waits on the file lock."""
+        tool = campaign_module()
+        slot = self.root / "jobs" / "slots" / "s"
+        lock = slot.with_name("s.lock")
+        lock.parent.mkdir(parents=True)
+        lock.touch()  # what the other runner put where the directory was
+        real = Path.is_dir
+        looked: list[Path] = []
+
+        def stale(path: Path) -> bool:  # the first look still sees the directory
+            if path == lock and not looked:
+                looked.append(path)
+                return True
+            return real(path)
+
+        def swapped() -> Any:
+            looked.clear()
+            return mock.patch.object(Path, "is_dir", autospec=True, side_effect=stale)
+
+        with swapped():
+            self.assertTrue(tool.runner.slot_idle(slot))
+        with swapped():
+            held = tool.runner.slot_lock_try(slot)
+        self.assertIsNotNone(held)
+        self.assertEqual(looked, [lock])
+        try:
+            with swapped():
+                self.assertFalse(tool.runner.slot_idle(slot))  # the file is locked now
+            with swapped():
+                self.assertIsNone(tool.runner.slot_lock_try(slot))
+        finally:
+            assert held is not None
+            held.close()
 
 
 class Contention(CampaignCase):

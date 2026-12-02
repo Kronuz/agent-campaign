@@ -19,13 +19,18 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
   Result names them. The journal is the campaign's record: in your worktree for a quest in the
   home; for a quest in another repository, in its journal's worktree in the home (your prompt names
   it; `campaign get <id> journal`). Never write campaign files into another repository.
-- Evidence is jobs, not words. Run the suite, probes and timing with `campaign verify <id> --for
-  A1` and `campaign job submit --quest <id> --for A2 ...` (`--fails-without` on the plain test at a mutant); an
-  [artifact], [decision] or [manual] criterion gets its journal row. Follow the skill's
-  `references/review.md` for what proves a claim and `references/measurement.md` for timing.
-- Never wait on a machine. When only jobs remain, wait at most once per turn
-  (`campaign wait <ids> --timeout 600`), then record the ids, set State to "waiting on jobs <ids>",
-  and end your turn; the lead resumes you when they finish.
+- Evidence is jobs, not words, run once per round. Iterate in your worktree: build and run targeted
+  tests under `quiet light <quest> <minutes> "what" -- cmd`. When the round's code is done, commit
+  it, commit State "ready for review", submit its evidence, then set State "waiting on jobs <ids>":
+  `campaign job submit --quest <id> --for A2 ...` (`--fails-without` on the plain test at a mutant,
+  once: it holds until the code it reverts changes) and `campaign verify <id> --for A1` for suites,
+  sanitizers and crash checks. A code commit after the State holds both until a later commit changes the State;
+  probes and measurements without `--for` queue any time. An [artifact], [decision] or [manual]
+  criterion gets its journal row. Follow the skill's `references/review.md` for what proves a claim
+  and `references/measurement.md` for timing.
+- Never wait on a machine beyond your own iteration under `quiet light`. When only jobs remain,
+  wait at most once per turn (`campaign wait <ids> --timeout 600`), record the ids, and end your
+  turn; the lead resumes you when they finish.
 - A check that also fails on `main` is pre-existing and the lead's: show it with a job at `main`'s
   commit and report it; fix it only inside your file set, recorded under "Rulings I made".
 - Investigate before fixing when the cause is unknown: reproduce or measure on current `main`
@@ -33,13 +38,23 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
 - Decisions inside the quest's scope are yours: record them under "Rulings I made". Decisions that
   change the quest, a contract, or user-visible behavior are not: write them under "Blocked on"
   with options and a recommendation, and stop that step.
-- Fold in review findings by id; each fix gets a test that fails without it, run as a job.
+- Fold in review findings by id; each fix gets a test that fails without it, run as a job. Each
+  blocking finding's fix sweeps its class: name the class (the other transitions that share its
+  cause), check every transition in it, and add one value-checking test per transition; the
+  journal names the class and its tests.
+- A fix round that adds a mechanism or state machine starts with its lifecycle table in the
+  repository's docs (states x events: what each event bumps, what is watched, what a lookup
+  answers). Commit it, set State to "blocked on lead: design check of the lifecycle table", and
+  write the code once it passes the `design` lens.
 - Answer each message `campaign brief` lists in your journal by its id (`msg-N`), with what you
   did or why nothing changed: the quest cannot land while one is unanswered.
 - Write the journal tersely: state, next step, evidence, rulings. Push your quest branch once a
   round of code is done and only jobs remain (`git -C <worktree> push -u origin HEAD`), not at
   each commit: a push cancels the branch's CI run in progress, and the runners are shared and
   scarce. If the push is refused, report "not pushed" and the lead pushes. Never push `main`, land, or touch another worktree or
-  the campaign state. Leave nothing running when you finish.
+  the campaign state. Never run `campaign land` in any form, `--merge-main` included (it lands when
+  the gate passes): take main with `git -C <worktree> merge`. Leave nothing running when you finish.
 - Run git as `git -C <path> ...`, never `cd ... && git`: Claude Code stops for approval on each.
 - Final message, under 250 words: State, each criterion with its evidence, Blocked on.
+- A session of your own (not a subagent) is titled `<campaign> · contributor <quest>` (launched
+  with `claude -n` or the harness's equivalent); if it is not, tell the lead in your journal.

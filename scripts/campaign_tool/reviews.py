@@ -9,13 +9,36 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .ci import check_evidence, ci_carried, ci_covers, ci_gate
-from .core import CampaignError, Json, csv, die, git, jobs_dir, plural, section, table_cells, warm_fingerprint
-from .evidence import criteria_evidence, evidence_shape, job_problem
+from .core import (
+    CI_CHECK,
+    FAILED,
+    CampaignError,
+    Json,
+    csv,
+    die,
+    git,
+    jobs_dir,
+    plural,
+    section,
+    table_cells,
+    warm_fingerprint,
+)
+from .evidence import (
+    aimed_for,
+    criteria_evidence,
+    evidence_shape,
+    job_problem,
+    journal_of,
+    own_quest,
+    rerun_hold,
+    unmet_why,
+    verify_hold,
+)
 from .jobs import job_summary, load_job, quest_jobs
 from .journals import id_ranges, journal_gaps, journal_state, journals_at, landing_journals
 from .mail import answered, inbox
@@ -203,74 +226,157 @@ def main_moved(repo: Path, main_head: str, base: str) -> list[str]:
     return [x for x in changed(repo, base, main_head) if not is_meta(x)]
 
 
+class Gap(NamedTuple):
+    """What keeps a quest from landing: code decides by its KIND (needs, main, files, journal, tasks,
+    criteria, messages, stale, check, review, ci), people read its TEXT, and a "stale" gap's JOBS are
+    the evidence jobs to rerun."""
+
+    kind: str
+    text: str
+    jobs: tuple[str, ...] = ()
+
+
+EVIDENCE_GAPS = ("criteria", "stale", "check")  # what a merge from main can void
+
+
 def landing_gaps(
     c: Campaign, pid: str, target: str, *, final: bool, ci: bool, jobs: list[Json] | None = None
 ) -> list[str]:
     """What keeps a quest from landing TARGET, each with what to do about it; empty when it can
     land. `land` refuses with these and `status` lists them."""
+    return [g.text for g in landing_gap_kinds(c, pid, target, final=final, ci=ci, jobs=jobs)]
+
+
+def landing_gap_kinds(
+    c: Campaign,
+    pid: str,
+    target: str,
+    *,
+    final: bool,
+    ci: bool,
+    jobs: list[Json] | None = None,
+    waived: Collection[str] = (),
+) -> list[Gap]:
+    """`landing_gaps` with each gap's kind, for code that acts on them; the WAIVED failed runs
+    (`land --waive`) keep no criterion unmet."""
     warm_fingerprint()
     p = c.quests[pid]
     repo = c.repo(p)
     main = main_branch(repo)
-    gaps: list[str] = []
+    gaps: list[Gap] = []
     unmet = [d for d in p["needs"] + (p["after"] if final else []) if not c.met(d)]
     if unmet:
-        gaps.append(waits_line(c, unmet))
+        gaps.append(Gap("needs", waits_line(c, unmet)))
     main_head = rev(repo, main)
     base = merge_base(repo, main_head, target)
     moved = main_moved(repo, main_head, base)
     if moved:
         gaps.append(
-            f"{main} changed {plural(len(moved), 'file')} since {p['branch']} branched (e.g. {moved[0]}): merge {main} "
-            f"into it (`campaign land {pid} --merge-main`)"
+            Gap(
+                "main",
+                f"{main} changed {plural(len(moved), 'file')} since {p['branch']} branched (e.g. {moved[0]}): merge {main} "
+                f"into it (`campaign land {pid} --merge-main`)",
+            )
         )
     paths = changed(repo, base, target)
     owned = [x for x in paths if lead_file(x)]
     if owned:
-        gaps.append(f"{p['branch']} edits the lead's files: {', '.join(owned)}")
+        gaps.append(Gap("files", f"{p['branch']} edits the lead's files: {', '.join(owned)}"))
     apart = not same_repo(repo, c.home)
     if apart:
         meta = [x for x in paths if is_meta(x)]
         if meta:
             gaps.append(
-                f"{p['branch']} adds campaign files to {repo.name} ({', '.join(meta[:4])}): its journal lives in the home (`campaign get {pid} journal`)"
+                Gap(
+                    "files",
+                    f"{p['branch']} adds campaign files to {repo.name} ({', '.join(meta[:4])}): its journal lives in the home (`campaign get {pid} journal`)",
+                )
             )
-        gaps += journal_gaps(c, pid)
+        gaps += [Gap("journal", x) for x in journal_gaps(c, pid)]
     stray = outside(paths, p["files"])
     if stray:
         gaps.append(
-            f"{p['branch']} changes files outside its file set ({', '.join(p['files'])}): {', '.join(stray[:8])}"
+            Gap(
+                "files",
+                f"{p['branch']} changes files outside its file set ({', '.join(p['files'])}): {', '.join(stray[:8])}",
+            )
         )
     for task, t in sorted(p.get("tasks", {}).items()) if final else []:
         if t.get("status") != "dropped" and has_ref(repo, t["branch"]) and not ancestor(repo, t["branch"], target):
             gaps.append(
-                f"task {task} is not merged into {target[:12]}: merge {t['branch']}, or drop it (`campaign set {pid} --task {task} status=dropped reason=R`)"
+                Gap(
+                    "tasks",
+                    f"task {task} is not merged into {target[:12]}: merge {t['branch']}, or drop it (`campaign set {pid} --task {task} status=dropped reason=R`)",
+                )
             )
     carried = (landing_journals(c, pid) if apart else journals_at(c, repo, target, pid)) if final else {}
-    rows = criteria_evidence(c, pid, [target], carried, jobs, ci=ci) if final else {}
+    rows = criteria_evidence(c, pid, [target], carried, jobs, ci=ci, waived=waived) if final else {}
     unproven = [x for x, r in rows.items() if not any(e["met"] for e in r)]
     if unproven:
         gaps.append(
-            f"criteria without evidence at {target[:12]}: {id_ranges(unproven)} (`campaign status {pid}` lists them)"
+            Gap(
+                "criteria",
+                f"criteria without evidence at {target[:12]}: {id_ranges(unproven)} ({unmet_why(rows, unproven)}; `campaign status {pid}` lists them)",
+            )
         )
     unanswered = [m["id"] for m in inbox(c, pid) if not answered(m, carried.values())] if final else []
     if unanswered:
         gaps.append(
-            f"unanswered messages: {', '.join(unanswered)}: answer each in a journal by its id, or close it (`campaign message {pid} --close MSG --reason R`)"
+            Gap(
+                "messages",
+                f"unanswered messages: {', '.join(unanswered)}: answer each in a journal by its id, or close it (`campaign message {pid} --close MSG --reason R`)",
+            )
         )
     stale = sorted({w.split()[0] for x in unproven for e in rows[x] for w in e["why"] if w.endswith("ran other code")})
-    if stale:
-        gaps.append(f"evidence jobs ran other code than {target[:12]}: `campaign job rerun {' '.join(stale)}`")
+    stale = [x for x in stale if not live_task_job(c, pid, load_job(jobs_dir() / x)["spec"])]  # its task's line
+    if stale:  # each job's hint is what its own rerun answers, asked by this quest (`rerun_hold`)
+        gaps.append(
+            Gap("stale", f"evidence jobs ran other code than {target[:12]}: {rerun_hints(c, pid, stale)}", tuple(stale))
+        )
     for missing in check_evidence(c, p, target, ci=ci and ci_covers(c))[0]:
         name, _, why = missing.partition(": ")
-        gaps.append(f"check {name} is not green at {target[:12]}: {why} (`campaign verify {pid}`)")
-    gaps += review_gaps(c, pid, target, main_head) if final else []
+        check = next((x for x in p["checks"] if x["name"] == name), None)
+        hint = verify_hint(c, pid, check) if check and not check["cmd"].startswith(CI_CHECK) else ""
+        gaps.append(Gap("check", f"check {name} is not green at {target[:12]}: {why}" + (f" ({hint})" if hint else "")))
+    gaps += [Gap("review", x) for x in review_gaps(c, pid, target, main_head)] if final else []
     if ci and c.state.get("ci") == "github":
         gate = ci_gate(c, p, target)
         if gate.state != "success":
             at = f"{gate.commit[:12]} (carried to {target[:12]} across clean merges)" if gate.carried else target[:12]
-            gaps.append(f"CI at {at}: {gate.state} (--no-ci REASON to land without it)")
+            gaps.append(Gap("ci", f"CI at {at}: {gate.state} (--no-ci REASON to land without it)"))
     return gaps
+
+
+def live_task_job(c: Campaign, pid: str, spec: Json) -> bool:
+    """Whether SPEC is a job of PID's live task: it answers to the task's line until the task merges."""
+    return own_quest(spec, c) == (c.ident, pid) and journal_of(c.quests[pid], pid, spec.get("task", ""))[0] != pid
+
+
+def rerun_hints(c: Campaign, pid: str, jids: list[str]) -> str:
+    """What reruns JIDS at quest PID's head, each as `job rerun` answers it asked by PID (`rerun_hold`):
+    PID's own jobs by their command, another quest's or campaign's with --commit PID's branch, then
+    each reason's held jobs. A rerun an earlier job answers (reused) is named: it hands that job back."""
+    aims: dict[str, list[str]] = {}
+    held: dict[str, list[str]] = {}
+    for jid in jids:
+        job = load_job(jobs_dir() / jid)
+        at = aimed_for(c, pid, job["spec"])
+        kind, why = rerun_hold(c, job, at)
+        if kind == "held":
+            held.setdefault(why, []).append(jid)
+        else:
+            aims.setdefault(f" --commit {at}" if at else "", []).append(jid)
+    return "; ".join(
+        [f"`campaign job rerun {' '.join(j)}{a}`" for a, j in aims.items()]
+        + [f"reruns of {' '.join(j)} held: {w}" for w, j in held.items()]
+    )
+
+
+def verify_hint(c: Campaign, pid: str, check: Json) -> str:
+    """What `campaign verify PID` does with CHECK at PID's head (`verify_hold`): held, or its command."""
+    p = c.quests[pid]
+    kind, why = verify_hold(c, pid, check, rev(c.repo(p), p["branch"]))
+    return f"verify held: {why}" if kind == "held" else f"`campaign verify {pid}`"
 
 
 def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]:
@@ -345,8 +451,10 @@ def live_task(t: Json) -> bool:
 
 
 def task_jobs(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[Json]:
-    """A task's own jobs (`job submit --quest ID --task T`), oldest first."""
-    return [j for j in quest_jobs(jobs, c.ident, pid) if j["spec"].get("task") == task]
+    """A task's own jobs (`job submit --quest ID --task T`), oldest first: by submit time, since ids
+    of one second sort by their random suffix."""
+    own = [j for j in quest_jobs(jobs, c.ident, pid) if j["spec"].get("task") == task]
+    return sorted(own, key=lambda j: float(j["spec"].get("submitted", 0)))
 
 
 def task_gaps(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[str]:
@@ -369,7 +477,16 @@ def task_gaps(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[str]:
         test = j["spec"].get("level", "light") in ("none", "light") and not j["spec"].get("fails_without")
         return test and j["state"].get("state") != "cancelled" and (not commit or ancestor(repo, commit, head))
 
-    newest = {evidence_shape(j["spec"]): j for j in own if counts(j)}  # a later mutant run hides nothing
+    def probe(j: Json) -> bool:
+        """A probe that must fail (`--task T --fails-without`, no `--for`): its command tests no head."""
+        return bool(j["spec"].get("fails_without")) and not j.get("tags") and j["state"].get("state") != "cancelled"
+
+    newest: dict[str, Json] = {}
+    for j in own:  # a later mutant run hides nothing; a later probe withdraws its command's runs
+        if counts(j):
+            newest[evidence_shape(j["spec"])] = j
+        elif probe(j):
+            newest.pop(evidence_shape(j["spec"]), None)
     if not newest:
         return [
             f"no jobs of its own at its head: run its tests as `campaign job submit --quest {pid} --task {task} -- CMD`"
@@ -380,10 +497,22 @@ def task_gaps(c: Campaign, pid: str, task: str, jobs: list[Json]) -> list[str]:
         with contextlib.suppress(CampaignError, KeyError):
             twin = job_at(j["spec"], head, merged=True, files=p["files"])
         state = twin["state"].get("state") if twin else None
+        rerun = twin or j  # the job the hint reruns, as its rerun answers (`rerun_hold`)
+        kind, hold = rerun_hold(c, rerun, None)
+        hold = hold if kind == "held" else ""
         if twin is None:
-            gaps.append(f"{j['id']} ran other code than {head[:12]}: `campaign job rerun {j['id']}`")
+            gaps.append(
+                f"{j['id']} ran other code than {head[:12]}: "
+                + (f"rerun held: {hold}" if hold else f"`campaign job rerun {j['id']}`")
+            )
         elif state != "done":
-            gaps.append(f"{twin['id']} {state} at {head[:12]}: {twin['spec'].get('what', '')}")
+            out = (
+                f"rerun held: {hold}"
+                if hold
+                else f"`campaign job rerun {twin['id']}`, or, if it must fail, submit it again with --fails-without"
+            )
+            gap = f"{twin['id']} {state} at {head[:12]}: {twin['spec'].get('what', '')}"
+            gaps.append(gap + (f" ({out})" if state in FAILED else ""))
     return gaps
 
 
