@@ -618,6 +618,12 @@ def rerun_jobs(
         and at_landing(c, a[1]) is not None
     }
     renamed: dict[str, str] = {}
+    builds_of = {  # the slot builds of this rerun's jobs: each reruns for its own slot
+        x
+        for s in specs.values()
+        for x in s.get("after", [])
+        if x in specs and slot_of(s) and slot_of(specs[x]) == slot_of(s)
+    }
     queued: list[str] = []
     ids: list[str] = []
     for jid in order:
@@ -634,7 +640,7 @@ def rerun_jobs(
         )  # the quest's own direct-path evidence and gate checks; measurements and deferred work keep theirs
         if lifted:
             spec["priority"] = max(int(spec["priority"]), LANDING_PRIORITY)
-        new, reused = submit(spec)
+        new, reused = submit(spec, build=jid in builds_of)
         if lifted and reused:  # a rerun queued before the quest reached landing moves up with it
             lift_queued(new, int(spec["priority"]))
         for t in found[jid].get("tags", []):  # the rerun proves what the job proved

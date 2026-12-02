@@ -251,9 +251,9 @@ def job_with_key(spec: Json) -> Json | None:
     return next((j for j in found if j["state"].get("state") == "done"), found[0] if found else None)
 
 
-def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, bool]:
+def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
     """Queues a job, or returns an identical one, after the same jobs, that is pending or succeeded;
-    unless EXACT, also its read_twin."""
+    unless EXACT, also its read_twin. BUILD: a job in SPEC's slot runs after it (`reusable`)."""
     jd = jobs_dir()
     defaults: list[tuple[str, object]] = [("refs", {}), ("env", {}), ("after", [])]
     for key, default in (
@@ -277,13 +277,17 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
         old = load_job(jd / os.readlink(link))
         # a slimmed job is a record of its result, not its outputs: asking again runs it again
         state = old["state"]
-        if state.get("state") in ("queued", "running", "done") and not state.get("slimmed") and reusable(spec, old):
+        if (
+            state.get("state") in ("queued", "running", "done")
+            and not state.get("slimmed")
+            and reusable(spec, old, build)
+        ):
             return old["id"], True
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
-    if twin is not None and not twin["state"].get("slimmed") and reusable(spec, twin):
+    if twin is not None and not twin["state"].get("slimmed") and reusable(spec, twin, build):
         return twin["id"], True
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
     d = jd / jid
@@ -303,25 +307,30 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
     return jid, False
 
 
-def reusable(spec: Json, old: Json) -> bool:
-    """Whether OLD may stand for SPEC's run. For a spec with a build slot, OLD ran in that slot (a copy
-    built elsewhere never stands for the slot's outputs), the slot still holds it if it is a build
-    (`stale_build`), and it ran after SPEC's own slot builds (`other_build`)."""
-    if not slot_of(spec):
-        return not stale_build(old)
-    return slot_of(old["spec"]) == slot_of(spec) and not stale_build(old) and not other_build(spec, old)
+def reusable(spec: Json, old: Json, build: bool = False) -> bool:
+    """Whether OLD may stand for SPEC's run: never a build its slot no longer holds (`stale_build`), nor a
+    twin that ran on other builds than SPEC's (`other_build`). A slot build (BUILD, or OLD with a
+    dependent in its slot) stands only for its own slot: a copy built elsewhere never holds this
+    slot's outputs."""
+    if stale_build(old) or other_build(spec, old):
+        return False
+    elsewhere = slot_of(old["spec"]) != slot_of(spec)
+    return not (slot_of(spec) and elsewhere and (build or bool(dependents(old))))
+
+
+def dependents(job: Json) -> list[Json]:
+    """The jobs in JOB's build slot that run --after it."""
+    slot = slot_of(job["spec"])
+    return [j for j in all_jobs() if slot and slot_of(j["spec"]) == slot and job["id"] in j["spec"].get("after", [])]
 
 
 def stale_build(job: Json) -> bool:
     """Whether JOB is a passed slot build (a job in its slot runs --after it) whose outputs its slot no
     longer holds (`outsider`): asking for it again builds it again. A slot job no job runs after is
     reused whatever ran since: its result is what it gives, not the slot's outputs."""
-    slot = slot_of(job["spec"])
-    if not slot or job["state"].get("state") != "done":
+    if job["state"].get("state") != "done" or not dependents(job):
         return False
-    if not any(slot_of(j["spec"]) == slot and job["id"] in j["spec"].get("after", []) for j in all_jobs()):
-        return False
-    return bool(outsider(job, read_stamp(slot)))
+    return bool(outsider(job, read_stamp(slot_of(job["spec"]))))
 
 
 def other_build(spec: Json, twin: Json) -> bool:
