@@ -1,12 +1,14 @@
-"""A slot job runs only its own commit's build: the slot's stamp (`NAME.commit`, written by the runner
-before a job builds or runs), the worker's binding of a slot to a build's chain, and the runner's
-backstop for a bound job whose slot moved. The lifecycle table is in the slot-commit journal."""
+"""A slot job runs on its own code's build: the slot's stamp (`NAME.commit`, a line per job the runner
+starts there), the worker's order (a slot's build's dependents first), the runner's backstop for a job
+whose build the slot no longer holds, and its remedy (reuse, the worker's one rerun, `job rerun`).
+The lifecycle table is in the slot-commit journal."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
-import signal
 import time
 import unittest
 from pathlib import Path
@@ -17,12 +19,24 @@ import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
 from harness import CampaignCase, campaign_module
 
-C, C2 = "c" * 40, "d" * 40  # the build's commit and another (a mutant's, another head's)
+C, C2, C3 = "c" * 40, "d" * 40, "e" * 40  # the build's commit and others (a mutant's, another head's)
+NOW = 1_800_000_000.0
 
 
-class Binding(unittest.TestCase):
-    """The worker's plan, driven with job records: a slot is bound to a passed build's code while a job
-    in that slot queued --after it has not ended."""
+def job(n: int, state: str, commit: str = C, minutes: int = 10, after: tuple[str, ...] = (), **spec: Any) -> Any:
+    """Job N's record in slot s; a terminal one ran 300 seconds ago."""
+    sp: dict[str, Any] = {"level": "light", "minutes": minutes, "submitted": NOW - 600 + n, "env": {}}
+    sp.update(after=list(after), cmd=f"job {n}", cwd="", campaign="c", repo="r", commit=commit, slot="s", refs={})
+    sp.update(spec)
+    st: dict[str, Any] = {"state": state}
+    if state in ("done", "failed", "cancelled", "skipped"):
+        st.update(claimed=NOW - 300 + n, started=NOW - 300 + n, ended=NOW - 200 + n)
+    return {"id": f"{n:06d}", "spec": sp, "state": st}
+
+
+class Order(unittest.TestCase):
+    """The worker's plan, driven with job records over ticks: each tick ends the running jobs, then starts
+    what plan starts."""
 
     def setUp(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CAMPAIGN_")}
@@ -34,118 +48,104 @@ class Binding(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.module = campaign_module()
-        self.now = 1_800_000_000.0
-
-    def job(
-        self, n: int, state: str, commit: str = C, minutes: int = 10, after: tuple[str, ...] = (), **st: Any
-    ) -> Any:
-        spec: dict[str, Any] = {"level": "light", "minutes": minutes, "submitted": self.now - 600 + n}
-        spec.update(after=list(after), cmd=f"job {n}", cwd="", campaign="c", repo="r", commit=commit, slot="s", refs={})
-        if state in ("done", "failed", "cancelled", "skipped"):
-            st = {"claimed": self.now - 300, "started": self.now - 300, "ended": self.now - 200, **st}
-        return {"id": f"{n:06d}", "spec": spec, "state": {"state": state, **st}}
 
     def started(self, *jobs: Any) -> list[str]:
-        return [j["id"] for j in self.module.plan(list(jobs), self.now, {})[0]]
+        return [j["id"] for j in self.module.plan(list(jobs), NOW, {})[0]]
+
+    def simulate(self, *jobs: Any, ticks: int = 12, step: float = 10) -> tuple[list[list[str]], dict[str, str]]:
+        """The starts per tick and the end states."""
+        by_id = {j["id"]: {**j, "state": dict(j["state"])} for j in jobs}
+        starts: list[list[str]] = []
+        for t in range(ticks):
+            now = NOW + step * t
+            for j in by_id.values():
+                if j["state"]["state"] == "running":
+                    j["state"] = {**j["state"], "state": "done", "ended": now - 1}
+            start, skip, _ = self.module.plan(list(by_id.values()), now, {})
+            for s in skip:
+                by_id[s["id"]]["state"] = {"state": "skipped", "ended": now}
+            for s in start:
+                by_id[s["id"]]["state"] = {"state": "running", "claimed": now, "started": now}
+            starts.append([s["id"] for s in start])
+        return starts, {k: v["state"]["state"] for k, v in by_id.items()}
 
     def test_a1_the_suite_after_its_build_goes_before_a_shorter_job_at_other_code(self) -> None:
         """The 2026-12-01 shape: build B passed at C, suite S queued --after it at C, fails-without M at C'
-        in the same slot, M shorter (first in the queue's order). S starts; M starts only once S ended."""
-        build = self.job(1, "done")
-        suite = self.job(2, "queued", minutes=15, after=("000001",))
-        mutant = self.job(3, "queued", C2, minutes=1)
+        in the same slot, M shorter (first in the queue's order). S starts; M once S ended."""
+        build = job(1, "done")
+        suite = job(2, "queued", minutes=15, after=("000001",))
+        mutant = job(3, "queued", C2, minutes=1)
         self.assertEqual(self.started(build, suite, mutant), [suite["id"]])
-        running = {**suite, "state": {"state": "running", "claimed": self.now - 10, "started": self.now - 10}}
+        running = {**suite, "state": {"state": "running", "claimed": NOW - 10, "started": NOW - 10}}
         self.assertEqual(self.started(build, running, mutant), [])
-        for end in ("done", "failed"):
-            ended = {**suite, "state": {"state": end, "started": self.now - 10, "ended": self.now - 1}}
-            self.assertEqual(self.started(build, ended, mutant), [mutant["id"]])
+        self.assertEqual(self.simulate(build, suite, mutant)[0][:2], [[suite["id"]], [mutant["id"]]])
 
-    def test_a1_a_job_at_the_builds_code_goes_and_a_reffed_one_waits(self) -> None:
-        """The binding is to the build's code, its commit and each --ref: a job at the same code outside the
-        chain may run (it puts the same outputs), one at the same commit with another --ref waits."""
-        build = self.job(1, "done")
-        suite = self.job(2, "queued", minutes=15, after=("000001",))
-        same = self.job(3, "queued", minutes=1)
-        self.assertEqual(self.started(build, suite, same), [same["id"]])
-        reffed = self.job(4, "queued", minutes=1)
-        reffed["spec"]["refs"] = {"x": {"repo": "x", "commit": C2}}
-        self.assertEqual(self.started(build, suite, reffed), [suite["id"]])
-        build["spec"]["refs"] = reffed["spec"]["refs"]
-        self.assertEqual(self.started(build, suite, reffed), [reffed["id"]])
+    def test_a1_same_code_other_env_and_a_consumer_at_other_code_go_after_the_chain(self) -> None:
+        """C4: J at B's code with other settings, outside the chain and shorter, starts after S. C3: S at C
+        runs after B built at C3 (ordered, not guarded); M at C2 shorter starts after S."""
+        build = job(1, "done", env={"MODE": "a"})
+        suite = job(2, "queued", minutes=15, after=("000001",), env={"MODE": "a"})
+        other = job(3, "queued", minutes=1, env={"MODE": "b"})
+        self.assertEqual(self.started(build, suite, other), [suite["id"]])
+        build = job(1, "done", C3)
+        suite = job(2, "queued", C, minutes=15, after=("000001",))
+        mutant = job(3, "queued", C2, minutes=1)
+        self.assertEqual(self.started(build, suite, mutant), [suite["id"]])
 
-    def test_a3_the_binding_ends_with_the_chain_and_never_starts_on_a_failed_build(self) -> None:
-        """Each way out: every job queued after the build ended (done, failed, cancelled, the 125 of a moved
-        slot); the build failed, was cancelled or timed out (its suite is skipped). A job in another slot,
-        or in no slot, never waits for the binding."""
-        build = self.job(1, "done")
-        mutant = self.job(3, "queued", C2, minutes=1)
-        for end, code in (("done", 0), ("failed", 1), ("cancelled", -1), ("failed", 125)):
-            suite = self.job(2, end, after=("000001",), exit=code)
-            self.assertEqual(self.started(build, suite, mutant), [mutant["id"]], end)
-        suite = self.job(2, "queued", minutes=15, after=("000001",))
-        for end in ("failed", "cancelled", "timeout"):
-            failed = self.job(1, end)
-            start, skip, _ = self.module.plan([failed, suite, mutant], self.now, {})
-            self.assertEqual(([j["id"] for j in start], [j["id"] for j in skip]), ([mutant["id"]], [suite["id"]]))
-        elsewhere = self.job(4, "queued", C2, minutes=1)
-        elsewhere["spec"]["slot"] = "other"
-        bare = self.job(5, "queued", C2, minutes=1)
-        bare["spec"]["slot"] = ""
-        suite["spec"]["after"] = ["000001", "000099"]  # waiting for another job too: the slot stays bound
-        gate = self.job(99, "running", "", minutes=1, claimed=self.now - 10, started=self.now - 10)
-        gate["spec"]["slot"] = ""
-        got = self.started(build, suite, mutant, elsewhere, bare, gate)
-        self.assertEqual(sorted(got), [elsewhere["id"], bare["id"]])
+    def test_a1_the_latest_builds_dependents_go_first_and_its_code_first(self) -> None:
+        """Two passed builds in a slot: the later one's dependents first, at its code before other code; a
+        job after no build keeps its place behind them."""
+        old = job(1, "done")
+        new = job(2, "done", C2)
+        on_old = job(3, "queued", minutes=1, after=("000001",))
+        other_code = job(4, "queued", C3, minutes=2, after=("000002",))
+        on_new = job(5, "queued", C2, minutes=3, after=("000002",))
+        free = job(6, "queued", C3, minutes=1)
+        starts, _ = self.simulate(old, new, on_old, other_code, on_new, free)
+        self.assertEqual(
+            [s for s in starts if s][:4], [[on_new["id"]], [other_code["id"]], [on_old["id"]], [free["id"]]]
+        )
 
-    def test_a3_a_chain_holds_the_slot_through_each_link_and_two_chains_never_wait_on_each_other(self) -> None:
-        """T after S after B: once S passed, T binds the slot to S. Two chains at different code (records
-        from before the binding) each start their own job, one at a time; the job of neither waits."""
-        build = self.job(1, "done")
-        suite = self.job(2, "done", after=("000001",))
-        tail = self.job(3, "queued", minutes=15, after=("000002",))
-        mutant = self.job(4, "queued", C2, minutes=1)
-        self.assertEqual(self.started(build, suite, tail, mutant), [tail["id"]])
-        other = self.job(5, "done", C2)
-        theirs = self.job(6, "queued", C2, minutes=15, after=("000005",))
-        mine = self.job(7, "queued", minutes=20, after=("000001",))
-        self.assertEqual(self.started(build, other, theirs, mine, mutant), [theirs["id"]])
-        ended = {**theirs, "state": {"state": "done", "ended": self.now - 1}}
-        self.assertEqual(self.started(build, other, ended, mine, mutant), [mine["id"]])
-        done = {**mine, "state": {"state": "done", "ended": self.now - 1}}
-        self.assertEqual(self.started(build, other, ended, done, mutant), [mutant["id"]])
-
-    def test_a3_a_job_after_a_build_at_other_code_is_an_order_not_a_chain(self) -> None:
-        """--after a job in the slot at other code only orders: it binds nothing, and while the build's own
-        chain holds the slot it waits as any job at other code does (the gates and mutants of a quest)."""
-        build = self.job(1, "done")
-        later = self.job(2, "queued", C2, minutes=1, after=("000001",))
-        self.assertEqual(self.module.bindings([build, later]), {})
-        self.assertEqual(self.started(build, later), [later["id"]])
-        suite = self.job(3, "queued", minutes=15, after=("000001",))
-        self.assertEqual(self.started(build, later, suite), [suite["id"]])
-        ended = {**suite, "state": {"state": "done", "ended": self.now - 1}}
-        self.assertEqual(self.started(build, later, ended), [later["id"]])
-
-    def test_a3_a_drain_a_chain_holds_back_holds_no_one_up(self) -> None:
-        """An overdue exclusive job at other code in a bound slot is not ready: it opens no drain turn and
-        keeps no light work out, as a drain waiting for its held slot."""
-        build = self.job(1, "done")
-        suite = self.job(2, "queued", minutes=15, after=("000001",))
-        suite["spec"]["after"] = ["000001", "000099"]  # it waits for the gate: the slot stays bound
-        gate = self.job(99, "running", "", claimed=self.now - 10, started=self.now - 10)
-        gate["spec"]["slot"] = ""
-        drain = self.job(3, "queued", C2)
-        drain["spec"].update(level="exclusive", submitted=self.now - 7200)
-        light = self.job(4, "queued", C2)
-        light["spec"]["slot"] = ""
-        start, _, turn = self.module.plan([build, suite, gate, drain, light], self.now, {})
-        self.assertEqual(([j["id"] for j in start], turn), ([light["id"]], {}))
+    def test_a3_nothing_hangs(self) -> None:
+        """The order never holds a job back: C1's four shapes (S waits on X, a job at other code in its slot,
+        directly, ordered after B, through a job in another slot, as a chain's tail), the A/B shape (S after
+        builds at two codes in its slot) and a later head's job each start within a few ticks, over two days
+        of hourly ticks as within a minute."""
+        b = job(1, "done")
+        shapes = {
+            "direct": [b, job(2, "queued", C2, 1), job(3, "queued", C, 15, ("000001", "000002"))],
+            "order": [b, job(2, "queued", C2, 1, ("000001",)), job(3, "queued", C, 15, ("000001", "000002"))],
+            "transitive": [
+                b,
+                job(2, "queued", C2, 1),
+                job(3, "queued", C, 1, ("000002",), slot="t"),
+                job(4, "queued", C, 15, ("000001", "000003")),
+            ],
+            "chain_tail": [
+                b,
+                job(2, "done", C, 10, ("000001",)),
+                job(3, "queued", C2, 1),
+                job(4, "queued", C, 15, ("000002", "000003")),
+            ],
+            "ab": [b, job(2, "done", C2), job(3, "queued", C, 15, ("000001", "000002"))],
+            "later_head": [
+                b,
+                job(2, "queued", C2, 1),
+                job(3, "queued", C, 15, ("000001", "000002")),
+                job(4, "queued", C3, 1),
+            ],
+        }
+        for name, jobs in shapes.items():
+            for ticks, step in ((12, 10), (48, 3600)):
+                starts, end = self.simulate(*jobs, ticks=ticks, step=step)
+                stuck = sorted(k for k, v in end.items() if v == "queued")
+                self.assertEqual(stuck, [], f"{name}: {starts[:6]}")
+                self.assertLessEqual(max(i for i, s in enumerate(starts) if s), 4, f"{name}: {starts[:6]}")
 
 
-class Stamp(CampaignCase):
-    """Real jobs in a real slot: each builds `out.txt` holding its commit, untracked as build outputs are,
-    and a suite checks it holds its own."""
+class Slot(CampaignCase):
+    """Real jobs in a real slot: each build writes `out.txt` holding its commit (untracked, as build
+    outputs are), and a suite checks it holds its own."""
 
     BUILD = 'git rev-parse HEAD > out.txt && echo "$JOB_ID" >> built.txt'
     SUITE = 'echo "$JOB_ID" >> ran.txt && test "$(head -1 out.txt)" = "$JOB_COMMIT"'
@@ -162,15 +162,19 @@ class Stamp(CampaignCase):
         go = self.root / name
         return go, self.submit(self.home, "--", f"while [ ! -e {go} ]; do sleep 0.1; done; true {name}")
 
-    def run_in(self, commit: str, cmd: str, *args: str) -> str:
+    def run_in(self, commit: str, cmd: str, *args: str, cwd: Path | None = None) -> str:
         """Submits CMD in slot s at COMMIT; with --sync, runs it here, past the worker, whatever its result."""
-        r = self.run_cli(self.home, "job", "submit", "--slot", "s", "--commit", commit, *args, "--", cmd)
+        r = self.run_cli(cwd or self.home, "job", "submit", "--slot", "s", "--commit", commit, *args, "--", cmd)
         jid = r.out.split()[0] if r.out.split() else ""
         self.assertTrue((self.root / "jobs" / jid / "spec.json").exists(), r.text)
         return jid
 
-    def record(self, jid: str) -> dict[str, Any]:
-        return self.job(jid)
+    def edit(self, jid: str, **fields: Any) -> None:
+        """Sets FIELDS in queued job JID's spec; the worker reads it each tick, never half written."""
+        path = self.root / "jobs" / jid / "spec.json"
+        tmp = path.with_name(".spec.json.edit")
+        tmp.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+        os.replace(tmp, path)
 
     def log(self, jid: str) -> str:
         return (self.root / "jobs" / jid / "a1" / "log").read_text()
@@ -179,105 +183,178 @@ class Stamp(CampaignCase):
         path = self.slot / "ran.txt"
         return path.read_text().split() if path.exists() else []
 
+    def lines(self) -> list[str]:
+        return [x.split()[0] for x in self.stamp.read_text().splitlines()]
+
     def wait(self, *ids: str) -> None:
         self.run_cli(self.home, "wait", *ids, "--timeout", "90", timeout=120)
 
+    def rerun_of(self, jid: str) -> str:
+        """The worker's rerun of JID, named in its note, once it ended."""
+        self.wait_until(lambda: "rerun as" in str(self.job(jid).get("note")), timeout=60)
+        again = re.findall(r"rerun as (\S+)", self.job(jid)["note"])[-1]
+        self.wait(again)
+        return again
+
+    def moved(self, jid: str, cause: str) -> None:
+        """JID ended 125 for CAUSE, its command never ran, its log names the remedy."""
+        s = self.job(jid)
+        self.assertEqual((s["state"], s["exit"]), ("failed", 125), self.log(jid))
+        self.assertTrue(s["note"].startswith(cause), s["note"])
+        self.assertIn(f"campaign: {cause}. The command did not run: `campaign job rerun", self.log(jid))
+        self.assertNotIn(jid, self.ran())
+        self.assertFalse((self.root / "jobs" / jid / "a1" / "began").exists())
+        self.assertFalse((self.root / "jobs" / jid / "a1" / "exit").exists())
+
+
+class Stamp(Slot):
     def test_a1_the_2026_12_01_shape_runs_the_suite_on_its_builds_outputs(self) -> None:
         """B at C, S --after B at C, M at C' shorter and runnable before S, all in one slot: S passes on
         C's outputs, and M starts only after S ended. Every job's log names the stamp it found."""
         go = self.root / "go"
         build = self.run_in(self.c, f"while [ ! -e {go} ]; do sleep 0.1; done; {self.BUILD}")
-        self.wait_until(lambda: self.record(build).get("state") == "running")
+        self.wait_until(lambda: self.job(build).get("state") == "running")
         suite = self.run_in(self.c, self.SUITE, "--after", build, "--minutes", "20")
         mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--minutes", "1")
         go.touch()
         self.wait(build, suite, mutant)
-        b, s, m = self.record(build), self.record(suite), self.record(mutant)
+        b, s, m = self.job(build), self.job(suite), self.job(mutant)
         self.assertEqual((b["state"], s["state"], m["state"]), ("done", "done", "done"), self.log(suite))
         self.assertGreaterEqual(m["started"], s["ended"])
-        self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {build} (1 at it)", self.log(suite))
-        self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {suite} (2 at it)", self.log(mutant))
-        self.assertEqual(self.stamp.read_text(), f"{self.c2}\n{mutant}\n")
+        self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {build} (1 kept)", self.log(suite))
+        self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {suite} (2 kept)", self.log(mutant))
+        self.assertEqual(self.stamp.read_text(), f"{build} {self.c}\n{suite} {self.c}\n{mutant} {self.c2}\n")
 
-    def test_a2_a_bound_job_whose_slot_moved_ends_125_and_never_runs_its_command(self) -> None:
-        """A job run with --sync skips the worker's binding: M at C' takes the slot between B and S.
-        S ends 125, its log names the cause and the way to rerun, and its command never ran; the slot
-        keeps M's stamp and the next job at other code runs."""
+    def test_a2_a_job_at_other_code_between_ends_it_125_and_the_workers_rerun_passes(self) -> None:
+        """M at C' (--sync, past the worker's order) takes the slot between B and S: S ends 125 and never
+        runs its command; the worker queues B again and S after it once, and that rerun passes."""
         go, blocker = self.gate("go")
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
         mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
-        self.assertEqual(self.record(mutant)["state"], "done")
         go.touch()
         self.wait(blocker, suite)
-        s = self.record(suite)
-        cause = f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since"
-        self.assertEqual((s["state"], s["exit"], s.get("note")), ("failed", 125, cause), self.log(suite))
-        self.assertIn(f"campaign: {cause}. The command did not run: rerun its build", self.log(suite))
-        self.assertNotIn(suite, self.ran())
-        self.assertFalse((self.root / "jobs" / suite / "a1" / "began").exists())
-        self.assertEqual(self.stamp.read_text(), f"{self.c2}\n{mutant}\n")
+        self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
+        again = self.rerun_of(suite)
+        self.assertEqual(self.job(again)["state"], "done", self.log(again))
+        rebuilt = [x for x in self.job(again)["spec"]["after"] if x != blocker]
+        self.assertEqual(len(rebuilt), 1)
+        self.assertNotEqual(rebuilt[0], build)
+        self.assertEqual(self.lines()[-2:], [rebuilt[0], again])
 
-    def test_a2_a_slot_back_at_the_builds_commit_after_other_code_is_still_moved(self) -> None:
-        """C, then C', then C again: the stamp holds C, but not B's run of it, so S does not run."""
+    def test_a2_the_slot_back_at_the_builds_code_after_other_code_still_ends_it_125(self) -> None:
+        """C, then C', then C again: the slot holds C, but not B's outputs."""
         go, blocker = self.gate("go")
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
         mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
-        again = self.run_in(self.c, f"{self.BUILD}; true again", "--sync")
+        self.run_in(self.c, f"{self.BUILD}; true again", "--sync", "--after", build)
         go.touch()
         self.wait(blocker, suite)
-        s = self.record(suite)
-        cause = f"slot moved: built at {self.c[:12]} by {build}; a job at other code ran since, then {again}"
-        self.assertEqual((s["exit"], s.get("note")), (125, f"{cause} at {self.c[:12]}"), self.log(suite))
-        self.assertNotIn(suite, self.ran())
-        self.assertNotEqual(mutant, again)
+        self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
 
-    def test_a2_a_job_at_the_builds_code_between_keeps_the_chain(self) -> None:
-        """A job at C outside the chain between B and S adds to the stamp's run: S runs on C's outputs."""
+    def test_a2_a_same_code_job_outside_the_chain_ends_it_125_and_one_inside_keeps_it(self) -> None:
+        """C4: a job at B's code with other settings, not --after B, ends S 125; a job at B's code --after B
+        (S's sibling in the chain) between B and S keeps it."""
         go, blocker = self.gate("go")
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
-        same = self.run_in(self.c, f"{self.BUILD}; true same", "--sync")
+        sibling = self.run_in(self.c, f"{self.BUILD}; true sibling", "--sync", "--after", build)
+        outsider = self.run_in(self.c, f"{self.BUILD}; true outsider", "--sync", "--env", "MODE=b")
         go.touch()
         self.wait(blocker, suite)
-        self.assertEqual(self.record(suite)["state"], "done", self.log(suite))
-        self.assertEqual(self.stamp.read_text(), f"{self.c}\n{build}\n{same}\n{suite}\n")
+        cause = (
+            f"slot moved: built at {self.c[:12]} by {build}; {outsider} at {self.c[:12]} ran since, outside its chain"
+        )
+        self.moved(suite, cause)
+        self.assertEqual(self.job(sibling)["state"], "done")
+        self.rerun_of(suite)  # the worker's rerun, out of the slot before the next chain
+        go2, blocker2 = self.gate("go2")
+        build2 = self.run_in(self.c, self.BUILD, "--sync", "--force")
+        suite2 = self.run_in(self.c, self.SUITE, "--after", f"{build2},{blocker2}")
+        self.run_in(self.c, f"{self.BUILD}; true sibling2", "--sync", "--after", build2)
+        go2.touch()
+        self.wait(blocker2, suite2)
+        self.assertEqual(self.job(suite2)["state"], "done", self.log(suite2))
+
+    def test_a2_another_campaigns_job_on_a_named_slot_ends_it_125(self) -> None:
+        """A job from outside this campaign (a clone of its repository) on the same named --slot, at other
+        code, between B and S."""
+        clone = self.root / "elsewhere"
+        self.git(self.root, "clone", "-q", str(self.home), str(clone))
+        go, blocker = self.gate("go")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
+        theirs = self.run_in(self.c2, f"{self.BUILD}; true theirs", "--sync", cwd=clone)
+        self.assertNotEqual(self.job(theirs)["spec"]["campaign"], self.job(suite)["spec"]["campaign"])
+        go.touch()
+        self.wait(blocker, suite)
+        self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {theirs} at {self.c2[:12]} ran since")
+
+    def test_a2_a_fails_without_job_whose_slot_moved_is_never_a_kill(self) -> None:
+        """C5: a --fails-without job (command `false`, a kill had it run) guarded by B, the slot moved under
+        it: failed, 125, no exit file, never done."""
+        go, blocker = self.gate("go")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        suite = self.run_in(self.c, "echo $JOB_ID >> ran.txt; false", "--after", f"{build},{blocker}")
+        self.edit(suite, fails_without=2)
+        mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
+        go.touch()
+        self.wait(blocker, suite)
+        self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
+
+    def test_a2_reap_never_reads_a_backstop_125_as_a_kill(self) -> None:
+        """A --fails-without job whose runner died between the backstop and `finish`: no exit file, no
+        `began`. reap requeues it, never done."""
+        module = campaign_module()
+        d = self.root / "jobs" / "261201-000000-bbbbbb"
+        (d / "a1").mkdir(parents=True)
+        spec: dict[str, Any] = {"commit": self.c, "repo": str(self.home), "cwd": "", "cmd": "false", "level": "light"}
+        spec.update(minutes=1, env={}, refs={}, after=[], slot="s", fails_without=2)
+        (d / "spec.json").write_text(json.dumps(spec))
+        state: dict[str, Any] = {"state": "running", "attempt": 1, "boot": module.boot_id(), "sid": 0, "runner": 999999}
+        state.update(claimed=time.time() - 3600, started=time.time() - 3600)
+        (d / "state.json").write_text(json.dumps(state))
+        (d / "a1" / "log").write_text("campaign: slot s stamped at x by y (1 kept)\ncampaign: slot moved: ...\n")
+        (d / "heartbeat").touch()
+        os.utime(d / "heartbeat", (time.time() - 3600, time.time() - 3600))
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
+            module.reap()
+        st = json.loads((d / "state.json").read_text())
+        self.assertNotEqual(st["state"], "done", st)
+        self.assertNotEqual(st.get("exit"), 125, st)
+
+    def test_a3_a_job_at_other_code_after_a_build_is_ordered_not_guarded(self) -> None:
+        """A mutant after its gate: a moved slot never ends it 125; its log names the stamp it ran on."""
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        other = self.run_in(self.c, f"{self.BUILD}; true other", "--sync", "--env", "MODE=b")
+        later = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync", "--after", build)
+        self.assertEqual(self.job(later)["state"], "done", self.log(later))
+        self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {other} (2 kept)", self.log(later))
 
     def test_a3_a_slot_removed_or_made_again_holds_no_build(self) -> None:
         """drop_slot (landing, prune, the quest's last job) removes the stamp with the slot, and a slot made
-        again (its checkout gone) drops a stamp left behind: a job bound to an old build ends 125, a job at
-        other code runs in the new slot."""
+        again (its checkout gone) drops a stamp left behind: a job guarded by an old build ends 125, and
+        its rerun passes on a fresh build."""
         build = self.run_in(self.c, self.BUILD, "--sync")
-        self.assertEqual(self.stamp.read_text(), f"{self.c}\n{build}\n")
+        self.assertEqual(self.stamp.read_text(), f"{build} {self.c}\n")
         module = campaign_module()
         with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
             self.assertTrue(module.drop_slot(self.slot))
         self.assertFalse(self.stamp.exists() or self.slot.exists())
         late = self.run_in(self.c, self.SUITE, "--after", build, "--sync")
-        cause = f"slot moved: built at {self.c[:12]} by {build}; the slot has no stamp since (removed, or made again)"
-        self.assertEqual((self.record(late)["exit"], self.record(late).get("note")), (125, cause))
+        self.moved(late, f"slot moved: built at {self.c[:12]} by {build}; the slot holds no stamp of it")
         self.assertIn("campaign: slot s not stamped", self.log(late))
-        other = self.run_in(self.c2, f"{self.BUILD}; true other", "--sync")
-        self.assertEqual(self.record(other)["state"], "done")
+        self.assertEqual(self.job(self.rerun_of(late))["state"], "done")
         rebuilt = self.run_in(self.c, f"{self.BUILD}; true rebuilt", "--sync")
         shutil.rmtree(self.slot)  # removed by hand, its stamp left: the runner makes the slot again
         self.git(self.home, "worktree", "prune")
         again = self.run_in(self.c, self.SUITE, "--after", rebuilt, "--sync")
-        self.assertEqual((self.record(again)["exit"], self.record(again)["state"]), (125, "failed"))
-        self.assertIn("the slot has no stamp since", self.record(again)["note"])
-
-    def test_a3_a_job_after_a_build_at_other_code_runs_on_its_own(self) -> None:
-        """A job --after a build at other code is not bound: a moved slot never ends it 125."""
-        build = self.run_in(self.c, self.BUILD, "--sync")
-        mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
-        later = self.run_in(self.c2, self.SUITE, "--after", build, "--sync")
-        self.assertEqual(self.record(later)["state"], "done", self.log(later))
-        self.assertIn(f"campaign: slot s stamped at {self.c2[:12]} by {mutant} (1 at it)", self.log(later))
+        self.moved(again, f"slot moved: built at {self.c[:12]} by {rebuilt}; the slot holds no stamp of it")
 
     def test_a3_a_runner_that_dies_in_the_slot_leaves_its_stamp(self) -> None:
-        """A lock holder killed mid-command (the kernel drops its lock) keeps its stamp: its command may
-        have changed the outputs. A job bound to the build before it does not run."""
+        """A lock holder killed mid-command (the kernel drops its lock) keeps its line: its command may
+        have changed the outputs. A job guarded by the build before it does not run."""
         build = self.run_in(self.c, self.BUILD, "--sync")
         kill = (
             f"{self.BUILD}; "
@@ -285,44 +362,114 @@ class Stamp(CampaignCase):
             "; sleep 30"
         )
         dying = self.run_in(self.c2, kill, "--minutes", "1")
-        self.wait_until(lambda: self.stamp.read_text() == f"{self.c2}\n{dying}\n", timeout=60)
+        self.wait_until(lambda: self.stamp.exists() and self.lines()[-1] == dying, timeout=60)
         self.wait(dying)
-        self.assertEqual(self.record(dying)["state"], "interrupted")
-        late = self.run_in(self.c, self.SUITE, "--after", build)
-        self.wait(late)
-        self.assertEqual(
-            self.record(late).get("note"),
-            f"slot moved: built at {self.c[:12]} by {build}; {dying} at {self.c2[:12]} ran since",
-        )
+        self.assertEqual(self.job(dying)["state"], "interrupted")
+        late = self.run_in(self.c, self.SUITE, "--after", build, "--sync")
+        self.moved(late, f"slot moved: built at {self.c[:12]} by {build}; {dying} at {self.c2[:12]} ran since")
 
-    def test_a3_a_worker_restart_keeps_the_binding(self) -> None:
-        """The binding is read from the job records every tick: a worker restarted (SIGHUP, as `campaign
-        worker --restart` sends) while the suite waits still holds the slot from the job at other code."""
+    def test_a3_a_prepare_failure_leaves_the_stamp_and_drops_a_landed_quests_slot(self) -> None:
+        """N3: a job whose prepare fails after the slot's checkout moved (its --ref cannot be checked out)
+        adds no line: the slot's outputs are still B's, and S runs on them. N5: that early return, and the
+        backstop's, drop a landed quest's slot once no job names it."""
         go, blocker = self.gate("go")
-        build = self.run_in(self.c, self.BUILD)
-        suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}", "--minutes", "20")
-        self.wait_until(lambda: self.record(build).get("state") == "done")
-        mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--minutes", "1")
-        home = self.root / "jobs" / ".worker"
-        pid = int((home / "pid").read_text())
-
-        def began() -> float:
-            """When the worker's code began scheduling; 0 while a restart rewrites it."""
-            try:
-                return float((home / "started").read_text())
-            except (OSError, ValueError):
-                return 0.0
-
-        started = began()
-        os.kill(pid, signal.SIGHUP)
-        self.wait_until(lambda: began() > started)
-        time.sleep(2)  # ten ticks of the restarted worker
-        self.assertEqual(self.record(mutant)["state"], "queued")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
+        broken = self.run_in(self.c2, "true broken", "--after", blocker)
+        self.edit(broken, refs={"x": {"repo": str(self.root / "missing"), "commit": self.c}})
         go.touch()
-        self.wait(blocker, suite, mutant)
-        s, m = self.record(suite), self.record(mutant)
-        self.assertEqual((s["state"], m["state"]), ("done", "done"), self.log(suite))
-        self.assertGreaterEqual(m["started"], s["ended"])
+        self.wait(blocker, suite, broken)
+        b = self.job(broken)
+        self.assertEqual((b["state"], b["exit"]), ("failed", 125), b)
+        self.assertIn("could not prepare sources", b["note"])
+        self.assertEqual(self.job(suite)["state"], "done", self.log(suite))
+        self.assertNotIn(broken, self.lines())
+        state = self.root / "landed"
+        state.mkdir()
+        (state / "state.json").write_text(json.dumps({"campaign": "demo", "quests": {"q": {"status": "landed"}}}))
+        slot = self.root / "jobs" / "slots" / "demo-q"
+        r = self.run_cli(
+            self.home, "job", "submit", "--slot", "demo-q", "--commit", self.c, "--after", blocker, "--", "true"
+        )
+        late = r.out.split()[0]
+        self.edit(
+            late, campaign=str(state), quest="q", refs={"x": {"repo": str(self.root / "missing"), "commit": self.c}}
+        )
+        self.wait(late)
+        self.assertEqual(self.job(late)["exit"], 125)
+        self.assertFalse(slot.exists())
+
+
+class Remedy(Slot):
+    def test_a3_reuse_skips_a_build_the_slot_no_longer_holds(self) -> None:
+        """A passed slot build a job in its slot runs --after is reused while the slot holds it, queued again
+        once a job at other code ran since; a slot job no job runs after is reused whatever ran since."""
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        self.run_in(self.c, self.SUITE, "--after", build, "--sync")
+        self.assertEqual(self.run_in(self.c, self.BUILD), build)
+        lone = self.run_in(self.c, "true lone", "--sync")
+        self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
+        fresh = self.run_in(self.c, self.BUILD)
+        self.assertNotEqual(fresh, build)
+        self.assertEqual(self.run_in(self.c, "true lone"), lone)
+        self.wait(fresh)
+
+    def test_a3_the_logs_remedy_passes_at_the_head(self) -> None:
+        """B and S at the head, a mutant on no branch between them: S ends 125, and `job rerun B S`, the
+        log's remedy, passes on a fresh build (with the worker's own rerun done first, or not)."""
+        self.git(self.home, "checkout", "-q", "--detach")
+        mutant = self.commit(self.home, {"app.py": "print(3)\n"}, "the mutant, on no branch")
+        self.git(self.home, "checkout", "-q", "main")
+        build = self.run_in(self.c2, self.BUILD, "--sync")
+        self.run_in(mutant, f"{self.BUILD}; true mutant", "--sync")
+        suite = self.run_in(self.c2, self.SUITE, "--after", build, "--sync")
+        self.assertEqual(self.job(suite)["exit"], 125)
+        self.rerun_of(suite)
+        self.run_in(mutant, f"{self.BUILD}; true mutant again", "--sync", "--force")
+        r = self.run_cli(self.home, "job", "rerun", build, suite)
+        ids = re.findall(r"^(\d{6}-\d{6}-[0-9a-f]{6})", r.out, re.M)
+        self.assertEqual(len(ids), 2, r.text)
+        self.assertNotEqual(ids[0], build, r.text)
+        self.wait(*ids)
+        self.assertEqual(self.job(ids[1])["state"], "done", self.log(ids[1]))
+
+    def test_a3_the_workers_rerun_runs_once(self) -> None:
+        """A backstop 125 of the worker's own rerun stays: its note says so and nothing is queued again."""
+        go, blocker = self.gate("go")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
+        self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
+        module = campaign_module()
+        jobs = self.root / "jobs"
+        first = jobs / "261201-000000-cccccc"  # the job SUITE is the worker's rerun of
+        first.mkdir()
+        (first / "spec.json").write_text((jobs / suite / "spec.json").read_text())
+        (first / "state.json").write_text(
+            json.dumps({"state": "failed", "exit": 125, "note": f"slot moved: x; rerun as {suite}"})
+        )
+        go.touch()
+        self.wait(blocker, suite)
+        self.wait_until(lambda: "one rerun" in str(self.job(suite).get("note")))
+        self.assertEqual(self.job(suite)["exit"], 125)
+        self.assertNotIn("rerun as", self.job(suite)["note"])
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(jobs)}):
+            after = [j["id"] for j in module.all_jobs() if blocker in j["spec"].get("after", [])]
+        self.assertEqual(sorted(after), sorted([first.name, suite]))
+
+    def test_a3_rerun_to_new_code_rebuilds_its_slot_build(self) -> None:
+        """B and S at C, then main moves to C': `job rerun S` moves S to C' and its slot build B with it, so S
+        runs on C''s outputs (detent 261119-153350-59d8dd ran on the old build's)."""
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        suite = self.run_in(self.c, self.SUITE, "--after", build, "--sync")
+        self.assertEqual(self.job(suite)["state"], "done")
+        r = self.run_cli(self.home, "job", "rerun", suite)
+        self.assertIn(f"rerunning {build} too: {suite} moves to new code and runs on that slot build", r.out, r.text)
+        ids = re.findall(r"^(\d{6}-\d{6}-[0-9a-f]{6})", r.out, re.M)
+        self.assertEqual(len(ids), 2, r.text)
+        self.wait(*ids)
+        b, s = self.job(ids[0]), self.job(ids[1])
+        self.assertEqual((b["spec"]["commit"], s["spec"]["commit"], s["spec"]["after"]), (self.c2, self.c2, [ids[0]]))
+        self.assertEqual(s["state"], "done", self.log(ids[1]))
 
 
 if __name__ == "__main__":

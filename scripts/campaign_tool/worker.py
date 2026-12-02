@@ -23,7 +23,7 @@ import quiet
 from .alarm import watch_calls
 from .core import ENTRY, HEAVY, LIGHT_RUN, SHORT_RUN, Json, atomic_write, jobs_dir, plural, sh, stamp
 from .disk import daily_prune
-from .jobs import all_jobs, bound_builds, claim, finish, load_job, slot_code, slot_of
+from .jobs import all_jobs, claim, finish, load_job, slot_builds, slot_code, slot_of
 from .reuse import what_stem
 from .runner import admit, reap, spawn, worker_alive
 
@@ -510,26 +510,31 @@ def phases(jobs: list[Json]) -> list[Json]:
     return out
 
 
-def bindings(jobs: list[Json]) -> dict[str, list[Json]]:
-    """Per build slot, the builds whose chains hold it: each job that passed there and that a job queued
-    or running in the same slot runs --after. Read from the records each tick: a worker restart keeps them."""
+def slot_first(queued: list[Json], jobs: list[Json]) -> list[Json]:
+    """QUEUED in the order the worker tries them, but within each build slot the jobs that run after a
+    passed job there go first: the latest such build's first, at its code first. Only an order: a job
+    that cannot start lets the next one in its slot go."""
     by_id = {j["id"]: j for j in jobs}
-    out: dict[str, dict[str, Json]] = {}
-    for j in jobs:
-        if j["state"].get("state") in ("queued", "running"):
-            for b in bound_builds(j["spec"], by_id):
-                if b["state"].get("state") == "done":
-                    out.setdefault(slot_of(b["spec"]), {})[b["id"]] = b
-    return {slot: list(builds.values()) for slot, builds in out.items()}
 
+    def rank(j: Json) -> tuple[float, int]:
+        spec = j.get("job", j)["spec"]
+        done = [b for b in slot_builds(spec, by_id) if b["state"].get("state") == "done"]
+        if not done:
+            return (float("inf"), 0)
+        last = max(done, key=lambda b: float(b["state"].get("started") or 0))
+        return (-float(last["state"].get("started") or 0), slot_code(last["spec"]) != slot_code(spec))
 
-def barred(job: Json, builds: list[Json]) -> bool:
-    """Whether JOB waits for the chains of BUILDS, its slot's bindings: it is at other code than one of
-    them and of no chain (bound_builds: after one at its code), so two chains never wait on each other."""
-    code = slot_code(job["spec"])
-    if any(b["id"] in job["spec"].get("after", []) and slot_code(b["spec"]) == code for b in builds):
-        return False
-    return any(slot_code(b["spec"]) != code for b in builds)
+    out = list(queued)
+    places: dict[str, list[int]] = {}
+    for i, j in enumerate(queued):
+        slot = slot_of(j["spec"])
+        if slot:
+            places.setdefault(slot, []).append(i)
+    for at in places.values():
+        mine = sorted((queued[i] for i in at), key=rank)  # stable: the rest keep their order
+        for i, j in zip(at, mine):
+            out[i] = j
+    return out
 
 
 def plan(
@@ -553,7 +558,7 @@ def plan(
             or (j["state"].get("state") == "running" and j["state"].get("phase") in ("build", "built"))
         )
     ]
-    bound = bindings(jobs)
+    records = jobs
     jobs = phases(jobs)
     charges = charges or {}
     # a drain waits two of its capped lengths for a lull: light work keeps most of the machine
@@ -586,10 +591,8 @@ def plan(
         holds[camp(j)] += light_weight(j, charges)
 
     def held(j: Json) -> bool:
-        """Whether J's build slot is another job's: in use, or bound to a build's chain at other code
-        (barred); a built job keeps its own while it waits for its hold."""
-        slot = slot_of(j["spec"])
-        return j["state"].get("phase") != "built" and (slot in busy or barred(j.get("job", j), bound.get(slot, [])))
+        """Whether J's build slot is another job's: a built job keeps its own while it waits for its hold."""
+        return slot_of(j["spec"]) in busy and j["state"].get("phase") != "built"
 
     # how long each command took, oldest run first
     took: dict[tuple[str, str, str], list[float]] = {}
@@ -654,7 +657,9 @@ def plan(
     drain_busy = any(eligible(j) or j not in pending for j in claimed)
     # the drains that may take the machine: not waiting for their slot (a claimed one holds its own)
     ready_drains = [
-        j for j in pending if eligible(j) and ready(j) and (j["state"].get("state") == "running" or not held(j))
+        j
+        for j in pending
+        if eligible(j) and ready(j) and (j["state"].get("state") == "running" or slot_of(j["spec"]) not in busy)
     ]
     # an admitted drain holds the machine: quiet keeps new light holds out until it ends, and one
     # started before its hold is granted would cut ahead of it
@@ -763,6 +768,7 @@ def plan(
     start: list[Json] = []
     skip: list[Json] = []
     reserved = False  # an aged light job too wide for the free slots: the light work behind it waits
+    queued = slot_first(queued, records)
     for j in queued:
         deps = [states.get(x, "missing") for x in j["spec"].get("after", [])]
         if any(s not in ("queued", "running", "done") for s in deps):
@@ -806,7 +812,7 @@ def plan(
         if not is_heavy and not is_bare and not mine(j) and len(wanting) > 1 and holds[camp(j)] >= share:
             continue  # its campaign has its share while another campaign waits
         if held(j):
-            continue  # its slot's job runs, or a chain holds it: it waits its turn, and the jobs behind it go on
+            continue  # its slot's job runs: it waits its turn, and the jobs behind it go on
         if is_heavy and drains(j) and light:
             if of["state"].get("state") == "queued":  # claimed now, it holds nothing until it is admitted
                 start.append({**of, "state": {**of["state"], "phase": "built"}})

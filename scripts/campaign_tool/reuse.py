@@ -33,7 +33,22 @@ from .core import (
     read_json_shared,
     write_json,
 )
-from .jobs import BUILD_FILES, all_jobs, claim, finish, job_key, key_links, load_job, named_code, resolve_job
+from .jobs import (
+    BUILD_FILES,
+    all_jobs,
+    claim,
+    finish,
+    guards,
+    job_key,
+    key_links,
+    load_job,
+    named_code,
+    outsider,
+    read_stamp,
+    resolve_job,
+    slot_of,
+    tag,
+)
 from .repo import ancestor, blobs, changed, is_meta, main_branch, merge_base, on_commits, rev, tree_map
 
 
@@ -262,13 +277,14 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
     if key and not force and link.is_symlink():
         old = load_job(jd / os.readlink(link))
         # a slimmed job is a record of its result, not its outputs: asking again runs it again
-        if old["state"].get("state") in ("queued", "running", "done") and not old["state"].get("slimmed"):
+        state = old["state"]
+        if state.get("state") in ("queued", "running", "done") and not state.get("slimmed") and not stale_build(old):
             return old["id"], True
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
-    if twin is not None and not twin["state"].get("slimmed"):
+    if twin is not None and not twin["state"].get("slimmed") and not stale_build(twin):
         return twin["id"], True
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
     d = jd / jid
@@ -286,6 +302,48 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
         tmp.symlink_to(jid)
         os.replace(tmp, link)
     return jid, False
+
+
+def stale_build(job: Json) -> bool:
+    """Whether JOB is a passed slot build (a job in its slot runs --after it) whose outputs its slot no
+    longer holds (`outsider`): asking for it again builds it again. A slot job no job runs after is
+    reused whatever ran since: its result is what it gives, not the slot's outputs."""
+    slot = slot_of(job["spec"])
+    if not slot or job["state"].get("state") != "done":
+        return False
+    if not any(slot_of(j["spec"]) == slot and job["id"] in j["spec"].get("after", []) for j in all_jobs()):
+        return False
+    return bool(outsider(job, read_stamp(slot)))
+
+
+SUBMITTED = ("key", "rkey", "submitted", "fingerprint", "path")  # what `submit` gives a job
+
+
+def rerun_moved(job: Json) -> str:
+    """After JOB's backstop 125, once, for the worker: queues the builds it runs on again (stale_build
+    rebuilds them) and JOB after them, with its tags, and notes "rerun as ID" on JOB. The rerun's own 125
+    stays: its note says it was that rerun. Returns the rerun's id, or ""."""
+    jobs = all_jobs()
+    if any(f"rerun as {job['id']}" in str(j["state"].get("note") or "") for j in jobs):
+        noted(job, "it was the worker's one rerun after a slot move: rerun its build, then it, by hand")
+        return ""
+    by_id = {j["id"]: j for j in jobs}
+    renamed: dict[str, str] = {}
+    for b in guards(job["spec"], by_id):
+        renamed[b["id"]] = submit({k: v for k, v in b["spec"].items() if k not in SUBMITTED})[0]
+    spec = {k: v for k, v in job["spec"].items() if k not in SUBMITTED}
+    spec["after"] = [renamed.get(x, x) for x in spec.get("after", [])]
+    new = submit(spec)[0]
+    for t in job.get("tags", []):  # the rerun proves what the job would have
+        tag(new, t["campaign"], t["quest"], t["for"], t["fails_without"])
+    noted(job, f"rerun as {new}")
+    return new
+
+
+def noted(job: Json, more: str) -> None:
+    """Adds MORE to ended JOB's note."""
+    st = read_json(job["dir"] / "state.json") or {}
+    write_json(job["dir"] / "state.json", {**st, "note": "; ".join(x for x in (st.get("note"), more) if x)})
 
 
 def shape(spec: Json) -> str:

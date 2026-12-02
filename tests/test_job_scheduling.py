@@ -715,7 +715,7 @@ class Slots(CampaignCase):
         self.assertGreaterEqual(self.job(second)["started"], self.job(first)["ended"])
         out = seen(second)
         self.assertEqual((out[0], Path(out[1]).resolve()), ("built", slot.resolve()))
-        stamp = f"campaign: slot demo-fix stamped at {spec(first)['commit'][:12]} by {first} (1 at it)"
+        stamp = f"campaign: slot demo-fix stamped at {spec(first)['commit'][:12]} by {first} (1 kept)"
         self.assertIn(stamp, (self.root / "jobs" / second / "a1" / "log").read_text())
         fresh = self.submit(wt, "--quest", "fix", "--fresh", "--", "test ! -e build/out && pwd")
         self.ok(self.home, "wait", fresh, "--timeout", "60")

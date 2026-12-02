@@ -11,7 +11,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -399,12 +399,85 @@ def slot_code(spec: Json) -> str:
     return " ".join([str(spec.get("commit") or ""), *refs])
 
 
-def bound_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
-    """The jobs SPEC runs --after that ran in its build slot at its code (JOBS by id): it runs on their
-    outputs. One at other code is only an order: the job runs on whatever its own code builds."""
-    slot, code = slot_of(spec), slot_code(spec)
+def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
+    """The jobs SPEC runs --after that are in its build slot (JOBS by id), at any code: its builds."""
+    slot = slot_of(spec)
     found = [jobs.get(x) for x in spec.get("after", [])] if slot else []
-    return [b for b in found if b is not None and slot_of(b["spec"]) == slot and slot_code(b["spec"]) == code]
+    return [b for b in found if b is not None and slot_of(b["spec"]) == slot]
+
+
+def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
+    """The builds whose outputs SPEC runs on: those at its own code. A build at other code (a gate a
+    mutant is ordered after) only orders it."""
+    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec)]
+
+
+STAMP_KEEP = 8  # a stamp's last lines kept beyond the builds a pending job still runs after
+
+
+def stamp_file(slot: str) -> Path:
+    """Build slot SLOT's stamp, beside its lock: one `JOB CODE` line per job that ran there, oldest first."""
+    return jobs_dir() / "slots" / f"{slot}.commit"
+
+
+def read_stamp(slot: str) -> list[tuple[str, str]]:
+    """The (job, code) lines of SLOT's stamp, oldest first; none when no job stamped it."""
+    try:
+        text = stamp_file(slot).read_text()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [(jid, code) for jid, _, code in (x.partition(" ") for x in text.splitlines()) if jid]
+
+
+def write_stamp(slot: str, jid: str, code: str, awaited: Collection[str]) -> None:
+    """Appends job JID at CODE to SLOT's stamp, under the slot's lock, before the job builds or runs. It
+    keeps the lines from the oldest of AWAITED (the builds pending jobs run after) and the last ones."""
+    lines = [*read_stamp(slot), (jid, code)]
+    first = min((i for i, (x, _) in enumerate(lines) if x in awaited), default=len(lines))
+    kept = lines[min(first, max(0, len(lines) - STAMP_KEEP)) :]
+    atomic_write(stamp_file(slot), "".join(f"{x} {c}\n" for x, c in kept))
+
+
+def awaited(slot: str, jobs: list[Json]) -> set[str]:
+    """The jobs a queued or running job in SLOT runs --after: the stamp keeps their lines."""
+    by_id = {j["id"]: j for j in jobs}
+    pending = [j for j in jobs if slot_of(j["spec"]) == slot and j["state"].get("state") in ("queued", "running")]
+    return {b["id"] for j in pending for b in slot_builds(j["spec"], by_id)}
+
+
+def short_code(code: str) -> str:
+    """CODE with its commits cut to 12 characters."""
+    return " ".join(f"{k}={v[:12]}" if v else k[:12] for k, _, v in (x.partition("=") for x in code.split()))
+
+
+def outsider(build: Json, lines: list[tuple[str, str]]) -> str:
+    """Why the slot no longer holds BUILD's outputs, from its stamp LINES: no line of BUILD, or a job since
+    its last line outside its chain (the jobs at its code --after it). "" when the slot holds them."""
+    mine = [i for i, (x, _) in enumerate(lines) if x == build["id"]]
+    if not mine:
+        return "the slot holds no stamp of it (it never stamped there, or the slot was removed, made again or trimmed)"
+    code = slot_code(build["spec"])
+    for jid, at in lines[mine[-1] + 1 :]:
+        if at == code:
+            d = jobs_dir() / jid
+            x = load_job(d) if (d / "spec.json").exists() else None
+            if x is not None and build["id"] in x["spec"].get("after", []):
+                continue
+            return f"{jid} at {short_code(at)} ran since, outside its chain"
+        return f"{jid} at {short_code(at)} ran since"
+    return ""
+
+
+def slot_moved(spec: Json, lines: list[tuple[str, str]]) -> str:
+    """Why a job must not run on its slot, stamped with LINES: a build it runs on (guards) whose outputs
+    the slot no longer holds. "" when it holds them all, or the job runs on none."""
+    after = spec.get("after", [])
+    found = {x: load_job(jobs_dir() / x) for x in after if (jobs_dir() / x / "spec.json").exists()}
+    for b in guards(spec, found):
+        why = outsider(b, lines)
+        if why:
+            return f"slot moved: built at {short_code(slot_code(b['spec']))} by {b['id']}; {why}"
+    return ""
 
 
 def resolve_job(jid: str) -> Json:

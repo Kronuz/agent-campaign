@@ -50,9 +50,11 @@ from .jobs import (
     attempt_dir,
     claim,
     finish,
+    guards,
     load_job,
     matches_inputs,
     resolve_job,
+    slot_code,
     tag,
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
@@ -504,6 +506,18 @@ def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
     return f"{job['id']} {what}: {held(why, force)}"
 
 
+def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
+    """Adds to FOUND and SPECS the slot builds JID runs on (`guards`), when its rerun moves it to new code,
+    and theirs in turn: on the old build's outputs it would run on other code's binaries."""
+    if slot_code(rerun_aim(c, specs[jid], at, found)[0]) == slot_code(specs[jid]):
+        return
+    after = {x: resolve_job(x) for x in specs[jid].get("after", []) if x not in found}
+    for b in guards(specs[jid], after):
+        found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
+        print(f"rerunning {b['id']} too: {jid} moves to new code and runs on that slot build")
+        builds(b["id"], found, specs, c, at)
+
+
 def rerun_jobs(
     jobs: list[str], at: str | None = None, minutes: int | None = None, c: Campaign | None = None, *, hold: bool = True
 ) -> list[str]:
@@ -525,6 +539,8 @@ def rerun_jobs(
         if cap and minutes > cap and not spec.get("long"):
             die(f"{jid}: a {spec['level']} job lasts at most {cap} minutes: one job per row, or submit it --long")
         spec["minutes"] = minutes
+    for jid in list(specs):  # a job moved to new code runs on its slot build there: that build moves with it
+        builds(jid, found, specs, c, at)
     order: list[str] = []
 
     def visit(jid: str) -> None:  # a job after its prerequisites, so a rerun chain keeps its order
