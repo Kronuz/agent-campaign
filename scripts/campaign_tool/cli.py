@@ -306,7 +306,8 @@ def parser() -> argparse.ArgumentParser:
         "land",
         "land a quest on main",
         "Lands the quest when nothing `campaign brief` lists is left: dependencies, a merge of main, file set, "
-        "tasks, criteria (from the jobs tagged for them), messages, checks, reviews and CI. It fast-forwards "
+        "tasks, criteria (from the jobs tagged for them; a run that failed at the code keeps its criterion "
+        "unmet unless --waive names it), messages, checks, reviews and CI. It fast-forwards "
         "main (or merges when only campaign files differ), checks that the landed code is the tested code, "
         "records the landing, cleans the quest as `clean` does (--keep keeps it) and refreshes MAP.md. --upto "
         "lands a prefix safe alone; --record records a landing that already happened.",
@@ -320,6 +321,15 @@ def parser() -> argparse.ArgumentParser:
         help="merge origin's main first when it changed only campaign files, push, and record only what origin took",
     )
     p.add_argument("--no-ci", metavar="REASON", help="land without green CI, saying why (recorded with the landing)")
+    p.add_argument(
+        "--waive",
+        metavar="JOB",
+        action="append",
+        default=[],
+        help="land past this failed run at the code (repeatable; with --reason, recorded with the landing): the "
+        "lead's call, for a run that failed for a cause outside the code; a commit that changes the code clears "
+        "a failure with no waiver",
+    )
     p.add_argument(
         "--merge-main",
         action="store_true",

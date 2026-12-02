@@ -770,10 +770,11 @@ def failed_run(job: Json) -> bool:
     )
 
 
-def failed_at(repo: Path, commits: list[str], jobs: list[Json], files: Sequence[str]) -> dict[str, list[str]]:
-    """Each of COMMITS at whose code one of JOBS failed (`failed_run`), with the failures: at its own
-    commit, or at one its evidence would count at by the rule passes carry by (`carried_ancestors`)."""
-    out: dict[str, list[str]] = {}
+def failed_at(repo: Path, commits: list[str], jobs: list[Json], files: Sequence[str]) -> dict[str, dict[str, str]]:
+    """Each of COMMITS at whose code one of JOBS failed (`failed_run`), with each failed job's id and
+    why: at its own commit, or at one its evidence would count at by the rule passes carry by
+    (`carried_ancestors`). A later run that passed at that code changes nothing."""
+    out: dict[str, dict[str, str]] = {}
     for j in {j["id"]: j for j in jobs}.values():
         spec, at = j["spec"], str(j["spec"].get("commit") or "")
         if not at or not failed_run(j) or not same_repo(Path(spec.get("repo") or "/"), repo):
@@ -788,8 +789,26 @@ def failed_at(repo: Path, commits: list[str], jobs: list[Json], files: Sequence[
                     )
                 ):
                     why = f"{j['id']} failed (exit {j['state'].get('exit')}) at the code of {k[:12]}"
-                    out.setdefault(k, []).append(f"{why}: a commit that changes that code clears it")
+                    out.setdefault(k, {})[j["id"]] = f"{why}: a commit that changes that code clears it"
     return out
+
+
+def check_runs(p: Json, text: str, jobs: list[Json]) -> list[Json]:
+    """The failed runs among JOBS of the one gate check a criterion's TEXT names (`named_check`):
+    its command, level and inputs, in any directory of the quest's repository (`failed_at` places them)."""
+    names = list(dict.fromkeys(NAMED_CHECK.findall(text)))
+    check = {x["name"]: x for x in gates(p)}.get(names[0]) if len(names) == 1 else None
+    if check is None or check["cmd"].startswith(CI_CHECK):
+        return []
+    want = run_identity({"cmd": check["cmd"], "level": check["level"], "inputs": check.get("inputs")})
+    return [j for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
+
+
+def run_identity(spec: Json) -> list[Any]:
+    """What makes two jobs runs of one command, their code aside: a gate check's job is any job with
+    its command, level and inputs, and no directory, environment, other repository or build."""
+    fields = ("cmd", "cwd", "level", "inputs", "env", "refs", "build")
+    return [spec.get(k) or None for k in fields]
 
 
 def stray_rows(journals: dict[str, str], wanted: Collection[str]) -> list[str]:
@@ -948,21 +967,28 @@ def criteria_evidence(
     jobs: list[Json] | None = None,
     *,
     ci: bool = True,
+    waived: Collection[str] = (),
 ) -> dict[str, list[Json]]:
     """Each criterion's evidence at one of COMMITS: the jobs tagged for it or the gate check its text
     names, CI for a [ci] one (waived when not CI), else its rows in the journals' Evidence tables
     (journals written before tags, and the other kinds). A job criterion is met only at a commit where
-    no run tagged for it or cited in its rows failed at the code (`failed_at`); a row citing a job
-    still queued or running keeps its criterion unmet (`cited_in_flight`)."""
+    no run tagged for it, cited in its rows or of the check its text names failed at the code
+    (`failed_at`), but the WAIVED jobs (`land --waive`); its failure row lists them ("failed"). A row
+    citing a job still queued or running keeps its criterion unmet (`cited_in_flight`)."""
     wanted = criteria(c, pid)
     p = c.quests[pid]
     every = all_jobs() if jobs is None else jobs
     tags = {x: t for x, t in tagged(c, pid, every).items() if wanted.get(x, {}).get("kind") == "job"}
     by_id = {j["id"]: j for j in every}
     cited = citations(journals, wanted)
-    against: dict[str, dict[str, list[str]]] = {}
+    against: dict[str, dict[str, dict[str, str]]] = {}
     for x in (x for x, w in wanted.items() if w["kind"] == "job"):
-        runs = [*tags.get(x, {}).get("ran", []), *filter(None, (cited_job(by_id, j) for _, j in cited.get(x, [])))]
+        runs = [
+            *tags.get(x, {}).get("ran", []),
+            *filter(None, (cited_job(by_id, j) for _, j in cited.get(x, []))),
+            *check_runs(p, wanted[x]["whole"], every),
+        ]
+        runs = [j for j in runs if j["id"] not in waived]
         if blocked := failed_at(c.repo(p), commits, runs, p["files"]):
             against[x] = blocked
     groups: dict[tuple[str, ...], list[str]] = {}
@@ -973,11 +999,30 @@ def criteria_evidence(
         found.update(evidence_at(c, p, list(at), journals, {x: wanted[x] for x in xs}, tags=tags, ci=ci))
     for x, blocked in against.items():
         rows = found[x] if len(blocked) < len(commits) else [{**r, "met": False} for r in found[x]]
-        why = list(dict.fromkeys(w for k in commits for w in blocked.get(k, [])))
-        found[x] = [*rows, {"journal": "jobs", "evidence": "", "met": False, "why": why}]
+        ids = list(dict.fromkeys(jid for k in commits for jid in blocked.get(k, {})))
+        why = list(dict.fromkeys(w for k in commits for w in blocked.get(k, {}).values()))
+        found[x] = [*rows, {"journal": "jobs", "evidence": "", "met": False, "why": why, "failed": ids}]
     for x, flight in cited_in_flight(journals, wanted).items():
         found[x] = [flight, *({**r, "met": False} for r in found[x])]
     return {x: found[x] for x in wanted}
+
+
+def waivers(
+    c: Campaign, pid: str, target: str, journals: dict[str, str], *, waive: list[str], reason: str
+) -> dict[str, str]:
+    """`land --waive JOB --reason R`: each job WAIVE names, with the reason, when it is a failed run
+    that keeps a criterion of the quest unmet at TARGET (a failure row's "failed"); else it refuses."""
+    if not waive:
+        return {}
+    if not reason:
+        die("--waive needs --reason: why the failed run says nothing about the code")
+    rows = criteria_evidence(c, pid, [target], journals)
+    failed = {jid for found in rows.values() for r in found for jid in r.get("failed", [])}
+    for jid in waive:
+        if jid not in failed:
+            named = f" ({', '.join(sorted(failed))})" if failed else ""
+            die(f"--waive {jid}: not a failed run keeping a criterion of {pid} unmet at {target[:12]}{named}")
+    return dict.fromkeys(waive, reason)
 
 
 def cited_job(by_id: dict[str, Json], jid: str) -> Json | None:

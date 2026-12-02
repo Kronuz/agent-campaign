@@ -29,7 +29,7 @@ from .core import (
     write_json,
 )
 from .disk import readers_of
-from .evidence import criteria_evidence, unparsed_criteria
+from .evidence import criteria_evidence, unparsed_criteria, waivers
 from .jobcmds import quest_slot
 from .jobs import all_jobs, claim, resolve_job, slot_of
 from .journals import journals_at, land_journals, landing_journals
@@ -387,16 +387,19 @@ def cmd_land(a: argparse.Namespace) -> int:
         merged = merge_main_into(c, a.id) if a.merge_main else ""
         if merged:
             target = rev(repo, p["branch"])
+        carried = landing_journals(c, a.id) if not same_repo(repo, c.home) else journals_at(c, repo, target, a.id)
+        if a.waive and not final:
+            die("--waive passes a failed run a criterion needs: an increment lands no criteria")
+        waived = waivers(c, a.id, target, carried, waive=a.waive, reason=a.reason or "") if final else {}
         with frozen():  # the gaps only read
-            gaps = landing_gap_kinds(c, a.id, target, final=final, ci=a.no_ci is None)
+            gaps = landing_gap_kinds(c, a.id, target, final=final, ci=a.no_ci is None, waived=waived)
         if gaps:
             die(merged + landing_refusal(c, a.id, gaps, merged=bool(merged)))
         if merged:
             print(merged.rstrip("; "))
         evidence = check_evidence(c, p, target, ci=a.no_ci is None and ci_covers(c))[1]
-        carried = landing_journals(c, a.id) if not same_repo(repo, c.home) else journals_at(c, repo, target, a.id)
         proven: dict[str, list[Json]] = (
-            criteria_evidence(c, a.id, [target], carried, ci=a.no_ci is None) if final else {}
+            criteria_evidence(c, a.id, [target], carried, ci=a.no_ci is None, waived=waived) if final else {}
         )
         met = {x: "; ".join(r["evidence"] for r in rows if r["met"]) for x, rows in proven.items()}
         main_head = rev(repo, main)
@@ -414,6 +417,7 @@ def cmd_land(a: argparse.Namespace) -> int:
             "from": main_head,
             "at": stamp(),
             **({"ci_skipped": a.no_ci} if a.no_ci and c.state.get("ci") else {}),
+            **({"waived": waived} if waived else {}),
             **({"ci": ci_landing(c, p, target)} if a.no_ci is None and c.state.get("ci") == "github" else {}),
         }
         write_json(c.path, c.state)
