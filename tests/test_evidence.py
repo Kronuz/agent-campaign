@@ -563,12 +563,13 @@ class Evidence(CampaignCase):
         journal = ".campaign/demo/journal/fix.md"
         self.commit(wt, {journal: f"## Evidence\n\n| A1 | {failing} |\n| A3 | the lead read the output |\n"})
         out = self.ok(self.home, "status", "fix").out
-        self.assertIn("A1  met", out)  # its tagged probe, whatever the table cites
-        self.assertIn(f"jobs: {probe}", out)
-        self.assertIn("A2  met", out)  # the suite tagged by verify passed, though another tagged job failed
+        failed_here = f"{failing} failed (exit 4) at the code of"
+        self.assertNotIn("A1  met", out)  # its tagged probe passed, but the table cites a failed run here
+        self.assertNotIn("A2  met", out)  # the suite tagged by verify passed, but another tagged job failed here
+        self.assertIn(failed_here, out)
         table = self.ok(wt, "brief").out
         self.assertIn("evidence, for the journal's Evidence table:\n  | Criterion | Evidence |", table)
-        self.assertIn(f"  | A1 | {probe} |", table)
+        self.assertIn(f"  | A1 | <{failed_here}", table)
         self.assertIn("  | A3 | the lead read the output |", table)
         self.commit(wt, {"app.py": "print(2)  # the code moves on\n"})
         self.ready_for_review(wt, "fix")
