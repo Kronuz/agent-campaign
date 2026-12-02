@@ -221,7 +221,7 @@ class Heal(CampaignCase):
             st = self.job(jid)
             self.assertEqual((st.get("state"), st.get("attempt", 1)), ("running", 1), st)
             time.sleep(0.2)
-        with self.jobs_env(), mock.patch.object(self.module, "STALE", 6.0):
+        with self.jobs_env(), mock.patch.object(self.module.runner, "STALE", 6.0):
             self.module.reap()
         go.touch()
         self.wait(jid)
