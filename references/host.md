@@ -89,15 +89,19 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   there and reset to the ref per job (a build dir configured from `$JOB_REF_NAME` stays valid);
   without a slot they live under the job's own directory. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
-- **A slot runs its build's chain.** Before a job builds or runs in a slot, the runner stamps it
-  (`NAME.commit`: the slot's commit and `--ref` commits, then the jobs that ran there at them) and
-  logs the stamp it found, so every result traces to the outputs it ran on. A job queued `--after` a
-  job that passed in its slot binds the slot to that build: until every such job has ended, a job at
-  other code that runs after none of them (a mutant, another head's, another `--ref`'s) waits, as for
-  a held slot; one at the build's code runs. A bound job that finds the slot moved since its build
-  (a `--sync` job, a slot made again) ends 125 ("slot moved: built at X by J; K at Y ran since")
-  without running its command: rerun its build, then it `--after` that build.
-- **Builds for measurements.** `--after` orders jobs (in one slot it also binds the slot, above). `--build CMD` runs CMD as a light job (30
+- **A job runs on its own code's build.** Before a job builds or runs in a slot, the runner adds a
+  line to the slot's stamp (`NAME.commit`: `JOB CODE`, CODE being its commit and `--ref` commits) and
+  logs the last line it found, so every result traces to the outputs it ran on. The worker tries a
+  slot's queued jobs that run `--after` a job that passed there first (the latest build's, its code's
+  first): an order, never a wait. A job at a build's code `--after` it runs only if, since that build,
+  nothing but the build's other same-code dependents ran in the slot; else (a `--sync` job, a job
+  with other `--env`, a slot made again) it ends 125 ("slot moved: built at X by J; K at Y ran
+  since") without running its command, and never counts as a result or a kill. The runner then
+  queues the build again and the job after it, once; a second 125 stays. Its log names the manual
+  remedy, `campaign job rerun BUILD JOB`: reuse never returns a slot build the slot no longer holds.
+  A job at other code `--after` a build (a mutant after its gate) is ordered, not guarded: it runs on
+  what its own command builds. `job rerun` of a job moved to new code reruns its slot build there.
+- **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
   heavy hold, keeping the slot.
 - **Scheduling.** The worker starts with the first submit or wait and exits when idle while cmux lists no recorded lead, whose to-do it mails. It runs one strict or exclusive job at a time and up to half the CPUs' worth of light
