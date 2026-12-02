@@ -47,12 +47,18 @@ from .evidence import (
 from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
+    ancestry,
     attempt_dir,
     claim,
     finish,
+    guards,
     load_job,
     matches_inputs,
+    outsider,
+    read_stamp,
     resolve_job,
+    slot_code,
+    slot_of,
     tag,
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
@@ -504,6 +510,23 @@ def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
     return f"{job['id']} {what}: {held(why, force)}"
 
 
+def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
+    """Adds to FOUND and SPECS the passed slot builds JID runs on (`guards`) that its rerun must build
+    again, and theirs in turn: all of them when the rerun moves it to new code, else those whose outputs
+    the slot no longer holds for it (`outsider`, the backstop's rule). Reuse then builds each afresh."""
+    spec = specs[jid]
+    moving = slot_code(rerun_aim(c, spec, at, found)[0]) != slot_code(spec)
+    lines = read_stamp(slot_of(spec)) if slot_of(spec) else []
+    mine = ancestry(spec)
+    after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
+    for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
+        why = "it moves to new code" if moving else outsider(b, lines, mine)
+        if why:
+            found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
+            print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")
+            builds(b["id"], found, specs, c, at)
+
+
 def rerun_jobs(
     jobs: list[str], at: str | None = None, minutes: int | None = None, c: Campaign | None = None, *, hold: bool = True
 ) -> list[str]:
@@ -525,6 +548,8 @@ def rerun_jobs(
         if cap and minutes > cap and not spec.get("long"):
             die(f"{jid}: a {spec['level']} job lasts at most {cap} minutes: one job per row, or submit it --long")
         spec["minutes"] = minutes
+    for jid in list(specs):  # a job reruns on fresh slot builds: moved to new code, or no longer held
+        builds(jid, found, specs, c, at)
     order: list[str] = []
 
     def visit(jid: str) -> None:  # a job after its prerequisites, so a rerun chain keeps its order
@@ -593,6 +618,12 @@ def rerun_jobs(
         and at_landing(c, a[1]) is not None
     }
     renamed: dict[str, str] = {}
+    builds_of = {  # the slot builds of this rerun's jobs: each reruns for its own slot
+        x
+        for s in specs.values()
+        for x in s.get("after", [])
+        if x in specs and slot_of(s) and slot_of(specs[x]) == slot_of(s)
+    }
     queued: list[str] = []
     ids: list[str] = []
     for jid in order:
@@ -609,7 +640,7 @@ def rerun_jobs(
         )  # the quest's own direct-path evidence and gate checks; measurements and deferred work keep theirs
         if lifted:
             spec["priority"] = max(int(spec["priority"]), LANDING_PRIORITY)
-        new, reused = submit(spec)
+        new, reused = submit(spec, build=jid in builds_of)
         if lifted and reused:  # a rerun queued before the quest reached landing moves up with it
             lift_queued(new, int(spec["priority"]))
         for t in found[jid].get("tags", []):  # the rerun proves what the job proved

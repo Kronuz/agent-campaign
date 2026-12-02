@@ -33,7 +33,21 @@ from .core import (
     read_json_shared,
     write_json,
 )
-from .jobs import BUILD_FILES, all_jobs, claim, finish, job_key, key_links, load_job, named_code, resolve_job
+from .jobs import (
+    BUILD_FILES,
+    all_jobs,
+    claim,
+    finish,
+    guards,
+    job_key,
+    key_links,
+    load_job,
+    named_code,
+    outsider,
+    read_stamp,
+    resolve_job,
+    slot_of,
+)
 from .repo import ancestor, blobs, changed, is_meta, main_branch, merge_base, on_commits, rev, tree_map
 
 
@@ -237,9 +251,9 @@ def job_with_key(spec: Json) -> Json | None:
     return next((j for j in found if j["state"].get("state") == "done"), found[0] if found else None)
 
 
-def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, bool]:
+def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
     """Queues a job, or returns an identical one, after the same jobs, that is pending or succeeded;
-    unless EXACT, also its read_twin."""
+    unless EXACT, also its read_twin. BUILD: a job in SPEC's slot runs after it (`reusable`)."""
     jd = jobs_dir()
     defaults: list[tuple[str, object]] = [("refs", {}), ("env", {}), ("after", [])]
     for key, default in (
@@ -262,13 +276,18 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
     if key and not force and link.is_symlink():
         old = load_job(jd / os.readlink(link))
         # a slimmed job is a record of its result, not its outputs: asking again runs it again
-        if old["state"].get("state") in ("queued", "running", "done") and not old["state"].get("slimmed"):
+        state = old["state"]
+        if (
+            state.get("state") in ("queued", "running", "done")
+            and not state.get("slimmed")
+            and reusable(spec, old, build)
+        ):
             return old["id"], True
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
-    if twin is not None and not twin["state"].get("slimmed"):
+    if twin is not None and not twin["state"].get("slimmed") and reusable(spec, twin, build):
         return twin["id"], True
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
     d = jd / jid
@@ -286,6 +305,39 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
         tmp.symlink_to(jid)
         os.replace(tmp, link)
     return jid, False
+
+
+def reusable(spec: Json, old: Json, build: bool = False) -> bool:
+    """Whether OLD may stand for SPEC's run: never a build its slot no longer holds (`stale_build`), nor a
+    twin that ran on other builds than SPEC's (`other_build`). A slot build (BUILD, or OLD with a
+    dependent in its slot) stands only for its own slot: a copy built elsewhere never holds this
+    slot's outputs."""
+    if stale_build(old) or other_build(spec, old):
+        return False
+    elsewhere = slot_of(old["spec"]) != slot_of(spec)
+    return not (slot_of(spec) and elsewhere and (build or bool(dependents(old))))
+
+
+def dependents(job: Json) -> list[Json]:
+    """The jobs in JOB's build slot that run --after it."""
+    slot = slot_of(job["spec"])
+    return [j for j in all_jobs() if slot and slot_of(j["spec"]) == slot and job["id"] in j["spec"].get("after", [])]
+
+
+def stale_build(job: Json) -> bool:
+    """Whether JOB is a passed slot build (a job in its slot runs --after it) whose outputs its slot no
+    longer holds (`outsider`): asking for it again builds it again. A slot job no job runs after is
+    reused whatever ran since: its result is what it gives, not the slot's outputs."""
+    if job["state"].get("state") != "done" or not dependents(job):
+        return False
+    return bool(outsider(job, read_stamp(slot_of(job["spec"]))))
+
+
+def other_build(spec: Json, twin: Json) -> bool:
+    """Whether SPEC runs on a slot build (`guards`) TWIN did not run after: the twin's result came from
+    other outputs, whatever files it read (a suite `job rerun` moves to new code with its build)."""
+    found = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
+    return any(b["id"] not in twin["spec"].get("after", []) for b in guards(spec, found))
 
 
 def shape(spec: Json) -> str:

@@ -44,7 +44,23 @@ from .core import (
     stamp,
     write_json,
 )
-from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, attempt_dir, campaign_env, finish, load_job, slot_of
+from .jobs import (
+    FAILS_WITHOUT,
+    NO_RUN,
+    all_jobs,
+    attempt_dir,
+    awaited,
+    campaign_env,
+    finish,
+    load_job,
+    read_stamp,
+    shown,
+    slot_code,
+    slot_moved,
+    slot_of,
+    stamp_file,
+    write_stamp,
+)
 from .mirrors import mirror_env, mirror_pins
 from .repo import _listed, rev
 from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
@@ -62,6 +78,7 @@ def drop_slot(slot: Path) -> bool:
     with fh:
         common = git(slot, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
         worktree_remove(str(Path(common).parent) if common else str(slot), slot)
+        stamp_file(slot.name).unlink(missing_ok=True)
         slot.with_name(slot.name + ".lock").unlink(missing_ok=True)  # a waiter that opened it retries
     return True
 
@@ -256,6 +273,7 @@ def prepare(spec: Json, d: Path) -> Path:
         slot = jobs_dir() / "slots" / spec["slot"]
         slot_lock(slot, d / "heartbeat")
         if not (slot / ".git").exists():
+            stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
             shutil.rmtree(slot, ignore_errors=True)
             worktree_add(repo, slot, spec["commit"], d / "heartbeat")
         else:
@@ -269,6 +287,26 @@ def prepare(spec: Json, d: Path) -> Path:
         worktree_add(repo, root, spec["commit"], d / "heartbeat")
     checkout_refs(spec, d)
     return root / spec["cwd"]
+
+
+def restamp(spec: Json, jid: str, log: Path) -> str:
+    """Logs the stamp a slot job finds at its start and adds its own line, under the slot's lock; a job
+    whose build the slot no longer holds (slot_moved) leaves the stamp and gets the cause."""
+    slot = spec["slot"]
+    lines = read_stamp(slot)
+    moved = slot_moved(spec, lines)
+    with open(log, "a") as note:
+        last = (
+            f"stamped at {shown(lines[-1][0], lines[-1][1])} by {lines[-1][0]} ({len(lines)} kept)"
+            if lines
+            else "not stamped"
+        )
+        print(f"campaign: slot {slot} {last}", file=note)
+        if moved:  # `job rerun` takes the job's stale same-slot ancestry with it, each build afresh
+            print(f"campaign: {moved}. The command did not run: `campaign job rerun {jid}`", file=note)
+    if not moved:
+        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
+    return moved
 
 
 def checkout_refs(spec: Json, d: Path) -> None:
@@ -529,6 +567,15 @@ def cmd_run(a: argparse.Namespace) -> int:
         release(spec, d)
         (ad / "exit").write_text("125")
         finish(job, 125, "failed", f"could not prepare sources: {e}", fence=me)
+        with contextlib.suppress(CampaignError, OSError):
+            drop_quest_slot(spec)
+        return 0
+    moved = restamp(spec, d.name, ad / "log") if slot_of(spec) else ""
+    if moved:  # never a result, a --fails-without job's included: its command did not run
+        release(spec, d)
+        finish(job, 125, "failed", moved, fence=me)
+        with contextlib.suppress(CampaignError, OSError):
+            drop_quest_slot(spec)
         return 0
     env = dict(os.environ)
     env.pop("CMUX_WORKSPACE_ID", None)  # the worker may have started in another workspace

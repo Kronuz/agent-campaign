@@ -701,7 +701,7 @@ class Slots(CampaignCase):
 
         def seen(jid: str) -> list[str]:
             log = (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n")
-            return [x for x in log if x and not x.startswith("quiet")]
+            return [x for x in log if x and not x.startswith(("quiet", "campaign: slot"))]
 
         build = f"mkdir -p build && echo built > build/out; while [ ! -e {go} ]; do sleep 0.1; done"
         first = self.submit(wt, "--quest", "fix", "--", build)
@@ -715,6 +715,8 @@ class Slots(CampaignCase):
         self.assertGreaterEqual(self.job(second)["started"], self.job(first)["ended"])
         out = seen(second)
         self.assertEqual((out[0], Path(out[1]).resolve()), ("built", slot.resolve()))
+        stamp = f"campaign: slot demo-fix stamped at {spec(first)['commit'][:12]} by {first} (1 kept)"
+        self.assertIn(stamp, (self.root / "jobs" / second / "a1" / "log").read_text())
         fresh = self.submit(wt, "--quest", "fix", "--fresh", "--", "test ! -e build/out && pwd")
         self.ok(self.home, "wait", fresh, "--timeout", "60")
         self.assertEqual(spec(fresh)["slot"], "")
@@ -734,9 +736,9 @@ class Slots(CampaignCase):
         self.ok(self.home, "wait", jid, "--timeout", "60")
         spec = json.loads((self.root / "jobs" / jid / "spec.json").read_text())
         self.assertEqual(spec["slot"], "demo-fix")
-        out = [
-            x for x in (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n") if not x.startswith("quiet")
-        ]
+        log = (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n")
+        self.assertEqual(log[0], "campaign: slot demo-fix not stamped")  # before its build
+        out = [x for x in log[1:] if not x.startswith("quiet")]
         self.assertEqual(out[0], "built")
         self.assertTrue(out[1].startswith(f"job-{jid}-build light"), out)  # the build ran under light
         self.assertTrue(out[2].startswith(f"job-{jid} "), out)  # the run under its own strict hold
