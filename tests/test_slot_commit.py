@@ -170,9 +170,9 @@ class Slot(CampaignCase):
         go = self.root / name
         return go, self.submit(self.home, "--", f"while [ ! -e {go} ]; do sleep 0.1; done; true {name}")
 
-    def run_in(self, commit: str, cmd: str, *args: str, cwd: Path | None = None) -> str:
-        """Submits CMD in slot s at COMMIT; with --sync, runs it here, past the worker, whatever its result."""
-        r = self.run_cli(cwd or self.home, "job", "submit", "--slot", "s", "--commit", commit, *args, "--", cmd)
+    def run_in(self, commit: str, cmd: str, *args: str, cwd: Path | None = None, slot: str = "s") -> str:
+        """Submits CMD in SLOT at COMMIT; with --sync, runs it here, past the worker, whatever its result."""
+        r = self.run_cli(cwd or self.home, "job", "submit", "--slot", slot, "--commit", commit, *args, "--", cmd)
         jid = r.out.split()[0] if r.out.split() else ""
         self.assertTrue((self.root / "jobs" / jid / "spec.json").exists(), r.text)
         return jid
@@ -505,9 +505,9 @@ class Remedy(Slot):
         self.assertEqual(self.spec(new[two])["after"], [new[one]])
         self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
 
-    def test_a3_a_build_from_another_checkout_is_never_returned(self) -> None:
-        """C6: the same build run in its own checkout (no slot, --force) never stands for slot s's build:
-        `job rerun S` builds in slot s, and a --fails-without job's rerun there is no kill."""
+    def test_a3_job_rerun_builds_in_its_slot_not_from_another_checkout(self) -> None:
+        """C6: the same build run in its own checkout (no slot, --force) never stands for the build `job
+        rerun S` asks for: it builds in slot s."""
         go, blocker = self.gate("go")
         build = self.run_in(self.c, self.BUILD, "--sync")
         elsewhere = self.submit(self.home, "--commit", self.c, "--sync", "--force", "--", self.BUILD)
@@ -522,6 +522,17 @@ class Remedy(Slot):
         self.assertEqual(self.spec(new[build])["slot"], "s")
         self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
         self.assertEqual(self.run_in(self.c, self.BUILD), new[build])  # the slot's own build, held: reused
+
+    def test_a3_a_build_with_a_dependent_in_another_slot_is_not_returned(self) -> None:
+        """C14: a copy of the build at C in slot u, with a job after it there, is a build of slot u: the same
+        build's first submission in slot s queues anew in slot s rather than return it."""
+        copy = self.run_in(self.c, self.BUILD, "--sync", slot="u")
+        self.run_in(self.c, self.SUITE, "--sync", "--after", copy, slot="u")
+        self.assertEqual(self.job(copy)["state"], "done")
+        build = self.run_in(self.c, self.BUILD)
+        self.assertNotEqual(build, copy)
+        self.assertEqual(self.spec(build)["slot"], "s")
+        self.wait(build)
 
     def test_a3_an_exact_twin_on_another_build_is_not_returned(self) -> None:
         """C11: S0 at C ran --after a build at other code and passed; S, the same command at C --after B at

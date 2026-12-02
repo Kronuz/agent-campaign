@@ -97,11 +97,14 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   same-slot builds; else (a `--sync` job, a job with other `--env`, higher-priority work, a slot made
   again) it ends 125 ("slot moved: built at X by J; K at Y ran since") without running its command,
   and never counts as a result or a kill. Nothing reruns on its own: the log names the remedy,
-  `campaign job rerun JOB`, which reruns it with every same-slot build the slot no longer holds for
-  it, each afresh, since reuse returns a slot job only from its own slot and a slot build only while
-  the slot holds it. A job at other code `--after` a build (a mutant after its gate) is ordered, not
-  guarded: it runs on whatever the slot holds unless its own command builds. `job rerun` of a job
-  moved to new code reruns its slot builds there. Within one priority, the worker tries a slot's
+  `campaign job rerun JOB`, which reruns it with every passed same-slot build the slot no longer holds
+  for it, each built afresh in the slot. A slot build's first submission may reuse a copy built in
+  another checkout or slot (one no job there runs after), which holds nothing in this slot and guards
+  nothing: `job submit --force` builds it in the slot. A job at other code `--after` a build (a mutant
+  after its gate) is ordered, not guarded: it runs on whatever the slot holds unless its own command
+  builds. `job rerun` of a job moved to new code reruns its passed slot builds there; it drops a build
+  that failed and keeps one still running at its old code, so after a failed or running build use
+  `job rerun B S`. A job with other `--ref`s than its build is other code. Within one priority, the worker tries a slot's
   same-code dependents of its latest build first; priority and aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
