@@ -164,14 +164,42 @@ class Reuse(Raced):
 
 class Evidence(Raced):
     def test_a2_a_raced_job_proves_nothing_cited_or_as_a_twin(self) -> None:
-        """A2: J cited at C, and J as the tagged twin at C, are no evidence: the gap says it ran other
-        code. The clean pass of the same shape is evidence (A3's half)."""
-        check = self.shape()[1]
+        """A2: J cited at C, and J as the tagged twin at C, are no evidence, and each gap names J as
+        raced, with what ran between."""
+        build, check = self.shape()
         tool = self.tool()
         job = tool.load_job(self.root / "jobs" / check)
-        self.assertEqual(tool.job_problem(self.home, [self.c])(check), f"{check} ran other code")
+        why = f"{check} raced: {self.other} at {self.x[:12]} ran in slot s after {build} and before it started"
+        self.assertEqual(tool.job_problem(self.home, [self.c])(check), why)
         row = tool.tagged_row(self.home, [self.c], {"runs": {check: job}, "fails": []})
-        self.assertEqual((row["met"], row["evidence"], row["why"]), (False, "none passed", [f"{check} ran other code"]))
+        self.assertEqual((row["met"], row["evidence"], row["why"]), (False, "none passed", [why]))
+
+    def test_r6_a_clean_job_at_other_code_still_ran_other_code(self) -> None:
+        """R6's other half: a clean J cited at a commit of other code is "ran other code", not raced."""
+        check = self.shape(between=False)[1]
+        self.git(self.home, "checkout", "-q", "--detach")  # off main: a commit on main is main's change
+        lib = self.commit(self.home, {"lib/util.py": "X = 2\n"}, "other code")
+        self.git(self.home, "checkout", "-q", "main")
+        self.assertEqual(self.tool().job_problem(self.home, [lib])(check), f"{check} ran other code")
+
+    def test_r9_the_hold_hint_never_names_a_raced_job(self) -> None:
+        """R9: `reused_by`, the evidence hold's hint of what `submit` hands back, names J while it is
+        clean and nothing once it is raced."""
+        check = self.shape(between=False)[1]
+        spec = json.loads((self.root / "jobs" / check / "spec.json").read_text())
+        self.assertEqual(self.tool().reused_by(spec), check)
+        b, j = self.job(spec["after"][0]), self.job(check)
+        self.record("261101-000000-cccccc", self.x, (b["ended"] + j["started"]) / 2, j["started"])
+        self.assertEqual(self.tool().reused_by(spec), "")
+
+    def test_r10_job_show_says_why(self) -> None:
+        """R10: `job show` of a raced job carries its reason; a clean one has no such field."""
+        build, check = self.shape()
+        shown = json.loads(self.ok(self.home, "job", "show", check).out)
+        self.assertEqual(
+            shown["raced"], f"{self.other} at {self.x[:12]} ran in slot s after {build} and before it started"
+        )
+        self.assertNotIn("raced", json.loads(self.ok(self.home, "job", "show", build).out))
 
     def test_r7_a_gate_check_raced_is_no_check(self) -> None:
         """R7: a quest check whose command is J's: `job_for_check` at C finds none."""

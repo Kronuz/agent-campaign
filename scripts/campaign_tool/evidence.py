@@ -53,6 +53,7 @@ from .reuse import (
     docs_note,
     job_at,
     job_for_check,
+    raced,
     shape,
     tested_docs,
 )
@@ -258,7 +259,7 @@ def reused_by(spec: Json, exact: bool = False) -> str:
         old = load_job(jobs_dir() / jid)
         st = old["state"]
         same = sorted(old["spec"].get("after", [])) == after
-        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed"):
+        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed") and not raced(old):
             return str(old["id"])
     twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
     ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
@@ -532,7 +533,8 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
                 twin = job_at(job["spec"], commit, merged=True, files=(quest or {}).get("files"))
                 if twin and twin["state"].get("state") == "done":
                     return ""
-        return f"{jid} ran other code"
+        why = raced(job)
+        return f"{jid} raced: {why}" if why else f"{jid} ran other code"
 
     return problem
 
@@ -934,6 +936,8 @@ def tagged_row(
             passed.append(twin["id"] + (f" ({docs_note(twin)})" if docs_note(twin) else ""))
         elif not mine:
             why.append(f"{j['id']} ran in {j['spec'].get('repo')}, not the quest's repository")
+        elif raced(j):
+            why.append(f"{j['id']} raced: {raced(j)}")
         else:
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
     fails = [j["id"] for j in entry["fails"] if fails_without_met(j) and mutant_holds(j, commits, quest)]
