@@ -23,7 +23,7 @@ import quiet
 from .alarm import watch_calls
 from .core import ENTRY, HEAVY, LIGHT_RUN, SHORT_RUN, Json, atomic_write, jobs_dir, plural, sh, stamp
 from .disk import daily_prune
-from .jobs import all_jobs, claim, finish, load_job, slot_builds, slot_code, slot_of
+from .jobs import all_jobs, claim, finish, guards, load_job, slot_of
 from .reuse import what_stem
 from .runner import admit, reap, spawn, worker_alive
 
@@ -102,10 +102,13 @@ def camp(job: Json) -> str:
 AGED_PRIORITY = 1.5
 
 
-def queue_order(queued: list[Json], aged: set[str], holds: Counter[str] | None = None) -> list[Json]:
+def queue_order(
+    queued: list[Json], aged: set[str], holds: Counter[str] | None = None, first: Collection[str] = ()
+) -> list[Json]:
     """The order the worker tries queued jobs in: priority, the AGED at 0 or above raised to AGED_PRIORITY;
-    the campaign holding fewer light slots; the aged in submit order before the rest shortest first; ties
-    in submit order, since a job's id holds only its second and a random suffix."""
+    the campaign holding fewer light slots; the aged in submit order before the rest; then FIRST (a slot's
+    guarded dependents, `slot_dependents`); then shortest first; ties in submit order, since a job's id
+    holds only its second and a random suffix."""
     held: Counter[str] = holds if holds is not None else Counter()
 
     def key(j: Json) -> tuple[Any, ...]:
@@ -115,7 +118,8 @@ def queue_order(queued: list[Json], aged: set[str], holds: Counter[str] | None =
         if aging and priority >= 0:
             priority = max(priority, AGED_PRIORITY)
         minutes = 0 if aging else int(spec.get("minutes", 0) or 0)
-        return (-priority, held[camp(j)], not aging, minutes, float(spec.get("submitted") or 0))
+        mine = j.get("job", j)["id"] in first
+        return (-priority, held[camp(j)], not aging, not mine, minutes, float(spec.get("submitted") or 0))
 
     return sorted(queued, key=lambda j: (*key(j), j["id"]))
 
@@ -510,31 +514,22 @@ def phases(jobs: list[Json]) -> list[Json]:
     return out
 
 
-def slot_first(queued: list[Json], jobs: list[Json]) -> list[Json]:
-    """QUEUED in the order the worker tries them, but within each build slot the jobs that run after a
-    passed job there go first: the latest such build's first, at its code first. Only an order: a job
-    that cannot start lets the next one in its slot go."""
+def slot_dependents(jobs: list[Json]) -> set[str]:
+    """The queued jobs at the code of their slot's latest build, `--after` it: the jobs the backstop
+    guards (`guards`), which a job at other code between would end 125. `queue_order` ties them first."""
     by_id = {j["id"]: j for j in jobs}
-
-    def rank(j: Json) -> tuple[float, int]:
-        spec = j.get("job", j)["spec"]
-        done = [b for b in slot_builds(spec, by_id) if b["state"].get("state") == "done"]
-        if not done:
-            return (float("inf"), 0)
-        last = max(done, key=lambda b: float(b["state"].get("started") or 0))
-        return (-float(last["state"].get("started") or 0), slot_code(last["spec"]) != slot_code(spec))
-
-    out = list(queued)
-    places: dict[str, list[int]] = {}
-    for i, j in enumerate(queued):
-        slot = slot_of(j["spec"])
-        if slot:
-            places.setdefault(slot, []).append(i)
-    for at in places.values():
-        mine = sorted((queued[i] for i in at), key=rank)  # stable: the rest keep their order
-        for i, j in zip(at, mine):
-            out[i] = j
-    return out
+    queued = [j for j in jobs if j["state"].get("state") == "queued" and slot_of(j["spec"])]
+    builds = {b["id"]: b for j in queued for b in guards(j["spec"], by_id) if b["state"].get("state") == "done"}
+    latest: dict[str, Json] = {}
+    for b in builds.values():
+        slot = slot_of(b["spec"])
+        if float(b["state"].get("started") or 0) >= float(latest.get(slot, b)["state"].get("started") or 0):
+            latest[slot] = b
+    return {
+        j["id"]
+        for j in queued
+        if (b := latest.get(slot_of(j["spec"]))) is not None and b["id"] in {g["id"] for g in guards(j["spec"], by_id)}
+    }
 
 
 def plan(
@@ -558,7 +553,7 @@ def plan(
             or (j["state"].get("state") == "running" and j["state"].get("phase") in ("build", "built"))
         )
     ]
-    records = jobs
+    first = slot_dependents(jobs)
     jobs = phases(jobs)
     charges = charges or {}
     # a drain waits two of its capped lengths for a lull: light work keeps most of the machine
@@ -689,7 +684,7 @@ def plan(
     # submit order, and one at 0 or above rises to AGED_PRIORITY, so a stream of shorter or plain
     # evidence never starves it; gate checks and landings stay above, deferred work within its own
     aged = {j["id"] for j in queued if now - float(j["spec"].get("submitted") or now) > age}
-    queued = queue_order(queued, aged, holds)
+    queued = queue_order(queued, aged, holds, first)
 
     # a draining hold blocks new light holds until the running ones end: start one only when
     # they all end soon; past its wait, only light work that ends before them fills the lull
@@ -768,7 +763,6 @@ def plan(
     start: list[Json] = []
     skip: list[Json] = []
     reserved = False  # an aged light job too wide for the free slots: the light work behind it waits
-    queued = slot_first(queued, records)
     for j in queued:
         deps = [states.get(x, "missing") for x in j["spec"].get("after", [])]
         if any(s not in ("queued", "running", "done") for s in deps):

@@ -394,9 +394,18 @@ def slot_of(spec: Json) -> str:
 
 
 def slot_code(spec: Json) -> str:
-    """The code a job puts in its build slot: its commit, then each --ref as NAME=COMMIT."""
-    refs = sorted(f"{name}={r['commit']}" for name, r in spec.get("refs", {}).items())
-    return " ".join([str(spec.get("commit") or ""), *refs])
+    """The code a job puts in its build slot, as reuse keys it (`job_key`): the code tree of its commit
+    (without .campaign/), then each --ref's as NAME=TREE. A commit git cannot read stands for itself."""
+
+    def tree(repo: str, commit: str) -> str:
+        try:
+            return code_tree(Path(repo), commit)
+        except (CampaignError, OSError):
+            return commit
+
+    refs = sorted(f"{name}={tree(r['repo'], r['commit'])}" for name, r in spec.get("refs", {}).items())
+    commit = str(spec.get("commit") or "")
+    return " ".join([tree(str(spec.get("repo") or ""), commit) if commit else "", *refs])
 
 
 def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
@@ -445,38 +454,63 @@ def awaited(slot: str, jobs: list[Json]) -> set[str]:
     return {b["id"] for j in pending for b in slot_builds(j["spec"], by_id)}
 
 
-def short_code(code: str) -> str:
-    """CODE with its commits cut to 12 characters."""
-    return " ".join(f"{k}={v[:12]}" if v else k[:12] for k, _, v in (x.partition("=") for x in code.split()))
+def job_of(jid: str) -> Json | None:
+    """Job JID's record, or None when the store no longer has it."""
+    d = jobs_dir() / jid
+    return load_job(d) if (d / "spec.json").exists() else None
 
 
-def outsider(build: Json, lines: list[tuple[str, str]]) -> str:
-    """Why the slot no longer holds BUILD's outputs, from its stamp LINES: no line of BUILD, or a job since
-    its last line outside its chain (the jobs at its code --after it). "" when the slot holds them."""
+def ancestry(spec: Json) -> set[str]:
+    """The builds SPEC runs on (`guards`), theirs, and so on: its same-slot, same-code ancestry."""
+    seen: set[str] = set()
+    todo = [spec]
+    while todo:
+        one = todo.pop()
+        for b in guards(one, {x: j for x in one.get("after", []) if (j := job_of(x)) is not None}):
+            if b["id"] not in seen:
+                seen.add(b["id"])
+                todo.append(b["spec"])
+    return seen
+
+
+def shown(jid: str, code: str) -> str:
+    """Job JID's commit and --ref commits, cut to 12 characters; its CODE when the store lost it."""
+    job = job_of(jid)
+    if job is None:
+        return " ".join(f"{k}={v[:12]}" if v else k[:12] for k, _, v in (x.partition("=") for x in code.split()))
+    refs = sorted(f"{k}={r['commit'][:12]}" for k, r in job["spec"].get("refs", {}).items())
+    return " ".join([str(job["spec"].get("commit") or "")[:12], *refs])
+
+
+def outsider(build: Json, lines: list[tuple[str, str]], allowed: Collection[str] = ()) -> str:
+    """Why the slot no longer holds BUILD's outputs, from its stamp LINES: no line of BUILD, or a job
+    since its last line that is neither of its chain (at its code, reaching it through same-code
+    builds) nor ALLOWED (the asking job's own ancestry). "" when the slot holds them."""
     mine = [i for i, (x, _) in enumerate(lines) if x == build["id"]]
     if not mine:
         return "the slot holds no stamp of it (it never stamped there, or the slot was removed, made again or trimmed)"
     code = slot_code(build["spec"])
     for jid, at in lines[mine[-1] + 1 :]:
+        if jid in allowed:
+            continue
         if at == code:
-            d = jobs_dir() / jid
-            x = load_job(d) if (d / "spec.json").exists() else None
-            if x is not None and build["id"] in x["spec"].get("after", []):
+            x = job_of(jid)
+            if x is not None and build["id"] in ancestry(x["spec"]):
                 continue
-            return f"{jid} at {short_code(at)} ran since, outside its chain"
-        return f"{jid} at {short_code(at)} ran since"
+            return f"{jid} at {shown(jid, at)} ran since, outside its chain"
+        return f"{jid} at {shown(jid, at)} ran since"
     return ""
 
 
 def slot_moved(spec: Json, lines: list[tuple[str, str]]) -> str:
     """Why a job must not run on its slot, stamped with LINES: a build it runs on (guards) whose outputs
-    the slot no longer holds. "" when it holds them all, or the job runs on none."""
+    the slot no longer holds for it. "" when it holds them all, or the job runs on none."""
     after = spec.get("after", [])
-    found = {x: load_job(jobs_dir() / x) for x in after if (jobs_dir() / x / "spec.json").exists()}
-    for b in guards(spec, found):
-        why = outsider(b, lines)
+    mine = ancestry(spec)
+    for b in guards(spec, {x: j for x in after if (j := job_of(x)) is not None}):
+        why = outsider(b, lines, mine)
         if why:
-            return f"slot moved: built at {short_code(slot_code(b['spec']))} by {b['id']}; {why}"
+            return f"slot moved: built at {shown(b['id'], slot_code(b['spec']))} by {b['id']}; {why}"
     return ""
 
 

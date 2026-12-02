@@ -1,7 +1,7 @@
 """A slot job runs on its own code's build: the slot's stamp (`NAME.commit`, a line per job the runner
-starts there), the worker's order (a slot's build's dependents first), the runner's backstop for a job
-whose build the slot no longer holds, and its remedy (reuse, the worker's one rerun, `job rerun`).
-The lifecycle table is in the slot-commit journal."""
+starts there), the runner's backstop for a job whose build the slot no longer holds, its remedy
+(reuse and `job rerun S`), and the worker's tie-break (a slot's guarded dependents first within a
+priority). The lifecycle table is in the slot-commit journal."""
 
 from __future__ import annotations
 
@@ -80,21 +80,29 @@ class Order(unittest.TestCase):
         self.assertEqual(self.started(build, running, mutant), [])
         self.assertEqual(self.simulate(build, suite, mutant)[0][:2], [[suite["id"]], [mutant["id"]]])
 
-    def test_a1_same_code_other_env_and_a_consumer_at_other_code_go_after_the_chain(self) -> None:
-        """C4: J at B's code with other settings, outside the chain and shorter, starts after S. C3: S at C
-        runs after B built at C3 (ordered, not guarded); M at C2 shorter starts after S."""
+    def test_a1_priority_aging_and_other_code_keep_the_queues_order(self) -> None:
+        """The tie-break ranks only the same-code dependents of the slot's latest build, within a priority:
+        C4's same-code job with other settings goes after S; a consumer at other code (C3), a landing
+        check (priority 3) and an aged job keep the queue's order, as at main (N7)."""
         build = job(1, "done", env={"MODE": "a"})
         suite = job(2, "queued", minutes=15, after=("000001",), env={"MODE": "a"})
         other = job(3, "queued", minutes=1, env={"MODE": "b"})
         self.assertEqual(self.started(build, suite, other), [suite["id"]])
+        consumer = job(2, "queued", C, minutes=15, after=("000001",))
         build = job(1, "done", C3)
-        suite = job(2, "queued", C, minutes=15, after=("000001",))
         mutant = job(3, "queued", C2, minutes=1)
-        self.assertEqual(self.started(build, suite, mutant), [suite["id"]])
+        self.assertEqual(self.started(build, consumer, mutant), [mutant["id"]])
+        build = job(1, "done")
+        suite = job(2, "queued", minutes=15, after=("000001",))
+        landing = job(3, "queued", C2, minutes=30, priority=3)
+        self.assertEqual(self.started(build, suite, landing), [landing["id"]])
+        aged = job(3, "queued", C2, minutes=30)
+        aged["spec"]["submitted"] = NOW - 7200
+        self.assertEqual(self.started(build, suite, aged), [aged["id"]])
 
-    def test_a1_the_latest_builds_dependents_go_first_and_its_code_first(self) -> None:
-        """Two passed builds in a slot: the later one's dependents first, at its code before other code; a
-        job after no build keeps its place behind them."""
+    def test_a1_the_latest_builds_same_code_dependents_go_first(self) -> None:
+        """Two passed builds in a slot: the later one's same-code dependent first; the rest keep the queue's
+        order (shortest first), a dependent at other code included."""
         old = job(1, "done")
         new = job(2, "done", C2)
         on_old = job(3, "queued", minutes=1, after=("000001",))
@@ -103,7 +111,7 @@ class Order(unittest.TestCase):
         free = job(6, "queued", C3, minutes=1)
         starts, _ = self.simulate(old, new, on_old, other_code, on_new, free)
         self.assertEqual(
-            [s for s in starts if s][:4], [[on_new["id"]], [other_code["id"]], [on_old["id"]], [free["id"]]]
+            [s for s in starts if s][:4], [[on_new["id"]], [on_old["id"]], [free["id"]], [other_code["id"]]]
         )
 
     def test_a3_nothing_hangs(self) -> None:
@@ -192,12 +200,13 @@ class Slot(CampaignCase):
     def wait(self, *ids: str) -> None:
         self.run_cli(self.home, "wait", *ids, "--timeout", "90", timeout=120)
 
-    def rerun_of(self, jid: str) -> str:
-        """The worker's rerun of JID, named in its note, once it ended."""
-        self.wait_until(lambda: "rerun as" in str(self.job(jid).get("note")), timeout=60)
-        again = re.findall(r"rerun as (\S+)", self.job(jid)["note"])[-1]
-        self.wait(again)
-        return again
+    def rerun(self, *args: str) -> tuple[dict[str, str], str]:
+        """`campaign job rerun ARGS`, waited for: each rerun job's new id by its old, and the output."""
+        r = self.run_cli(self.home, "job", "rerun", *args)
+        new = {old: jid for jid, old in re.findall(r"^(\S+?)(?: \(reused\))?: (\S+) at ", r.out, re.M)}
+        self.assertTrue(new, r.text)
+        self.wait(*new.values())
+        return new, r.text
 
     def moved(self, jid: str, cause: str) -> None:
         """JID ended 125 for CAUSE, its command never ran, its log names the remedy."""
@@ -205,7 +214,7 @@ class Slot(CampaignCase):
         self.assertEqual((s["state"], s["exit"]), ("failed", 125), self.log(jid))
         self.assertTrue(s["note"].startswith(cause), s["note"])
         self.assertIn(f"campaign: {cause}", self.log(jid))
-        self.assertIn("The command did not run: `campaign job rerun", self.log(jid))
+        self.assertIn(f"The command did not run: `campaign job rerun {jid}`", self.log(jid))
         self.assertNotIn(jid, self.ran())
         self.assertFalse((self.root / "jobs" / jid / "a1" / "began").exists())
         self.assertFalse((self.root / "jobs" / jid / "a1" / "exit").exists())
@@ -227,11 +236,12 @@ class Stamp(Slot):
         self.assertGreaterEqual(m["started"], s["ended"])
         self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {build} (1 kept)", self.log(suite))
         self.assertIn(f"campaign: slot s stamped at {self.c[:12]} by {suite} (2 kept)", self.log(mutant))
-        self.assertEqual(self.stamp.read_text(), f"{build} {self.c}\n{suite} {self.c}\n{mutant} {self.c2}\n")
+        self.assertEqual(self.lines(), [build, suite, mutant])
 
-    def test_a2_a_job_at_other_code_between_ends_it_125_and_the_workers_rerun_passes(self) -> None:
+    def test_a2_a_job_at_other_code_between_ends_it_125_and_job_rerun_passes(self) -> None:
         """M at C' (--sync, past the worker's order) takes the slot between B and S: S ends 125 and never
-        runs its command; the worker queues B again and S after it once, and that rerun passes."""
+        runs its command, nothing reruns on its own, and `job rerun S`, the log's remedy, rebuilds B and
+        passes."""
         go, blocker = self.gate("go")
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
@@ -239,12 +249,11 @@ class Stamp(Slot):
         go.touch()
         self.wait(blocker, suite)
         self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
-        again = self.rerun_of(suite)
-        self.assertEqual(self.job(again)["state"], "done", self.log(again))
-        rebuilt = [x for x in self.spec(again)["after"] if x != blocker]
-        self.assertEqual(len(rebuilt), 1)
-        self.assertNotEqual(rebuilt[0], build)
-        self.assertEqual(self.lines()[-2:], [rebuilt[0], again])
+        self.assertEqual(self.lines()[-1], mutant)
+        new, out = self.rerun("--commit", self.c, suite)
+        self.assertEqual(sorted(new), sorted([build, suite]), out)
+        self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
+        self.assertEqual(self.lines()[-2:], [new[build], new[suite]])
 
     def test_a2_the_slot_back_at_the_builds_code_after_other_code_still_ends_it_125(self) -> None:
         """C, then C', then C again: the slot holds C, but not B's outputs."""
@@ -272,7 +281,6 @@ class Stamp(Slot):
         )
         self.moved(suite, cause)
         self.assertEqual(self.job(sibling)["state"], "done")
-        self.rerun_of(suite)  # the worker's rerun, out of the slot before the next chain
         go2, blocker2 = self.gate("go2")
         build2 = self.run_in(self.c, self.BUILD, "--sync", "--force")
         suite2 = self.run_in(self.c, self.SUITE, "--after", f"{build2},{blocker2}")
@@ -280,6 +288,40 @@ class Stamp(Slot):
         go2.touch()
         self.wait(blocker2, suite2)
         self.assertEqual(self.job(suite2)["state"], "done", self.log(suite2))
+
+    def test_a2_two_unchained_builds_at_one_code(self) -> None:
+        """C8: S --after A and B, two builds at its code that are not chained, runs on both (S's own
+        ancestry ran since A); T --after A alone, with B between, ends 125."""
+        go, blocker = self.gate("go")
+        first = self.run_in(self.c, f"{self.BUILD}; true first", "--sync")
+        second = self.run_in(self.c, f"{self.BUILD}; true second", "--sync")
+        both = self.run_in(self.c, self.SUITE, "--after", f"{first},{second},{blocker}")
+        alone = self.run_in(self.c, f"{self.SUITE}; true alone", "--after", f"{first},{blocker}")
+        go.touch()
+        self.wait(blocker, both, alone)
+        self.assertEqual(self.job(both)["state"], "done", self.log(both))
+        cause = f"slot moved: built at {self.c[:12]} by {first}; {second} at {self.c[:12]} ran since, outside its chain"
+        self.moved(alone, cause)
+
+    def test_a2_a_campaign_only_commit_is_the_same_code(self) -> None:
+        """C7: S at R, a commit that changes only .campaign/, --after B at C is at B's code (one key with
+        reuse): a job at other code between ends it 125, and `job rerun S` passes."""
+        self.git(self.home, "checkout", "-q", "--detach", self.c)
+        record = self.commit(self.home, {".campaign/note.md": "a journal line\n"}, "a record only")
+        self.git(self.home, "checkout", "-q", "main")
+        go, blocker = self.gate("go")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        self.assertEqual(self.run_in(record, self.BUILD), build)  # reuse: the same code
+        suite = self.run_in(
+            record, f'{self.SUITE} || test "$(head -1 out.txt)" = {self.c}', "--after", f"{build},{blocker}"
+        )
+        mutant = self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
+        go.touch()
+        self.wait(blocker, suite)
+        self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
+        new, out = self.rerun("--commit", record, suite)
+        self.assertIn(build, new, out)
+        self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
 
     def test_a2_another_campaigns_job_on_a_named_slot_ends_it_125(self) -> None:
         """A job from outside this campaign (a clone of its repository) on the same named --slot, at other
@@ -341,7 +383,7 @@ class Stamp(Slot):
         again (its checkout gone) drops a stamp left behind: a job guarded by an old build ends 125, and
         its rerun passes on a fresh build."""
         build = self.run_in(self.c, self.BUILD, "--sync")
-        self.assertEqual(self.stamp.read_text(), f"{build} {self.c}\n")
+        self.assertEqual(self.lines(), [build])
         module = campaign_module()
         with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
             self.assertTrue(module.drop_slot(self.slot))
@@ -349,7 +391,8 @@ class Stamp(Slot):
         late = self.run_in(self.c, self.SUITE, "--after", build, "--sync")
         self.moved(late, f"slot moved: built at {self.c[:12]} by {build}; the slot holds no stamp of it")
         self.assertIn("campaign: slot s not stamped", self.log(late))
-        self.assertEqual(self.job(self.rerun_of(late))["state"], "done")
+        new, out = self.rerun("--commit", self.c, late)
+        self.assertEqual(self.job(new[late])["state"], "done", out)
         rebuilt = self.run_in(self.c, f"{self.BUILD}; true rebuilt", "--sync")
         shutil.rmtree(self.slot)  # removed by hand, its stamp left: the runner makes the slot again
         self.git(self.home, "worktree", "prune")
@@ -433,8 +476,8 @@ class Remedy(Slot):
         self.wait(fresh)
 
     def test_a3_the_logs_remedy_passes_at_the_head(self) -> None:
-        """B and S at the head, a mutant on no branch between them: S ends 125, and `job rerun B S`, the
-        log's remedy, passes on a fresh build (with the worker's own rerun done first, or not)."""
+        """B and S at the head, a mutant on no branch between them: S ends 125, and `job rerun S`, the log's
+        remedy, passes on a fresh build."""
         self.git(self.home, "checkout", "-q", "--detach")
         mutant = self.commit(self.home, {"app.py": "print(3)\n"}, "the mutant, on no branch")
         self.git(self.home, "checkout", "-q", "main")
@@ -442,37 +485,55 @@ class Remedy(Slot):
         self.run_in(mutant, f"{self.BUILD}; true mutant", "--sync")
         suite = self.run_in(self.c2, self.SUITE, "--after", build, "--sync")
         self.assertEqual(self.job(suite)["exit"], 125)
-        self.rerun_of(suite)
-        self.run_in(mutant, f"{self.BUILD}; true mutant again", "--sync", "--force")
-        r = self.run_cli(self.home, "job", "rerun", build, suite)
-        ids = re.findall(r"^(\d{6}-\d{6}-[0-9a-f]{6})", r.out, re.M)
-        self.assertEqual(len(ids), 2, r.text)
-        self.assertNotEqual(ids[0], build, r.text)
-        self.wait(*ids)
-        self.assertEqual(self.job(ids[1])["state"], "done", self.log(ids[1]))
+        new, out = self.rerun(suite)
+        self.assertNotEqual(new.get(build, build), build, out)
+        self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
 
-    def test_a3_the_workers_rerun_runs_once(self) -> None:
-        """A backstop 125 of the worker's own rerun stays: its note says so and nothing is queued again."""
+    def test_a3_job_rerun_rebuilds_a_two_level_chain(self) -> None:
+        """C12: B1, B2 --after B1, S --after B2, all at C, a job at other code between B2 and S: `job rerun S`
+        reruns B1, B2 and S, each afresh, and S passes."""
         go, blocker = self.gate("go")
-        build = self.run_in(self.c, self.BUILD, "--sync")
-        suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
+        one = self.run_in(self.c, f"{self.BUILD}; true one", "--sync")
+        two = self.run_in(self.c, f"{self.BUILD}; true two", "--sync", "--after", one)
+        suite = self.run_in(self.c, self.SUITE, "--after", f"{two},{blocker}")
         self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
-        module = campaign_module()
-        jobs = self.root / "jobs"
-        first = jobs / "261201-000000-cccccc"  # the job SUITE is the worker's rerun of
-        first.mkdir()
-        (first / "spec.json").write_text((jobs / suite / "spec.json").read_text())
-        (first / "state.json").write_text(
-            json.dumps({"state": "failed", "exit": 125, "note": f"slot moved: x; rerun as {suite}"})
-        )
         go.touch()
         self.wait(blocker, suite)
-        self.wait_until(lambda: "one rerun" in str(self.job(suite).get("note")))
         self.assertEqual(self.job(suite)["exit"], 125)
-        self.assertNotIn("rerun as", self.job(suite)["note"])
-        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(jobs)}):
-            after = [j["id"] for j in module.all_jobs() if blocker in j["spec"].get("after", [])]
-        self.assertEqual(sorted(after), sorted([first.name, suite]))
+        new, out = self.rerun("--commit", self.c, suite)
+        self.assertEqual(sorted(new), sorted([one, two, suite]), out)
+        self.assertEqual(self.spec(new[two])["after"], [new[one]])
+        self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
+
+    def test_a3_a_build_from_another_checkout_is_never_returned(self) -> None:
+        """C6: the same build run in its own checkout (no slot, --force) never stands for slot s's build:
+        `job rerun S` builds in slot s, and a --fails-without job's rerun there is no kill."""
+        go, blocker = self.gate("go")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        elsewhere = self.submit(self.home, "--commit", self.c, "--sync", "--force", "--", self.BUILD)
+        self.assertNotEqual(elsewhere, build)
+        suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
+        self.run_in(self.c2, f"{self.BUILD}; true mutant", "--sync")
+        go.touch()
+        self.wait(blocker, suite)
+        self.assertEqual(self.job(suite)["exit"], 125)
+        new, out = self.rerun("--commit", self.c, suite)
+        self.assertNotIn(new[build], (build, elsewhere), out)
+        self.assertEqual(self.spec(new[build])["slot"], "s")
+        self.assertEqual(self.job(new[suite])["state"], "done", self.log(new[suite]))
+        self.assertEqual(self.run_in(self.c, self.BUILD), new[build])  # the slot's own build, held: reused
+
+    def test_a3_an_exact_twin_on_another_build_is_not_returned(self) -> None:
+        """C11: S0 at C ran --after a build at other code and passed; S, the same command at C --after B at
+        C, runs anew on B's outputs rather than return S0 (any platform: an exact twin, not a read twin)."""
+        check = 'echo "$JOB_ID" >> ran.txt; head -1 out.txt > "$JOB_OUT/saw"'
+        other = self.run_in(self.c2, self.BUILD, "--sync")
+        first = self.run_in(self.c, check, "--after", other, "--sync")
+        self.assertEqual(self.job(first)["state"], "done")
+        build = self.run_in(self.c, self.BUILD, "--sync")
+        again = self.run_in(self.c, check, "--after", build, "--sync")
+        self.assertNotEqual(again, first)
+        self.assertIn(again, self.ran())
 
     def test_a3_rerun_to_new_code_rebuilds_its_slot_build(self) -> None:
         """B and S at C, then main moves to C': `job rerun S` moves S to C' and its slot build B with it, so S
@@ -480,13 +541,11 @@ class Remedy(Slot):
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", build, "--sync")
         self.assertEqual(self.job(suite)["state"], "done")
-        r = self.run_cli(self.home, "job", "rerun", suite)
-        self.assertIn(f"rerunning {build} too: {suite} moves to new code and runs on that slot build", r.out, r.text)
-        new = dict((old, jid) for jid, old in re.findall(r"^(\S+?)(?: \(reused\))?: (\S+) at ", r.out, re.M))
-        self.assertEqual(sorted(new), sorted([build, suite]), r.text)
-        self.assertNotIn("(reused)", r.out)  # with reads recorded (strace), the old suite is a read twin
+        new, out = self.rerun(suite)
+        self.assertIn(f"rerunning {build} too, the slot build {suite} runs on: it moves to new code", out)
+        self.assertEqual(sorted(new), sorted([build, suite]), out)
+        self.assertNotIn("(reused)", out)  # with reads recorded (strace), the old suite is a read twin
         ids = [new[build], new[suite]]
-        self.wait(*ids)
         b, s = self.spec(ids[0]), self.spec(ids[1])
         self.assertEqual((b["commit"], s["commit"], s["after"]), (self.c2, self.c2, [ids[0]]))
         self.assertEqual(self.job(ids[1])["state"], "done", self.log(ids[1]))

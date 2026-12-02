@@ -54,7 +54,7 @@ from .jobs import (
     finish,
     load_job,
     read_stamp,
-    short_code,
+    shown,
     slot_code,
     slot_moved,
     slot_of,
@@ -63,7 +63,7 @@ from .jobs import (
 )
 from .mirrors import mirror_env, mirror_pins
 from .repo import _listed, rev
-from .reuse import STRACE_ARGS, record_reads, rerun_moved, save_reads, tracer
+from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
 TREE_DEPTH = 3  # slot/ref-x/.deps/y-subbuild: how far down a slot's build trees are looked for
 
@@ -297,12 +297,13 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
     moved = slot_moved(spec, lines)
     with open(log, "a") as note:
         last = (
-            f"stamped at {short_code(lines[-1][1])} by {lines[-1][0]} ({len(lines)} kept)" if lines else "not stamped"
+            f"stamped at {shown(lines[-1][0], lines[-1][1])} by {lines[-1][0]} ({len(lines)} kept)"
+            if lines
+            else "not stamped"
         )
         print(f"campaign: slot {slot} {last}", file=note)
-        if moved:
-            builds = " ".join(b for b in spec.get("after", []) if b in moved)
-            print(f"campaign: {moved}. The command did not run: `campaign job rerun {builds} {jid}`", file=note)
+        if moved:  # `job rerun` takes the job's stale same-slot ancestry with it, each build afresh
+            print(f"campaign: {moved}. The command did not run: `campaign job rerun {jid}`", file=note)
     if not moved:
         write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
     return moved
@@ -572,8 +573,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     moved = restamp(spec, d.name, ad / "log") if slot_of(spec) else ""
     if moved:  # never a result, a --fails-without job's included: its command did not run
         release(spec, d)
-        if finish(job, 125, "failed", moved, fence=me) and rerun_moved(load_job(d)):
-            ensure_worker()
+        finish(job, 125, "failed", moved, fence=me)
         with contextlib.suppress(CampaignError, OSError):
             drop_quest_slot(spec)
         return 0
