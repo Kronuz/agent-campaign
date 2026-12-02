@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
 import time
+import unittest
 from pathlib import Path
 from typing import Any
 
-from harness import CampaignCase
+from harness import CampaignCase, scratch
 
 
 class Campaigns(CampaignCase):
@@ -104,10 +112,15 @@ class Campaigns(CampaignCase):
     def test_short_light_work_fills_an_overdue_drains_lull(self) -> None:
         """Past its wait, a drain still lets a light job start that ends before the running ones."""
         self.env.update(CAMPAIGN_LIGHT_JOBS="2", CAMPAIGN_DRAIN_WAIT="0", CAMPAIGN_DRAIN_SLACK="0")
-        ours = self.submit(self.home, "--level", "light", "--force", "--minutes", "5", "--", "sleep 8")
+        go = self.root / "go"  # ours runs until the short job has started, however slow submits are
+        ours = self.submit(
+            self.home, "--level", "light", "--force", "--minutes", "5", "--", f"while [ ! -e {go} ]; do sleep 0.1; done"
+        )
         self.wait_until(lambda: self.job(ours)["state"] == "running")
         ab = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--", "true")
         short = self.submit(self.other, "--level", "light", "--minutes", "1", "--", "true")
+        self.wait_until(lambda: "started" in self.job(short), timeout=120)  # in the lull, with ours running
+        go.touch()
         self.ok(self.home, "wait", ours, ab, "--timeout", "60", timeout=90)
         self.ok(self.other, "wait", short, "--timeout", "60", timeout=90)
         self.assertLess(self.job(short)["started"], self.job(ab)["started"], "the lull went unused")
@@ -130,12 +143,17 @@ class Campaigns(CampaignCase):
 
     def test_drains_and_light_work_take_turns(self) -> None:
         """With no drain turn, queued light work runs after a drain before the next drain's wait is up."""
-        self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT="5", CAMPAIGN_DRAIN_TURN="0")
-        ours = self.submit(self.home, "--level", "light", "--force", "--", "sleep 8")
+        wait = 20  # the next drain's wait: light work runs inside it, however late a slow host starts it
+        self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT=str(wait), CAMPAIGN_DRAIN_TURN="0")
+        go = self.root / "go"  # ours holds the slot until the first drain is overdue, however slow submits are
+        ours = self.submit(self.home, "--level", "light", "--force", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
         self.wait_until(lambda: self.job(ours)["state"] == "running")
         first = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--", "true")
         second = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--force", "--", "true")
         theirs = self.submit(self.other, "--level", "light", "--", "true")
+        queued = json.loads((self.root / "jobs" / first / "spec.json").read_text())["submitted"]
+        time.sleep(max(queued + wait + 1 - time.time(), 0))
+        go.touch()
         self.ok(self.home, "wait", ours, first, second, "--timeout", "90", timeout=120)
         self.ok(self.other, "wait", theirs, "--timeout", "90", timeout=120)
         self.assertLess(self.job(first)["started"], self.job(theirs)["started"], "the overdue drain went first")
@@ -670,3 +688,46 @@ class QueueHealth(CampaignCase):
         tight = {"what": "demo check suite at 0000000000ff", "campaign": ident, "minutes": 30}
         self.fake("261110-000009-aaaaaa", "light", "queued", now - m, tight)
         self.assertNotIn("demo check suite: --minutes", self.ok(self.home, "check").out)
+
+
+class RunnerNamesFailures(unittest.TestCase):
+    """tests/run.py names a failing test the moment it ends, so a run stopped at its deadline shows it."""
+
+    def test_a_failing_test_is_named_while_a_slow_one_still_runs(self) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=scratch())
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        shutil.copy(Path(__file__).with_name("run.py"), root / "run.py")
+        pid = root / "slow.pid"
+        (root / "test_broken.py").write_text(
+            "import unittest\n\nclass Broken(unittest.TestCase):\n    def test_fails(self):\n        self.fail('boom')\n"
+        )
+        (root / "test_slow.py").write_text(
+            "import os, time, unittest\n\nclass Slow(unittest.TestCase):\n    def test_waits(self):\n"
+            f"        open({str(pid)!r}, 'w').write(str(os.getpid()))\n        time.sleep(300)\n"
+        )
+        out = root / "out"
+        with out.open("w") as fh:
+            run = subprocess.Popen(
+                [sys.executable, str(root / "run.py"), "-j", "2"],
+                cwd=root,
+                stdin=subprocess.DEVNULL,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        try:
+            end = time.time() + 120  # a deadline for a named failure; starved Python starts take tens of seconds
+            while time.time() < end and not (pid.exists() and "FAIL: test_broken" in out.read_text()):
+                time.sleep(0.2)
+            named = out.read_text()
+            running = run.poll() is None
+        finally:
+            os.killpg(run.pid, signal.SIGKILL)  # the deadline that stops the run
+            run.wait()
+            if pid.exists():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pid.read_text()), signal.SIGKILL)
+        self.assertIn("FAIL: test_broken.Broken.test_fails", named, "the failure was not named before the stop")
+        self.assertTrue(running, "run.py ended before the slow test: the failure was named by the end report")
+        self.assertNotIn("Ran ", named, "the end report came before the stop")

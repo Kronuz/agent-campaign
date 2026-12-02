@@ -227,14 +227,15 @@ class LeadDriver(CampaignCase):
         gh.chmod(0o755)
         self.journal("oncl", "waiting on CI")
         self.started("drain", files="drain.py")
-        blocker = self.submit(self.home, "--", "sleep", "30")
+        go = self.root / "go"  # the blocker runs until the wait has returned: it never ends inside it
+        self.addCleanup(go.touch)
+        blocker = self.submit(self.home, "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
         self.submit(self.wt("drain"), "--quest", "drain", "--level", "exclusive", "--after", blocker, "--", "true")
         self.journal("drain", "waiting on jobs: the exclusive timing")
         self.ok(self.home, "new", "third", "--title", "t", "--risk", "low", "--files", "third.py")
         self.started("fourth", files="fourth.py")
-        start = time.time()
         out = self.ok(self.home, "wait", "--commits", "--timeout", "60").out
-        self.assertLess(time.time() - start, 20, "the wait waited on the jobs and CI")  # they take 30 s and more
+        self.assertNotEqual(self.job(blocker)["state"], "done", "the wait returned only once the job ended")
         items = self.todo(out)
         self.assertIn("todo: start third: launchable: `campaign start third`", items)
         self.assertTrue(any(x.startswith("todo: resume fourth: nothing moved it") for x in items), out)
