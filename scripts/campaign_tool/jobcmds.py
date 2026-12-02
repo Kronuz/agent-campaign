@@ -508,11 +508,12 @@ def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
 
 def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
     """Adds to FOUND and SPECS the slot builds JID runs on (`guards`), when its rerun moves it to new code,
-    and theirs in turn: on the old build's outputs it would run on other code's binaries."""
+    and theirs in turn: on the old build's outputs it would run on other code's binaries. A build that has
+    not passed gave it nothing to run on."""
     if slot_code(rerun_aim(c, specs[jid], at, found)[0]) == slot_code(specs[jid]):
         return
     after = {x: resolve_job(x) for x in specs[jid].get("after", []) if x not in found}
-    for b in guards(specs[jid], after):
+    for b in (x for x in guards(specs[jid], after) if x["state"].get("state") == "done"):
         found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
         print(f"rerunning {b['id']} too: {jid} moves to new code and runs on that slot build")
         builds(b["id"], found, specs, c, at)

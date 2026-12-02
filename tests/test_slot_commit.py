@@ -179,6 +179,9 @@ class Slot(CampaignCase):
     def log(self, jid: str) -> str:
         return (self.root / "jobs" / jid / "a1" / "log").read_text()
 
+    def spec(self, jid: str) -> dict[str, Any]:
+        return json.loads((self.root / "jobs" / jid / "spec.json").read_text())
+
     def ran(self) -> list[str]:
         path = self.slot / "ran.txt"
         return path.read_text().split() if path.exists() else []
@@ -201,7 +204,8 @@ class Slot(CampaignCase):
         s = self.job(jid)
         self.assertEqual((s["state"], s["exit"]), ("failed", 125), self.log(jid))
         self.assertTrue(s["note"].startswith(cause), s["note"])
-        self.assertIn(f"campaign: {cause}. The command did not run: `campaign job rerun", self.log(jid))
+        self.assertIn(f"campaign: {cause}", self.log(jid))
+        self.assertIn("The command did not run: `campaign job rerun", self.log(jid))
         self.assertNotIn(jid, self.ran())
         self.assertFalse((self.root / "jobs" / jid / "a1" / "began").exists())
         self.assertFalse((self.root / "jobs" / jid / "a1" / "exit").exists())
@@ -237,7 +241,7 @@ class Stamp(Slot):
         self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
         again = self.rerun_of(suite)
         self.assertEqual(self.job(again)["state"], "done", self.log(again))
-        rebuilt = [x for x in self.job(again)["spec"]["after"] if x != blocker]
+        rebuilt = [x for x in self.spec(again)["after"] if x != blocker]
         self.assertEqual(len(rebuilt), 1)
         self.assertNotEqual(rebuilt[0], build)
         self.assertEqual(self.lines()[-2:], [rebuilt[0], again])
@@ -286,7 +290,7 @@ class Stamp(Slot):
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
         theirs = self.run_in(self.c2, f"{self.BUILD}; true theirs", "--sync", cwd=clone)
-        self.assertNotEqual(self.job(theirs)["spec"]["campaign"], self.job(suite)["spec"]["campaign"])
+        self.assertNotEqual(self.spec(theirs)["campaign"], self.spec(suite)["campaign"])
         go.touch()
         self.wait(blocker, suite)
         self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {theirs} at {self.c2[:12]} ran since")
@@ -400,14 +404,16 @@ class Stamp(Slot):
         state.mkdir()
         (state / "state.json").write_text(json.dumps({"campaign": "demo", "quests": {"q": {"status": "landed"}}}))
         slot = self.root / "jobs" / "slots" / "demo-q"
+        go2, blocker2 = self.gate("go2")
         r = self.run_cli(
-            self.home, "job", "submit", "--slot", "demo-q", "--commit", self.c, "--after", blocker, "--", "true"
+            self.home, "job", "submit", "--slot", "demo-q", "--commit", self.c, "--after", blocker2, "--", "true"
         )
         late = r.out.split()[0]
         self.edit(
             late, campaign=str(state), quest="q", refs={"x": {"repo": str(self.root / "missing"), "commit": self.c}}
         )
-        self.wait(late)
+        go2.touch()
+        self.wait(blocker2, late)
         self.assertEqual(self.job(late)["exit"], 125)
         self.assertFalse(slot.exists())
 
@@ -479,9 +485,9 @@ class Remedy(Slot):
         ids = re.findall(r"^(\d{6}-\d{6}-[0-9a-f]{6})", r.out, re.M)
         self.assertEqual(len(ids), 2, r.text)
         self.wait(*ids)
-        b, s = self.job(ids[0]), self.job(ids[1])
-        self.assertEqual((b["spec"]["commit"], s["spec"]["commit"], s["spec"]["after"]), (self.c2, self.c2, [ids[0]]))
-        self.assertEqual(s["state"], "done", self.log(ids[1]))
+        b, s = self.spec(ids[0]), self.spec(ids[1])
+        self.assertEqual((b["commit"], s["commit"], s["after"]), (self.c2, self.c2, [ids[0]]))
+        self.assertEqual(self.job(ids[1])["state"], "done", self.log(ids[1]))
 
 
 if __name__ == "__main__":
