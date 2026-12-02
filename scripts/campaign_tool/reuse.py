@@ -284,7 +284,7 @@ def submit(spec: Json, force: bool = False, exact: bool = False) -> tuple[str, b
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
-    if twin is not None and not twin["state"].get("slimmed") and not stale_build(twin):
+    if twin is not None and not twin["state"].get("slimmed") and not stale_build(twin) and not other_build(spec, twin):
         return twin["id"], True
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
     d = jd / jid
@@ -314,6 +314,13 @@ def stale_build(job: Json) -> bool:
     if not any(slot_of(j["spec"]) == slot and job["id"] in j["spec"].get("after", []) for j in all_jobs()):
         return False
     return bool(outsider(job, read_stamp(slot)))
+
+
+def other_build(spec: Json, twin: Json) -> bool:
+    """Whether SPEC runs on a slot build (`guards`) TWIN did not run after: the twin's result came from
+    other outputs, whatever files it read (a suite `job rerun` moves to new code with its build)."""
+    found = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
+    return any(b["id"] not in twin["spec"].get("after", []) for b in guards(spec, found))
 
 
 SUBMITTED = ("key", "rkey", "submitted", "fingerprint", "path")  # what `submit` gives a job

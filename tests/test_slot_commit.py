@@ -482,8 +482,10 @@ class Remedy(Slot):
         self.assertEqual(self.job(suite)["state"], "done")
         r = self.run_cli(self.home, "job", "rerun", suite)
         self.assertIn(f"rerunning {build} too: {suite} moves to new code and runs on that slot build", r.out, r.text)
-        ids = re.findall(r"^(\d{6}-\d{6}-[0-9a-f]{6})", r.out, re.M)
-        self.assertEqual(len(ids), 2, r.text)
+        new = dict((old, jid) for jid, old in re.findall(r"^(\S+?)(?: \(reused\))?: (\S+) at ", r.out, re.M))
+        self.assertEqual(sorted(new), sorted([build, suite]), r.text)
+        self.assertNotIn("(reused)", r.out)  # with reads recorded (strace), the old suite is a read twin
+        ids = [new[build], new[suite]]
         self.wait(*ids)
         b, s = self.spec(ids[0]), self.spec(ids[1])
         self.assertEqual((b["commit"], s["commit"], s["after"]), (self.c2, self.c2, [ids[0]]))
