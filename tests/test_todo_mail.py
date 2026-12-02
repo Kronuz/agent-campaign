@@ -229,7 +229,8 @@ class TodoMail(CampaignCase):
         self.round_state("deep", f"ready for review at {head}")
         self.assertNotIn(review, self.ok(self.home, "status").out)
         jid = self.submit(self.wt("deep"), "--quest", "deep", "--for", "A1", "--", "python3 deep.py")
-        self.round_state("deep", f"waiting on jobs {jid}")
+        self.round_state("deep", f"waiting on jobs {jid}")  # N35: no item while the job it names runs
+        self.ok(self.home, "wait", jid, "--timeout", "60")
         self.assertIn(f"{review} waiting on jobs {jid}; then launch its", self.ok(self.home, "status").out)
 
     def test_a_reused_job_is_not_the_round(self) -> None:

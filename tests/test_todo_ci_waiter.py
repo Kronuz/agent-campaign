@@ -206,6 +206,7 @@ class CiWaiter(CampaignCase):
         self.assertNotIn("no CI runs for this commit", out)
 
     def test_a_named_run_queued_for_hours_is_a_resume_item(self) -> None:
+        (self.root / "gh-suites").write_text('{"check_suites": []}\n')  # the head's own CI is not running
         self.lib_quest("flakes")
         view: dict[str, Any] = {"status": "queued", "conclusion": None, "createdAt": "2026-01-01T00:00:00Z", "jobs": []}
         (self.root / "gh-view-44989408833").write_text(json.dumps(view) + "\n")
@@ -333,7 +334,7 @@ class OneRule(CampaignCase):
         self.ok(self.home, "wait", first, "--timeout", "60")
         self.assertEqual(self.in_process("deep"), self.todo(self.ok(self.home, "status").out, "deep"))
         self.commit(self.wt("deep"), {"deep.py": "x = 2\n"})  # new code: a new round, new jobs
-        self.state_line("deep", "ready for review")
+        self.state_line("deep", "ready for review (round 2)")
         again = self.submit(self.wt("deep"), "--quest", "deep", "--for", "A1", "--", "true")
         self.verified("deep")
         self.ok(self.home, "wait", again, "--timeout", "60")
@@ -386,7 +387,7 @@ class OneRule(CampaignCase):
         self.look(7500)
         again = self.mails("slow")
         self.assertEqual(len(again), 2, again)
-        self.assertIn("todo: resume slow (nothing moved it", again[-1]["text"])
+        self.assertRegex(again[-1]["text"], r"todo: resume slow \(nothing moved it[^;]*: working; new\)")
 
 
 class Notes(CampaignCase):

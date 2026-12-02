@@ -105,7 +105,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             continue
         missing = gaps[k] if k in gaps else landing_gaps(c, k, rev(repo, p["branch"]), final=True, ci=True, jobs=jobs)
         state, hold = committed_state(c, k), iterating(c, k)  # the one State decision, as the hold reads it
-        if not missing and asks_landing(state_of(journal_text(c, k, p["branch"]))):
+        if not missing:
             items.append(item("land", k, f"land {k}: nothing keeps it from landing", f"campaign land {k}"))
         elif p["status"] == "active" and not hold and p["lenses"] and round_at_head(c, k, p, jobs):
             lenses = " and ".join(p["lenses"])
@@ -149,13 +149,6 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     return {"items": items, "flight": flight, "closed": closing}
 
 
-def asks_landing(state: str) -> bool:
-    """Whether a journal State asks for its quest to land once nothing keeps it: it ends a round
-    (ready for review, or waiting on jobs or CI that ended) or says ready or done; never working,
-    fixing or blocked."""
-    return ready(state) or bool(JOB_WAIT.match(state) or READY.match(state))
-
-
 def stamp(c: Campaign, pid: str) -> str:
     """Where quest PID stands: its status and its branches' heads (its own and its tasks', in its
     repository and in the home, where its journal is); "" before it starts. A closed item stays
@@ -169,14 +162,20 @@ def stamp(c: Campaign, pid: str) -> str:
     return " ".join(heads)
 
 
-def closed(c: Campaign) -> set[str]:
-    """The items the lead closed: the keys a to-do mail the lead closed (`message --close`) carried
-    when it went out, while their quest stands where it stood then (`stamp`)."""
-    tokens = {
+def closed_mail(c: Campaign) -> set[str]:
+    """The tokens of the to-do mails the lead closed (`message --close` keeps a message whole; one
+    the tool settled keeps only its id)."""
+    return {
         str(m["settles"]["todo"])
         for m in c.state.get("messages", [])
         if m.get("closed") and isinstance(m.get("settles"), dict) and m["settles"].get("todo")
     }
+
+
+def closed(c: Campaign) -> set[str]:
+    """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
+    while their quest stands where it stood then (`stamp`)."""
+    tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
     return {
         str(k)
@@ -310,6 +309,10 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
         items = [x for x in listed["items"] if x["kind"] != "slots"]  # advice, not work a quest waits on
         kept = {x["key"] for x in items} | set(listed["closed"])  # a closed item's record keeps it closed
         seen = {str(k): dict(v) for k, v in dict(rec.get("items") or {}).items() if k in kept}
+        reopened = closed_mail(c) if seen else set()
+        for x in items:  # back after the lead closed it: its quest moved (`closed`), so it is new
+            if seen.get(x["key"], {}).get("stamp") and seen[x["key"]].get("token") in reopened:
+                seen[x["key"]] = {"first": now}
         repeat = repeat_seconds()
         text = ""
         asks = {x["key"]: said(x) for x in items}

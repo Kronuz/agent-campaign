@@ -30,7 +30,7 @@ process: the worker and a long `wait --commits` see every job submitted since th
 | start Q | planned, needs met, file set free | |
 | unpark Q | blocked, its `until` met | |
 | merge Q--T | the task's own jobs passed at its head | the task is held |
-| land Q | no landing gap, and the State asks for it (ready for review, waiting on jobs or CI, done) | held; State working, fixing or blocked |
+| land Q | no landing gap (what `status` prints as "ready to land") | held |
 | review Q | active, has lenses, the round exists at the head (`round_at_head`) | held (State names live waiters); a hold (`iterating`) open |
 | finish Q | the lead's (`activity`), State ready, the hold closed; says `missing[0]` | held |
 | answer Q | the State waits on the lead | |
@@ -56,7 +56,9 @@ waiter moves it), **lead** (an item), **closed** (the lead closed the mail that 
 
 The stamp is the quest's branch heads (the quest's and its tasks', in its repository and the
 home, where the journal is) and its status, as recorded when the mail carrying the item went out.
-A closed item is the lead's answer; the tool never re-sends it while the quest stands still.
+A closed item is the lead's answer; the tool never re-sends it while the quest stands still. A
+quest not started has no branch to move, so its start and unpark items are never closed: closing
+their mail declines nothing (park the quest instead).
 
 ## Evidence text
 
