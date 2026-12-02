@@ -85,7 +85,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   lock (`NAME.lock`, an `flock` the kernel drops when the runner dies). `campaign verify` and every
   `job submit --quest` job use the quest's slot (`<campaign>-<quest>`, `@<repo>` in another
   repository) but for critical quests, `--slot`, `--fresh` and `--keep`: a job waits for it, so it
-  finds the quest's build, and a drain waiting for it blocks no one. Landing removes the quest's slots. A slot's `--ref NAME` checkouts live at `slot/ref-NAME`, one path for every job
+  finds the quest's build, and a drain waiting for it blocks no one. Landing removes the quest's slots. A slot
+  that is not a work tree git knows (its `.git` names an admin dir that is gone, as a killed `git worktree
+  add` leaves it, or that names another tree), or whose reset fails (what a killed add left), is made
+  again under its lock, its stamp with it, and the job's log says why; a registration a killed add left locked at a slot's path is replaced. A slot's `--ref NAME` checkouts live at `slot/ref-NAME`, one path for every job
   there and reset to the ref per job (a build dir configured from `$JOB_REF_NAME` stays valid);
   without a slot they live under the job's own directory. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
@@ -151,7 +154,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   pins, before the command), so clones hardlink it and work while GitHub is down. A `git` shim on
   `PATH` fills mirrors; `GIT_CONFIG_COUNT` rewrites their URLs for a cached git.
 - **Supervision.** Each attempt has a runner: the leader of its own process session, writing a
-  heartbeat every 15 s. The command runs under `quiet` at the job's level, which stops it at its
+  heartbeat every 15 s, through a slow checkout too (up to 30 minutes of its prepare, from the
+  slot's lock on). The command runs under `quiet` at the job's level, which stops it at its
   deadline; when the command ends, the runner kills every process left in its session, so helpers
   never outlive their job.
 

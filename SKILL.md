@@ -261,7 +261,7 @@ Each criterion names its test or other evidence, and landing reads it from the r
 
 | Criterion | Its evidence |
 |---|---|
-| `- A1 ...` (untagged) | a job tagged `--for A1` (or a later run of it), or the one gate check its text names (`` the `unit` check ``), passed at the quest's code; with `--fails-without` tags, one of those's test failed (exited nonzero) where the code its mutation reverts is unchanged since |
+| `- A1 ...` (untagged) | a job tagged `--for A1` (or a later run of it), or the one gate check its text names (`` the `unit` check ``), passed at the quest's code, and no run tagged for it, cited in its row or of that check failed at that code (exited nonzero, not 124-127): a passing rerun does not clear it, a commit that changes the code does, and only the lead's `land --waive JOB --reason R` passes it, recorded with the landing; with `--fails-without` tags, one of those's test failed (exited nonzero) where the code its mutation reverts is unchanged since |
 | `- A2 [artifact] ...` | a journal row naming a path committed in the quest's repository; with a quote (`` `path`: "text" ``), the text it holds |
 | `- A3 [decision] ...` | a journal row naming an id in `PLAN.md`'s Decisions table |
 | `- A4 [manual] ...` | a journal row saying who checked what; shown as manual, never as automated proof |

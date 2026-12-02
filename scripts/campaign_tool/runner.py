@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -66,6 +67,8 @@ from .repo import _listed, rev
 from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
 TREE_DEPTH = 3  # slot/ref-x/.deps/y-subbuild: how far down a slot's build trees are looked for
+# seconds a runner beats through its prepare from the slot's lock on; past it reap reads it as hung
+SETUP_LIMIT = float(os.environ.get("CAMPAIGN_SETUP_SECONDS", str(30 * 60)))
 
 
 def drop_slot(slot: Path) -> bool:
@@ -187,11 +190,13 @@ def kill_group(child: subprocess.Popen[bytes], beat: Path) -> None:
 
 
 def worktree_add(repo: Path, path: Path, commit: str, beat: Path | None = None) -> None:
+    """Checks out COMMIT at PATH, the runner's own: `-f -f` replaces a registration a killed add left
+    there, locked or not."""
     for attempt in range(10):
         if beat:
             beat.touch()
         p = subprocess.run(
-            ["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(path), commit],
+            ["git", "-C", str(repo), "worktree", "add", "-q", "-f", "-f", "--detach", str(path), commit],
             capture_output=True,
             text=True,
         )
@@ -203,8 +208,9 @@ def worktree_add(repo: Path, path: Path, commit: str, beat: Path | None = None) 
 
 
 def worktree_remove(repo: str, path: Path) -> None:
+    """Removes the runner's own checkout at PATH and its registration, locked by a killed add or not."""
     if path.exists():
-        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(path)], capture_output=True)
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "-f", "-f", str(path)], capture_output=True)
         shutil.rmtree(path, ignore_errors=True)
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
 
@@ -263,30 +269,92 @@ def slot_lock(slot: Path, beat: Path) -> None:
     _slot_locks[slot.name] = fh
 
 
-def prepare(spec: Json, d: Path) -> Path:
-    """The job's sources at its exact commits; the agent's own worktree is never used."""
-    if not spec.get("commit"):
-        checkout_refs(spec, d)
-        return Path(spec["cwd"])
-    repo = Path(spec["repo"])
-    if spec.get("slot"):
-        slot = jobs_dir() / "slots" / spec["slot"]
-        slot_lock(slot, d / "heartbeat")
-        if not (slot / ".git").exists():
-            stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
-            shutil.rmtree(slot, ignore_errors=True)
-            worktree_add(repo, slot, spec["commit"], d / "heartbeat")
+@contextlib.contextmanager
+def beating(beat: Path, limit: float | None = None) -> Iterator[None]:
+    """Touches BEAT every BEAT seconds while the block runs, for at most LIMIT: a slow step (a fresh
+    `git worktree add` on a loaded host) is the runner at work, never a dead runner for reap to kill
+    mid-add, which leaves the checkout naming a registration git's cleanup already deleted."""
+    done = threading.Event()
+
+    def run() -> None:
+        end = time.time() + (SETUP_LIMIT if limit is None else limit)
+        while not done.wait(BEAT) and time.time() < end:
+            with contextlib.suppress(OSError):
+                beat.touch()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def unregistered(tree: Path) -> str:
+    """Why checkout TREE is not a work tree git knows, or "" when it is: its `.git` names an admin dir
+    whose `gitdir` names that `.git` back. A killed `git worktree add` deletes the admin dir before
+    the tree, and the admin dir's name may since belong to another tree."""
+    dotgit = tree / ".git"
+    if dotgit.is_dir():
+        return ""
+    try:
+        admin = Path(dotgit.read_text().strip().removeprefix("gitdir:").strip())
+    except OSError:
+        return "it has no .git"
+    admin = admin if admin.is_absolute() else tree / admin
+    try:
+        back = Path((admin / "gitdir").read_text().strip())
+    except OSError:
+        return f"its .git names {admin}, which {'has no gitdir' if admin.is_dir() else 'is gone'}"
+    back = back if back.is_absolute() else admin / back
+    if back.resolve() != dotgit.resolve():
+        return f"its .git names {admin}, the work tree at {back.parent}"
+    return ""
+
+
+def reset(tree: Path, commit: str) -> str:
+    """Checks out COMMIT in TREE: "" once TREE is clean there, else why not."""
+    p = subprocess.run(
+        ["git", "-C", str(tree), "checkout", "-q", "--detach", "--force", commit], capture_output=True, text=True
+    )
+    if p.returncode:
+        return f"its reset to {commit[:12]} failed: {p.stderr.strip()}"
+    if rev(tree, "HEAD") != commit or git(tree, "status", "--porcelain", "--untracked-files=no"):
+        return f"it is not clean at {commit[:12]}"
+    return ""
+
+
+def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
+    """The job's sources at its exact commits; the agent's own worktree is never used. A slot that is
+    not a work tree git knows, or whose reset fails, is made again (SAY names why), its stamp with it.
+    The runner beats through it from the slot's lock on (slot_lock beats while it waits)."""
+    beat = d / "heartbeat"
+    slot = jobs_dir() / "slots" / spec["slot"] if spec.get("commit") and spec.get("slot") else None
+    if slot:
+        slot_lock(slot, beat)
+    with beating(beat):
+        if not spec.get("commit"):
+            checkout_refs(spec, d)
+            return Path(spec["cwd"])
+        repo = Path(spec["repo"])
+        if slot:
+            why = unregistered(slot) or reset(slot, spec["commit"])
+            if why:
+                if slot.exists():
+                    say(f"campaign: slot {slot.name} made again: {why}")
+                stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
+                shutil.rmtree(slot, ignore_errors=True)
+                worktree_add(repo, slot, spec["commit"], beat)
+                if why := reset(slot, spec["commit"]):
+                    die(f"slot {slot} made again: {why}")
+            root = slot
         else:
-            git(slot, "checkout", "-q", "--detach", "--force", spec["commit"])
-        if rev(slot, "HEAD") != spec["commit"] or git(slot, "status", "--porcelain", "--untracked-files=no"):
-            die(f"slot {slot} is not clean at {spec['commit'][:12]}")
-        root = slot
-    else:
-        root = d / "src"
-        worktree_remove(str(repo), root)
-        worktree_add(repo, root, spec["commit"], d / "heartbeat")
-    checkout_refs(spec, d)
-    return root / spec["cwd"]
+            root = d / "src"
+            worktree_remove(str(repo), root)
+            worktree_add(repo, root, spec["commit"], beat)
+        checkout_refs(spec, d)
+        return root / spec["cwd"]
 
 
 def restamp(spec: Json, jid: str, log: Path) -> str:
@@ -314,7 +382,7 @@ def checkout_refs(spec: Json, d: Path) -> None:
     for name, ref in spec.get("refs", {}).items():
         path = ref_path(spec, d, name)
         reset = ["checkout", "-q", "--detach", "--force", ref["commit"]]
-        if slot_of(spec) and (path / ".git").exists() and git_ok(path, *reset):
+        if slot_of(spec) and not unregistered(path) and git_ok(path, *reset):
             continue  # a slot's ref keeps its path and its untracked files, reset to the ref
         worktree_remove(ref["repo"], path)
         git_ok(Path(ref["repo"]), "worktree", "prune")  # a slot removed whole leaves its refs registered
@@ -562,7 +630,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         finish(job, -1, "cancelled", fence=me)
         return 0
     try:
-        cwd = prepare(spec, d)
+        with open(ad / "log", "a") as note:
+            cwd = prepare(spec, d, lambda x: print(x, file=note, flush=True))
     except CampaignError as e:
         release(spec, d)
         (ad / "exit").write_text("125")
