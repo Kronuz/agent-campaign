@@ -770,38 +770,44 @@ def failed_run(job: Json) -> bool:
     )
 
 
-def failed_at(repo: Path, commits: list[str], jobs: list[Json], files: Sequence[str]) -> dict[str, dict[str, str]]:
-    """Each of COMMITS at whose code one of JOBS failed (`failed_run`), with each failed job's id and
-    why: at its own commit, or at one its evidence would count at by the rule passes carry by
-    (`carried_ancestors`). A later run that passed at that code changes nothing."""
+def failed_at(
+    repo: Path, commits: list[str], runs: list[tuple[Json, bool]], files: Sequence[str]
+) -> dict[str, dict[str, str]]:
+    """Each of COMMITS at whose code one of RUNS failed (`failed_run`), with each failed job's id and
+    why: where the same job's pass would count (`job_at`): its identity at the commit (`job_key`,
+    the code by its tree) or at an ancestor whose evidence `carried_ancestors` carries there, across
+    merges from main when the run's MERGED says so. A later run that passed at that code changes nothing."""
     out: dict[str, dict[str, str]] = {}
-    for j in {j["id"]: j for j in jobs}.values():
-        spec, at = j["spec"], str(j["spec"].get("commit") or "")
-        if not at or not failed_run(j) or not same_repo(Path(spec.get("repo") or "/"), repo):
+    for j, merged in {j["id"]: (j, m) for j, m in runs}.values():
+        spec = j["spec"]
+        if not spec.get("commit") or not failed_run(j) or not same_repo(Path(spec.get("repo") or "/"), repo):
             continue
+        key = spec.get("key") or job_key(spec)
         for k in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                if k == at or (
-                    ancestor(repo, at, k)
-                    and any(
-                        x == at
-                        for x, _, _ in carried_ancestors(repo, k, spec, tested_docs(spec), merged=True, files=files)
-                    )
+                if job_key({**spec, "commit": k}) == key or any(
+                    job_key({**spec, "commit": x}) == key
+                    for x, _, _ in carried_ancestors(repo, k, spec, tested_docs(spec), merged=merged, files=files)
                 ):
                     why = f"{j['id']} failed (exit {j['state'].get('exit')}) at the code of {k[:12]}"
-                    out.setdefault(k, {})[j["id"]] = f"{why}: a commit that changes that code clears it"
+                    clear = (
+                        f"a commit that changes that code clears it, or the lead's `land --waive {j['id']} --reason R`"
+                    )
+                    out.setdefault(k, {})[j["id"]] = f"{why}: {clear}"
     return out
 
 
-def check_runs(p: Json, text: str, jobs: list[Json]) -> list[Json]:
+def check_runs(c: Campaign, p: Json, text: str, jobs: list[Json]) -> list[tuple[Json, bool]]:
     """The failed runs among JOBS of the one gate check a criterion's TEXT names (`named_check`):
-    its command, level and inputs, in any directory of the quest's repository (`failed_at` places them)."""
+    its command, level and inputs, in any directory of the quest's repository, each with whether it
+    carries across merges from main by `job_for_check`'s rule (`failed_at` places them)."""
     names = list(dict.fromkeys(NAMED_CHECK.findall(text)))
     check = {x["name"]: x for x in gates(p)}.get(names[0]) if len(names) == 1 else None
     if check is None or check["cmd"].startswith(CI_CHECK):
         return []
     want = run_identity({"cmd": check["cmd"], "level": check["level"], "inputs": check.get("inputs")})
-    return [j for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
+    merged = ci_covers(c) or not build_test(check)
+    return [(j, merged) for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
 
 
 def run_identity(spec: Json) -> list[Any]:
@@ -975,6 +981,7 @@ def criteria_evidence(
     no run tagged for it, cited in its rows or of the check its text names failed at the code
     (`failed_at`), but the WAIVED jobs (`land --waive`); its failure row lists them ("failed"). A row
     citing a job still queued or running keeps its criterion unmet (`cited_in_flight`)."""
+    commits = list(dict.fromkeys(commits))  # a repeated tip is one commit
     wanted = criteria(c, pid)
     p = c.quests[pid]
     every = all_jobs() if jobs is None else jobs
@@ -984,11 +991,11 @@ def criteria_evidence(
     against: dict[str, dict[str, dict[str, str]]] = {}
     for x in (x for x, w in wanted.items() if w["kind"] == "job"):
         runs = [
-            *tags.get(x, {}).get("ran", []),
-            *filter(None, (cited_job(by_id, j) for _, j in cited.get(x, []))),
-            *check_runs(p, wanted[x]["whole"], every),
+            *((j, True) for j in tags.get(x, {}).get("ran", [])),
+            *((j, True) for j in filter(None, (cited_job(by_id, j) for _, j in cited.get(x, [])))),
+            *check_runs(c, p, wanted[x]["whole"], every),
         ]
-        runs = [j for j in runs if j["id"] not in waived]
+        runs = [(j, m) for j, m in runs if j["id"] not in waived]
         if blocked := failed_at(c.repo(p), commits, runs, p["files"]):
             against[x] = blocked
     groups: dict[tuple[str, ...], list[str]] = {}

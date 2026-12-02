@@ -314,7 +314,11 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("id", metavar="ID", help="the quest")
     p.add_argument("--upto", metavar="REF", help="land the branch up to this commit, as an increment")
-    p.add_argument("--reason", metavar="TEXT", help="why the increment is safe to land alone")
+    p.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="why the increment is safe to land alone, or why each --waive run says nothing of the code",
+    )
     p.add_argument(
         "--push",
         action="store_true",

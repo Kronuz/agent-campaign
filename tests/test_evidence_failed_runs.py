@@ -4,7 +4,9 @@ commit changes that code. Runs with no result (124-127, cancelled), at other cod
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from unittest import mock
 
 from harness import CampaignCase, campaign_module
 
@@ -228,6 +230,77 @@ class FailedRuns(CampaignCase):
         landed = self.quest("fix")["landed"][0]
         self.assertEqual(landed["waived"], {failed: "the host ran out of memory", other: "the host ran out of memory"})
         self.assertTrue(landed["criteria"]["A1"].startswith(passed))
+
+    # -- review round 1: a failure counts where the same job's pass would (C1-C3)
+
+    def tree(self, repo: Path) -> str:
+        return self.git(repo, "rev-parse", "HEAD^{tree}")
+
+    def test_c1_an_amended_commit_with_the_same_code_keeps_the_failure(self) -> None:
+        wt = self.opened()
+        passed = self.tag(wt, "--", PASSES)
+        failed = self.tag(wt, "--", FLAKES)
+        self.settled(passed, failed)
+        self.refused(wt, failed)
+        before = self.tree(wt)
+        self.git(wt, "commit", "--amend", "-q", "-m", "same code, new message")
+        self.assertEqual(self.tree(wt), before)
+        self.settled()
+        self.refused(wt, failed)
+
+    def test_c1_a_task_tip_s_failure_survives_its_merge_at_the_same_code(self) -> None:
+        wt = self.started("fix", files="app.py,flaky.py,README.md")
+        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.ok(self.home, "start", "fix", "--task", "t", "--files", "app.py,flaky.py")
+        task = self.wt("fix--t")
+        self.commit(task, {"app.py": "print(2)\n", "flaky.py": FLAKY})
+        failed = self.submit(task, "--quest", "fix", "--task", "t", "--for", "A1", "--", "python3 flaky.py")
+        self.settled(failed)
+        self.assertEqual((self.job(failed)["state"], self.job(failed)["exit"]), ("failed", 1))
+        rerun = self.ok(self.home, "job", "rerun", failed).out.split(":")[0]
+        self.settled(rerun)
+        self.assertEqual(self.job(rerun)["state"], "done")
+        tip = self.tree(task)
+        self.ok(self.home, "task", "merge", "fix", "t")
+        self.assertEqual(self.tree(wt), tip)  # the merge's code is the task tip's
+        self.settled()
+        self.refused(wt, failed)
+
+    def test_c2_a_merge_from_main_that_changes_the_failing_code_clears_a_build_test_failure(self) -> None:
+        self.commit(self.home, {"lib/util.py": "raise SystemExit(1)\n"})
+        wt = self.started("fix", files="app.py", check="unit=python3 lib/util.py")
+        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief.write_text(brief.read_text().replace("None in this test.", "- A1 the lib runs: the `unit` check"))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.commit(wt, {"app.py": "print(2)\n"})
+        self.settled()
+        (failed,) = [j for j in self.quest_jobs() if self.job(j)["state"] == "failed"]
+        self.assertEqual(self.job(failed)["exit"], 1)
+        self.refused(wt, failed)
+        self.commit(self.home, {"lib/util.py": "X = 2\n"}, "main fixes lib")
+        self.git(wt, "merge", "-q", "--no-edit", "main")
+        self.settled()
+        self.lands(wt, failed)
+
+    def test_c3_a_repeated_commit_does_not_hide_the_failure(self) -> None:
+        wt = self.opened()
+        passed = self.tag(wt, "--", PASSES)
+        failed = self.tag(wt, "--", FLAKES)
+        self.settled(passed, failed)
+        head = self.git(wt, "rev-parse", "HEAD")
+        mine = {k: v for k, v in self.env.items() if k.startswith(("CAMPAIGN_", "QUIET_"))}
+        with mock.patch.dict(os.environ, mine):
+            m = campaign_module()
+            c = m.Campaign(self.home)
+            journals = m.journals_at(c, self.home, head, "fix")
+            once = m.criteria_evidence(c, "fix", [head], journals)["A1"]
+            twice = m.criteria_evidence(c, "fix", [head, head], journals)["A1"]
+        self.assertEqual([r["met"] for r in twice], [r["met"] for r in once])
+        self.assertEqual([r.get("failed") for r in twice], [r.get("failed") for r in once])
+        self.assertFalse(any(r["met"] for r in twice))
+        self.assertEqual(twice[-1]["failed"], [failed])
 
     def quest_jobs(self) -> list[str]:
         return sorted(d.name for d in (self.root / "jobs").iterdir() if (d / "spec.json").exists())

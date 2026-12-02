@@ -410,7 +410,7 @@ def cmd_land(a: argparse.Namespace) -> int:
             "id": a.id,
             "target": target,
             "final": final,
-            "reason": a.reason or "",
+            "reason": "" if waived else a.reason or "",  # a waiver's reason is kept with what it waived
             "evidence": evidence,
             **({"criteria": met} if met else {}),
             "mode": mode,
