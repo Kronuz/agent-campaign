@@ -201,15 +201,17 @@ def cmd_task_merge(a: argparse.Namespace) -> int:
         repo = c.repo(p)
         places = [(repo, "worktree"), *([(c.home, "journal")] if not same_repo(repo, c.home) else [])]
         merged = all(ancestor(owner, t["branch"], p["branch"]) for owner, _ in places)  # nothing left to merge
-        if not merged and (gaps := task_gaps(c, a.id, a.task, all_jobs())):
+        jobs = all_jobs()
+        if not merged and (gaps := task_gaps(c, a.id, a.task, jobs)):
             die(f"task {a.task} cannot merge yet:\n  " + "\n  ".join(gaps))
         head = rev(repo, t["branch"])
+        live = [j for j in jobs if j["state"].get("state") not in TERMINAL]  # an ended job reads nothing
         for _, field in places:
             mine = (c.home / t[field]).resolve() if t.get(field) else None
             if mine and mine.exists():
                 if git(mine, "status", "--porcelain"):
                     die(f"{mine} has uncommitted or untracked files: commit or remove them first")
-                if field == "worktree" and (readers := readers_of(mine)):
+                if field == "worktree" and (readers := readers_of(mine, live)):
                     die(f"job {', '.join(readers)} reads from {mine}: merge once it ends")
             into = (c.home / p[field]).resolve() if p.get(field) else None
             if into is None or not into.exists():
