@@ -275,6 +275,35 @@ def run_view(run: Json) -> list[str]:
     return ["run", "view", str(run["databaseId"]), "--json", "jobs"]
 
 
+def status_kept(view: Any) -> float:
+    """Seconds a run's status is kept: a completed run can be re-run in place, under its id."""
+    return (5 if isinstance(view, dict) and view.get("status") == "completed" else 1) * ci_seconds()
+
+
+def run_status(repo: Path, run: str) -> str:
+    """A CI run's status by its id, as GitHub says it in REPO ("queued", "in_progress", "completed"),
+    "stuck since T" for one queued past QUEUE_LIMIT; "gone" when GitHub has no such run, "unknown"
+    when the call failed, "no gh" without gh."""
+    if not shutil.which("gh"):
+        return "no gh"
+    code, view = gh_json(repo, ["run", "view", run, "--json", "status,conclusion,createdAt"], status_kept)
+    if code != 0:
+        return "gone" if "could not find" in str(view).lower() or "404" in str(view) else "unknown"
+    status = str(view.get("status") or "unknown") if isinstance(view, dict) else "unknown"
+    born = str(view.get("createdAt") or "") if isinstance(view, dict) else ""
+    if status == "queued" and born and age_of(born) >= QUEUE_LIMIT:
+        return f"stuck since {born}"
+    return status
+
+
+def age_of(stamp: str) -> float:
+    """Seconds since GitHub's timestamp STAMP (0 when it is not one: on its way)."""
+    try:
+        return time.time() - datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def ci_state(repo: Path, commit: str, later: list[str]) -> str:
     if not shutil.which("gh"):
         return "gh is not installed"
@@ -285,6 +314,8 @@ def ci_state(repo: Path, commit: str, later: list[str]) -> str:
     runs = [r for r in newest(listed) if r.get("name") not in later]
     if not runs:
         unlisted = "" if listed else unlisted_ci(repo, head)
+        if unlisted.startswith("gh failed: "):
+            return unlisted
         if unlisted.startswith("stuck since "):
             return f"CI queued since {unlisted[len('stuck since ') :]} (stuck?)"
         return "running: a queued run GitHub does not list yet" if unlisted == "running" else NO_RUNS
@@ -314,27 +345,27 @@ def unlisted_ci(repo: Path, commit: str) -> str:
     """When no candidate of COMMIT (ci_commit's walk) lists a run: GitHub's run list can omit a
     queued run for 20 minutes and more (detent msg-24), its check suite never. "running" while a
     github-actions suite at a candidate is queued or in progress and younger than QUEUE_LIMIT,
-    "stuck since T" past it, "" with none (or runs listed: the run list answers)."""
+    "stuck since T" past it, "gh failed: E" when none is live and an ask failed (it cannot say), ""
+    with none (or runs listed: the run list answers)."""
     found = ci_candidates(repo, commit)
     lists = [gh_start(repo, ci_runs(k), runs_kept if k == commit else ancestor_kept) for k in found]
     if any(code == 0 and listed for code, listed in (x.result() for x in lists)):
         return ""
     gone = unpushed(repo, found[:1])  # an unpushed head has no CI: its ancestors' suites still count
     born: list[str] = []
+    failed: list[str] = []
     asked = [gh_start(repo, suites_args(k), lambda _: ci_seconds()) for k in found if k not in gone]
     for code, data in [x.result() for x in asked]:
+        if code != 0:
+            failed.append(str(data))
         for x in (data.get("check_suites") if code == 0 and isinstance(data, dict) else None) or []:
             live = isinstance(x, dict) and x.get("status") in ("queued", "in_progress")
             if live and (x.get("app") or {}).get("slug") == "github-actions":
                 born.append(str(x.get("created_at") or ""))
     if not born:
-        return ""
+        return f"gh failed: {failed[0]}" if failed else ""
     since = min(born)
-    try:
-        age = time.time() - datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        age = 0.0  # no birth time: on its way
-    return "running" if age < QUEUE_LIMIT else f"stuck since {since}"
+    return "running" if age_of(since) < QUEUE_LIMIT else f"stuck since {since}"
 
 
 def gating_runs(repo: Path, commit: str, later: list[str]) -> list[Json]:

@@ -4,14 +4,17 @@ whatever repository it lives in (detent msg-24)."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
-from harness import CAMPAIGN, CampaignCase
+from harness import CAMPAIGN, CampaignCase, campaign_module
 
 QUEUED_SUITE = '{"check_suites": [{"app": {"slug": "github-actions"}, "status": "queued", "conclusion": null}]}'
 
@@ -25,35 +28,41 @@ class CiWaiter(CampaignCase):
         r = self.root
         (r / "gh-runs").write_text("[]\n")  # GitHub's run list omits a queued run (msg-24)
         (r / "gh-suites").write_text(QUEUED_SUITE + "\n")
+        (r / "gh-view").write_text('{"status": "queued", "conclusion": null, "jobs": []}\n')  # GitHub has the run
         gh = r / "bin" / "gh"
         gh.write_text(
             f'#!/bin/sh\necho "$*" >> {r}/gh-calls\n'
-            f'case "$1 $2" in "run view") echo \'{{"jobs": []}}\';; run*) cat {r}/gh-runs;;\n'
-            f'api*) sha=$(echo "$2" | cut -d/ -f5); cat {r}/suites-$sha 2>/dev/null || cat {r}/gh-suites;;\n'
+            f'case "$1 $2" in "run view") cat {r}/gh-view-$3 2>/dev/null || cat {r}/gh-view;; run*) cat {r}/gh-runs;;\n'
+            f"api*) [ -f {r}/gh-api-fails ] && {{ cat {r}/gh-api-fails >&2; exit 1; }}\n"
+            f'  sha=$(echo "$2" | cut -d/ -f5); cat {r}/suites-$sha 2>/dev/null || cat {r}/gh-suites;;\n'
             f'*) echo "{{}}";; esac\n'
         )
         gh.chmod(0o755)
 
-    def lib_quest(self, pid: str) -> Path:
-        """A quest in ../lib, not the home's repository, whose jobs passed and ended."""
+    def lib_quest(self, pid: str, state: str = "waiting on CI run 44989408833") -> Path:
+        """A quest in ../lib, not the home's repository, whose jobs passed and ended, its State STATE."""
         self.ok(self.home, "new", pid, "--title", pid, "--risk", "low", "--repo", "../lib", "--check", "unit=true")
         self.ok(self.home, "start", pid)
         wt = self.root / "lib-wt" / "demo" / pid
         self.commit(wt, {"lib.py": "X = 2\n"})
         self.verified(pid)
         path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"  # its journal's worktree, in the home
-        state = "State: waiting on CI run 44989408833"
-        path.write_text(re.sub(r"^State:.*$", state, path.read_text(), count=1, flags=re.M))
+        path.write_text(re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M))
         return wt
 
     def runs(self, status: str, conclusion: str) -> None:
+        """The head's run list and every run's own view (`gh run view`) say STATUS."""
         run = {"databaseId": 7, "name": "CI", "status": status, "conclusion": conclusion}
         (self.root / "gh-runs").write_text(json.dumps([run]) + "\n")
+        view: dict[str, Any] = {"status": status, "conclusion": conclusion or None, "jobs": []}
+        (self.root / "gh-view").write_text(json.dumps(view) + "\n")
+        for f in (self.root / "jobs" / ".gh").glob("*.json"):  # GitHub's answers kept on the host
+            f.unlink()
 
     def todo(self, out: str) -> list[str]:
         lines = out.splitlines()
         heads = [i for i, x in enumerate(lines) if x.startswith("to do, critical path first")]
-        return [x for x in lines[heads[-1] + 1 :] if x.startswith("- ")] if heads else []
+        return [x for x in lines[heads[-1] + 1 :] if x.startswith("todo: ")] if heads else []
 
     # A1: msg-24, a queued run GitHub does not list yet
 
@@ -71,13 +80,13 @@ class CiWaiter(CampaignCase):
         self.assertEqual([x for x in self.todo(self.ok(self.home, "status").out) if "flakes" in x], [])
         self.runs("completed", "success")
         self.assertIn(
-            "- land flakes: nothing keeps it from landing: `campaign land flakes`",
+            "todo: land flakes: nothing keeps it from landing: `campaign land flakes`",
             self.todo(self.ok(self.home, "status").out),
         )
         self.runs("completed", "failure")
         items = [x for x in self.todo(self.ok(self.home, "status").out) if "flakes" in x]
         self.assertEqual(len(items), 1, items)
-        self.assertTrue(items[0].startswith("- resume flakes: its jobs ended"), items)
+        self.assertTrue(items[0].startswith("todo: resume flakes: its jobs ended"), items)
 
     # A3: an item wakes no sooner than CAMPAIGN_TODO_REPEAT; other wakes print it as it stands
 
@@ -88,7 +97,7 @@ class CiWaiter(CampaignCase):
         other = self.started("other", files="app.py")
         start = time.time()
         first = self.ok(self.home, "wait", "--commits", "--timeout", "30").out
-        self.assertTrue(any(x.startswith("- resume flakes") for x in self.todo(first)), first)
+        self.assertTrue(any(x.startswith("todo: resume flakes") for x in self.todo(first)), first)
         self.assertEqual(
             self.run_cli(self.home, "wait", "--commits", "--timeout", "2").code, 3, "it woke again at once"
         )
@@ -103,11 +112,13 @@ class CiWaiter(CampaignCase):
         self.commit(other, {"app.py": "print(2)\n"})  # another event wakes the lead
         out, _ = waiter.communicate(timeout=60)
         self.assertIn("other: quest/demo/other moved to", out)
-        self.assertTrue(any(x.startswith("- resume flakes") for x in self.todo(out)), "every return prints the list")
+        self.assertTrue(
+            any(x.startswith("todo: resume flakes") for x in self.todo(out)), "every return prints the list"
+        )
         self.assertLess(time.time() - start, 20, "the test ran past the bound")
         again = self.ok(self.home, "wait", "--commits", "--timeout", "30").out  # due again only past the bound
         self.assertGreater(time.time() - start, 20, "it fired again before its bound")
-        self.assertTrue(any(x.startswith("- resume flakes") for x in self.todo(again)), again)
+        self.assertTrue(any(x.startswith("todo: resume flakes") for x in self.todo(again)), again)
 
     # A4: a task's State names jobs tagged with its quest only; they are queued, so it is waiting
 
@@ -122,7 +133,7 @@ class CiWaiter(CampaignCase):
         self.assertEqual(items, [], "a queued job its State names is a live waiter")
         self.ok(self.home, "job", "cancel", jid)
         items = [x for x in self.todo(self.ok(self.home, "status").out) if "witness" in x]
-        self.assertTrue(items and items[0].startswith("- resume heal's task witness: its jobs ended"), items)
+        self.assertTrue(items and items[0].startswith("todo: resume heal's task witness: its jobs ended"), items)
 
     # A3 (the lead's ruling on R2): each return's first line names what woke it
 
@@ -177,14 +188,30 @@ class CiWaiter(CampaignCase):
         return at
 
     def test_a_suite_queued_for_hours_is_a_resume_item(self) -> None:
-        self.lib_quest("flakes")
+        self.lib_quest("flakes", "waiting on CI")  # no run id: the head's CI, by its check suites
         self.suite_born(timedelta(minutes=5))
         self.assertEqual([x for x in self.todo(self.ok(self.home, "status").out) if "flakes" in x], [])
         for f in (self.root / "jobs" / ".gh").glob("*.json"):
             f.unlink()
         at = self.suite_born(timedelta(hours=3))
         items = [x for x in self.todo(self.ok(self.home, "status").out) if "flakes" in x]
-        self.assertEqual(items, [f"- resume flakes: CI queued since {at} (stuck?): `campaign status flakes`"])
+        self.assertEqual(items, [f"todo: resume flakes: CI queued since {at} (stuck?): `campaign status flakes`"])
+
+    def test_a_failed_check_suites_ask_reads_gh_failed(self) -> None:
+        """Round 2's probe r3: GitHub's refusal is no answer, never "no CI runs"."""
+        (self.root / "gh-api-fails").write_text("HTTP 403: Resource not accessible by integration\n")
+        self.lib_quest("flakes", "waiting on CI")
+        out = self.ok(self.home, "status").out
+        self.assertIn("gh failed: HTTP 403: Resource not accessible by integration", out)
+        self.assertNotIn("no CI runs for this commit", out)
+
+    def test_a_named_run_queued_for_hours_is_a_resume_item(self) -> None:
+        self.lib_quest("flakes")
+        view: dict[str, Any] = {"status": "queued", "conclusion": None, "createdAt": "2026-01-01T00:00:00Z", "jobs": []}
+        (self.root / "gh-view-44989408833").write_text(json.dumps(view) + "\n")
+        items = [x for x in self.todo(self.ok(self.home, "status").out) if "flakes" in x]
+        want = "todo: resume flakes: CI run 44989408833 queued since 2026-01-01T00:00:00Z (stuck?)"
+        self.assertEqual(items, [f"{want}: `campaign status flakes`"])
 
     # F4: listed runs answer; the check suites are asked only when no run is listed
 
@@ -206,3 +233,192 @@ class CiWaiter(CampaignCase):
     def test_nothing_to_wait_for_names_itself(self) -> None:
         out = self.ok(self.home, "wait", "--commits", "--timeout", "10").out
         self.assertEqual(out.splitlines()[0], "woken by: nothing to wait for (no new to-do)", out)
+
+    # hunt row 79 (detent msg-86): CI run ids a State names are waiters, resolved through GitHub
+
+    def test_ci_runs_a_state_names_hold_it_until_each_completes(self) -> None:
+        runs = {"45449779597": "queued", "45453078372": "in_progress", "45448063559": "completed"}
+        self.lib_quest("fetch", "waiting on jobs CI 45449779597 (queued), 45453078372 (running), 45448063559 (done)")
+        self.runs("completed", "success")  # the head's own runs are green: only the named runs hold it
+        for run, status in runs.items():
+            (self.root / f"gh-view-{run}").write_text(json.dumps({"status": status, "jobs": []}) + "\n")
+        out = self.ok(self.home, "status").out
+        self.assertEqual([x for x in self.todo(out) if "fetch" in x], [], out)
+        self.assertIn("1 waiting on jobs, CI or a landing", out)
+        (self.root / "gh-view-45449779597").write_text('{"status": "completed", "jobs": []}\n')
+        (self.root / "gh-view-45453078372").write_text('{"status": "completed", "jobs": []}\n')
+        for f in (self.root / "jobs" / ".gh").glob("*.json"):
+            f.unlink()
+        items = [x for x in self.todo(self.ok(self.home, "status").out) if "fetch" in x]
+        self.assertEqual(items, ["todo: land fetch: nothing keeps it from landing: `campaign land fetch`"])
+
+
+class OneRule(CampaignCase):
+    """N35 and its rows (todo-ci-waiter, 2026-12-02): an item comes only from the quest's own state,
+    as status reads it; a State waiting on jobs holds every item until each ends; a closed item stays
+    closed until the quest moves; a long-lived reader says what status says."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env.update(CAMPAIGN_IDLE="0")  # no contributor at work anywhere
+        self.tool: Any = None
+
+    def todo(self, out: str, pid: str) -> list[str]:
+        lines = out.splitlines()
+        heads = [i for i, x in enumerate(lines) if x.startswith("to do, critical path first")]
+        items = [x for x in lines[heads[-1] + 1 :] if x.startswith("todo: ")] if heads else []
+        return [x for x in items if re.match(rf"todo: \w+ {pid}\b", x)]
+
+    def state_line(self, pid: str, state: str) -> None:
+        """Commits PID's journal State."""
+        rel = f".campaign/demo/journal/{pid}.md"
+        text = re.sub(r"^State:.*$", f"State: {state}", (self.wt(pid) / rel).read_text(), count=1, flags=re.M)
+        self.commit(self.wt(pid), {rel: text}, f"State: {state}")
+
+    def one_criterion(self, pid: str, risk: str) -> None:
+        self.started(pid, files=f"{pid}.py", risk=risk, check="unit=true")
+        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief.write_text(brief.read_text().replace("None in this test.", f"- A1 {pid}: a test"))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.commit(self.wt(pid), {f"{pid}.py": "x = 1\n"})
+
+    def gated(self) -> tuple[str, Path]:
+        """A job that runs until its file appears: what keeps the jobs after it queued."""
+        go = self.root / "go"
+        return self.submit(self.home, "--", "sh", "-c", f"while [ ! -f {go} ]; do sleep 0.2; done"), go
+
+    # A5: N35, msg-202's shape
+
+    def test_a_state_waiting_on_queued_jobs_gets_no_item_until_they_end(self) -> None:
+        self.one_criterion("deep", "high")
+        self.state_line("deep", "ready for review")
+        blocker, go = self.gated()
+        jid = self.submit(self.wt("deep"), "--quest", "deep", "--for", "A1", "--after", blocker, "--", "true")
+        self.state_line("deep", f"waiting on jobs {jid} (A1)")
+        out = self.ok(self.home, "status").out
+        self.assertEqual(self.todo(out, "deep"), [], out)
+        self.assertIn("1 waiting on jobs, CI or a landing", out)
+        self.state_line("deep", f"waiting on jobs {jid[7:]} (A1, re-dated)")  # the same job, its id without its day
+        out = self.ok(self.home, "status").out
+        self.assertEqual(self.todo(out, "deep"), [], "a re-dated State armed an item")
+        go.write_text("")
+        self.ok(self.home, "wait", blocker, jid, "--timeout", "90", timeout=120)
+        out = self.ok(self.home, "status").out
+        self.assertEqual(
+            self.todo(out, "deep"),
+            [
+                f"todo: review deep: its journal says waiting on jobs {jid[7:]} (A1, re-dated); then launch its "
+                "correctness review: `campaign set deep status=review`"
+            ],
+            out,
+        )
+
+    # A6: one reader, msg-179/196's shape: a process that lives long says what status says
+
+    def in_process(self, pid: str) -> list[str]:
+        """The to-do's items for PID as a long-lived process (the worker, a wait) makes them."""
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            if self.tool is None:
+                self.tool = campaign_module()
+            c = self.tool.Campaign(self.home, "demo")
+            with self.tool.repo.frozen():
+                items = self.tool.todo.todo(c, self.tool.all_jobs())["items"]
+        return [f"todo: {x['text']}: `{x['cmd']}`" for x in items if x["quest"] == pid]
+
+    def test_a_long_lived_reader_says_what_status_says(self) -> None:
+        self.one_criterion("deep", "low")
+        self.state_line("deep", "ready for review")
+        first = self.submit(self.wt("deep"), "--quest", "deep", "--for", "A1", "--", "true")
+        self.verified("deep")
+        self.ok(self.home, "wait", first, "--timeout", "60")
+        self.assertEqual(self.in_process("deep"), self.todo(self.ok(self.home, "status").out, "deep"))
+        self.commit(self.wt("deep"), {"deep.py": "x = 2\n"})  # new code: a new round, new jobs
+        self.state_line("deep", "ready for review")
+        again = self.submit(self.wt("deep"), "--quest", "deep", "--for", "A1", "--", "true")
+        self.verified("deep")
+        self.ok(self.home, "wait", again, "--timeout", "60")
+        listed = self.todo(self.ok(self.home, "status").out, "deep")
+        self.assertEqual(listed, ["todo: land deep: nothing keeps it from landing: `campaign land deep`"])
+        self.assertEqual(self.in_process("deep"), listed, "the long-lived reader missed the jobs since it began")
+
+    # A7: msg-200/201's shape: a closed item stays closed until the quest moves
+
+    def mail_setup(self) -> None:
+        calls = self.root / "cmux-calls"
+        fake = self.root / "bin" / "cmux"
+        tree = {"windows": [{"workspaces": [{"id": "ws-lead", "panes": [{"surfaces": [{"id": "surface-lead"}]}]}]}]}
+        fake.write_text(f'#!/bin/sh\necho "$*" >> {calls}\ncase "$*" in *tree*) echo \'{json.dumps(tree)}\';; esac\n')
+        fake.chmod(0o755)
+        (self.root / "leads").mkdir(exist_ok=True)
+        (self.root / "leads" / "demo").write_text(json.dumps({"surface": "surface-lead"}) + "\n")
+
+    def look(self, at: float) -> None:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            if self.tool is None:
+                self.tool = campaign_module()
+            self.tool.todo.lead_todo(self.tool.all_jobs(), self.t0 + at)
+
+    def mails(self, pid: str) -> list[dict[str, Any]]:
+        folder = self.home / ".git" / "campaign-mail" / "demo" / "@"
+        found = [json.loads(f.read_text()) for f in folder.glob("msg-*.json")] if folder.is_dir() else []
+        closed = [m for m in self.state().get("messages", []) if "text" in m]
+        every = {m["id"]: m for m in [*closed, *found]}.values()
+        return sorted(
+            (m for m in every if m["by"] == "campaign" and f" {pid} " in m["text"]),
+            key=lambda m: int(m["id"].partition("-")[2]),
+        )
+
+    def test_a_closed_item_stays_closed_until_the_quest_moves(self) -> None:
+        self.mail_setup()
+        self.t0 = time.time()
+        wt = self.started("slow", files="slow.py")
+        self.look(0)
+        (first,) = self.mails("slow")
+        self.assertIn("todo: resume slow (nothing moved it", first["text"])
+        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "in review round 3")
+        for at in (300, 1800, 3600, 7200):  # past the repeat bound, and the escalation's
+            self.look(at)
+        self.assertEqual([m["id"] for m in self.mails("slow")], [first["id"]], "a closed item came back")
+        out = self.ok(self.home, "status").out
+        self.assertEqual(self.todo(out, "slow"), [], out)
+        self.assertIn("1 item closed until the quest moves", out)
+        self.commit(wt, {"slow.py": "moved\n"})  # the quest moves: the item is made again from its state
+        self.look(7500)
+        again = self.mails("slow")
+        self.assertEqual(len(again), 2, again)
+        self.assertIn("todo: resume slow (nothing moved it", again[-1]["text"])
+
+
+class Notes(CampaignCase):
+    """What an item says: a measurement whose build failed never ran; idle slots read drains()."""
+
+    def test_a_failed_build_of_a_measurement_says_it_never_ran(self) -> None:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            tool = campaign_module()
+            now = time.time()
+            jobs = [
+                {
+                    "id": f"261202-06360{k}-aaaaa{k}",
+                    "spec": {"level": level},
+                    "state": {"state": "failed", "ended": now - 60, **({"build": {"exit": 2}} if build else {})},
+                }
+                for k, level, build in ((0, "exclusive", True), (1, "light", True), (2, "strict", False))
+            ]
+            state = "waiting on jobs " + " ".join(j["id"] for j in jobs)
+            note = tool.todo.jobs_note(state, jobs, now)
+        self.assertEqual(
+            note,
+            "its journal waits on jobs 261202-063600-aaaaa0, 261202-063601-aaaaa1 and 261202-063602-aaaaa2, which "
+            "ended (failed) 1 min ago; 261202-063600-aaaaa0: its build failed, the measurement never ran",
+        )
+
+    def test_idle_slots_read_drains(self) -> None:
+        running: list[dict[str, Any]] = [
+            {"id": "x", "spec": {"level": "strict", "env": {}}, "state": {"state": "running"}}
+        ]
+        with mock.patch.dict(os.environ, {**self.env, "CAMPAIGN_LIGHT_JOBS": "8"}, clear=True):
+            tool = campaign_module()
+            with mock.patch.object(tool.worker.quiet, "splits_cores", return_value=False):
+                self.assertIsNone(tool.todo.idle_slots(running), "a strict job without cores of its own drains")
+            with mock.patch.object(tool.worker.quiet, "splits_cores", return_value=True):
+                self.assertEqual(tool.todo.idle_slots(running), (8, 8))

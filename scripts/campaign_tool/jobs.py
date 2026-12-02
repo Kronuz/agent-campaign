@@ -288,22 +288,24 @@ def all_jobs(cache: dict[str, tuple[int, Json]] | None = None) -> list[Json]:
     return jobs
 
 
-_keys: list[Any] = []  # [the keys folder's mtime, {key: the job ids its links name}]
+_keys: list[Any] = []  # [the keys folder's mtime, {key: the job ids its links name}, the frozen read it served]
 
 
 def key_links(key: str) -> list[str]:
     """The jobs filed under KEY in the keys folder (KEY, then KEY-ORDER in folder order), from one
-    listing per process, listed again whenever the folder changes, unless the command only reads.
-    A link's target never changes, so the listing reads only links it has not seen (by inode and
-    mtime) since the last listing on the host."""
+    listing per process, listed again whenever the folder changes, but once per frozen read (`frozen`,
+    as the job store): a long-lived process (the worker, a wait) sees each read's new jobs. A link's
+    target never changes, so the listing reads only links it has not seen (by inode and mtime) since
+    the last listing on the host."""
     keys = jobs_dir() / "keys"
-    if not (_keys and _heads):
+    if not (_keys and _heads and _keys[2] is _heads[0]):
         try:
             changed_at = keys.stat().st_mtime_ns
         except FileNotFoundError:
             return []
         if not _keys or _keys[0] != changed_at:
-            _keys[:] = [changed_at, list_keys(keys)]
+            _keys[:] = [changed_at, list_keys(keys), None]
+        _keys[2] = _heads[0] if _heads else None
     found: list[str] = _keys[1].get(key, [])
     return found
 

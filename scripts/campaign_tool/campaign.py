@@ -15,7 +15,7 @@ from pathlib import Path
 
 import report
 
-from .ci import ci_stuck, ci_waiting
+from .ci import ci_stuck, ci_waiting, run_status
 from .core import (
     FAILED,
     FLIGHT,
@@ -33,6 +33,7 @@ from .core import (
     table_cells,
     write_json,
 )
+from .evidence import JOB_ID
 from .jobs import all_jobs, quest_jobs
 from .journals import decisions, journal_place, journal_text, milestone_groups, state_of
 from .mail import recorded_lead, settle_mail
@@ -136,21 +137,20 @@ def unattended(c: Campaign, jobs: list[Json]) -> list[str]:
 
 
 def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
-    """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "working" (its
-    journal or a task's changed within CAMPAIGN_IDLE seconds, an hour, or a file left changed in its
-    worktrees within RECENT, or a commit since its last job ended: a contributor at work),
-    "waiting" (only a live waiter moves it: a job of its, or one its State names by id, queued or
-    running, or CI running at its
-    head; or it says ready and only a dependency not yet landed holds it, since `after` orders the
-    landing, never the work) or "lead" (nothing moves it unless the lead does: a journal that says
-    it waits on the lead, whatever runs; else, with no waiter, one that waits on the owner (the lead
-    parks it), one that says it waits on jobs (they ended, and nothing changed since) or one
-    untouched), each with why."""
+    """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "held" (its
+    State waits on jobs or CI, and a waiter it names, or with none named one of its own, is live:
+    no item until each ends), "working" (its journal or a task's changed within CAMPAIGN_IDLE
+    seconds, an hour, or a file left changed in its worktrees within RECENT, or a commit since its
+    last job ended: a contributor at work), "waiting" (only a live waiter moves it: a job of its, or
+    one its State names, queued or running, or CI running at its head; or it says ready and only a
+    dependency not yet landed holds it, since `after` orders the landing, never the work) or "lead"
+    (nothing moves it unless the lead does: a journal that says it waits on the lead, whatever runs;
+    else, with no waiter, one that waits on the owner (the lead parks it), one that says it waits on
+    jobs (they ended, and nothing changed since) or one untouched), each with why."""
     live = [
         j for j in jobs if j["spec"].get("campaign") == c.ident and j["state"].get("state") in ("queued", "running")
     ]
     busy = {str(j["spec"].get("quest")) + (f"--{j['spec']['task']}" if j["spec"].get("task") else "") for j in live}
-    pending = {j["id"] for j in jobs if j["state"].get("state") in ("queued", "running")}  # by id, any tag
     quiet_for = float(os.environ.get("CAMPAIGN_IDLE", "3600"))
     out: dict[str, tuple[str, str]] = {}
     for k, p in c.quests.items():
@@ -163,10 +163,17 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
                 out[name] = ("lead", f"its journal waits on the lead: {state}")
                 continue
             age = min(journal_age(c, x) for x in (names if name == k else [name]))  # a task at work moves its quest
-            moving = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
-            moving = moving or bool(set(JOB_ID.findall(state)) & pending)  # the jobs its State names
-            if moving or (name == k and ci_waiting(c, p)):
+            own = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
+            ci = name == k and ci_waiting(c, p)
+            named, waits = state_waiters(c, p, state, jobs, ci)
+            stuck = [x for x in waits if " queued since " in x]
+            waits = [x for x in waits if x not in stuck]
+            if JOB_WAIT.match(state) and (waits or (not named and (own or ci))):
+                out[name] = ("held", f"its State waits on {', '.join(waits) or 'its jobs or CI'}")
+            elif own or waits or ci:
                 out[name] = ("working" if age < quiet_for else "waiting", state)
+            elif stuck:
+                out[name] = ("lead", f"{', '.join(stuck)} (stuck?)")
             elif name == k and (since := ci_stuck(c, p)):
                 out[name] = ("lead", f"CI queued since {since} (stuck?)")
             elif OWNER_WAIT.search(state):
@@ -182,6 +189,34 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
             else:
                 out[name] = ("lead", f"nothing moved it for {duration(age)}: {state}")
     return out
+
+
+SHORT_ID = re.compile(r"(?<![\w-])\d{6}-[0-9a-f]{6}(?![\w-])")  # a job id without its day: 023744-aa9d79
+CI_RUNS = re.compile(r"\b(?:CI(?: runs?)?|runs?)((?:[\s,]+(?:and\s+)?#?\d{8,}(?:\s*\([^)]*\))?)+)", re.I)
+HEAD_CI = re.compile(r"\bCI\b")
+
+
+def state_waiters(c: Campaign, p: Json, state: str, jobs: list[Json], head_ci: bool = False) -> tuple[bool, list[str]]:
+    """Whether a journal STATE names anything to wait on, and the live ones, described: job ids of
+    any quest, task or campaign, whole or without their day (a live job whose id ends so); CI run ids
+    (`CI run N`, `run N`, `CI N, M`), asked of GitHub in the quest's repository, where a run it cannot
+    answer for counts as live and one it does not have as ended, one queued past QUEUE_LIMIT is
+    "queued since T" (the lead's); CI with no run id, the head's (HEAD_CI: live while it runs)."""
+    live = {j["id"]: str(j["state"].get("state")) for j in jobs if j["state"].get("state") in ("queued", "running")}
+    whole = JOB_ID.findall(state)
+    short = SHORT_ID.findall(state)
+    runs = list(dict.fromkeys(r for m in CI_RUNS.finditer(state) for r in re.findall(r"\d{8,}", m.group(1))))
+    waits = [f"job {x} ({live[x]})" for x in dict.fromkeys(whole) if x in live]
+    waits += [f"job {j} ({s})" for x in dict.fromkeys(short) for j, s in live.items() if j.endswith(f"-{x}")]
+    for run in runs:
+        status = run_status(c.repo(p), run)
+        if status.startswith("stuck since "):
+            waits.append(f"CI run {run} queued since {status[len('stuck since ') :]}")
+        elif status not in ("completed", "gone", "no gh"):
+            waits.append(f"CI run {run} ({status})")
+    if not runs and HEAD_CI.search(state) and head_ci:
+        waits.append("CI at its head (running)")
+    return bool(whole or short or runs or HEAD_CI.search(state)), list(dict.fromkeys(waits))
 
 
 RECENT = 900.0  # seconds a file left changed in a worktree marks a contributor at work
@@ -261,7 +296,6 @@ def journal_age(c: Campaign, name: str) -> float:
 READY = re.compile(r"(?:ready|done)\b", re.I)
 OWNER_WAIT = re.compile(r"\b(?:blocked on|waiting on|waits on|waiting for|waits for) (?:the )?owner\b", re.I)
 LEAD_WAIT = re.compile(r"(?:blocked on|waiting on|waits on) (?:the )?(?:owner (?:and|or) (?:the )?)?lead\b", re.I)
-JOB_ID = re.compile(r"\b\d{6}-\d{6}-[0-9a-f]{6}\b")
 JOB_WAIT = re.compile(r"(?:waiting on|waits on) (?:the )?(?:jobs?|ci|queue)\b", re.I)
 
 
