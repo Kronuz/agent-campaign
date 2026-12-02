@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -248,9 +248,17 @@ def landing_gaps(
 
 
 def landing_gap_kinds(
-    c: Campaign, pid: str, target: str, *, final: bool, ci: bool, jobs: list[Json] | None = None
+    c: Campaign,
+    pid: str,
+    target: str,
+    *,
+    final: bool,
+    ci: bool,
+    jobs: list[Json] | None = None,
+    waived: Collection[str] = (),
 ) -> list[Gap]:
-    """`landing_gaps` with each gap's kind, for code that acts on them."""
+    """`landing_gaps` with each gap's kind, for code that acts on them; the WAIVED failed runs
+    (`land --waive`) keep no criterion unmet."""
     warm_fingerprint()
     p = c.quests[pid]
     repo = c.repo(p)
@@ -302,7 +310,7 @@ def landing_gap_kinds(
                 )
             )
     carried = (landing_journals(c, pid) if apart else journals_at(c, repo, target, pid)) if final else {}
-    rows = criteria_evidence(c, pid, [target], carried, jobs, ci=ci) if final else {}
+    rows = criteria_evidence(c, pid, [target], carried, jobs, ci=ci, waived=waived) if final else {}
     unproven = [x for x, r in rows.items() if not any(e["met"] for e in r)]
     if unproven:
         gaps.append(
