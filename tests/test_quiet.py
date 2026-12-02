@@ -415,10 +415,11 @@ class Quiet(unittest.TestCase):
     def test_a_measurement_waits_for_the_cpu_speed_limit(self) -> None:
         self.limits("60")
         p = self.quiet("strict", "S", "10", "measure", "--", "bash", "-c", self.mark("S", 0), QUIET_THERMAL_WAIT="60")
-        self.until(lambda: "S.pending [waiting, strict: CPU speed limit 60%]: measure" in self.listed())
+        waiting = "S.pending [waiting, strict: CPU speed limit 60%]: measure"
+        self.until(lambda: waiting in self.listed() or self.log.exists())  # the first poll writes its reason
         time.sleep(1)  # five polls at 60%
         self.assertFalse(self.log.exists(), "a measurement started at a CPU speed limit of 60%")
-        self.assertIn("S.pending [waiting, strict: CPU speed limit 60%]: measure", self.listed())
+        self.assertIn(waiting, self.listed())
         self.limits("100")
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 0, err)
