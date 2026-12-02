@@ -352,6 +352,18 @@ class Stamp(Slot):
         again = self.run_in(self.c, self.SUITE, "--after", rebuilt, "--sync")
         self.moved(again, f"slot moved: built at {self.c[:12]} by {rebuilt}; the slot holds no stamp of it")
 
+    def test_a3_the_stamp_keeps_awaited_builds_and_the_last_runs(self) -> None:
+        """N6: a stamp keeps the lines from the oldest build a pending job runs after, and the last 8."""
+        module = campaign_module()
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
+            (self.root / "jobs" / "slots").mkdir(parents=True, exist_ok=True)
+            for i in range(20):
+                module.write_stamp("t", f"j{i:02d}", C, {"j03", "j09"})
+            self.assertEqual([x for x, _ in module.read_stamp("t")], [f"j{i:02d}" for i in range(3, 20)])
+            for i in range(20, 30):
+                module.write_stamp("t", f"j{i:02d}", C2, set())
+            self.assertEqual(module.read_stamp("t"), [(f"j{i:02d}", C2) for i in range(22, 30)])
+
     def test_a3_a_runner_that_dies_in_the_slot_leaves_its_stamp(self) -> None:
         """A lock holder killed mid-command (the kernel drops its lock) keeps its line: its command may
         have changed the outputs. A job guarded by the build before it does not run."""
