@@ -5,7 +5,8 @@ marked `alone` (they load the whole machine or time it) one at a time with nothi
   python3 run.py [-j JOBS] [--durations N] [TEST ...]
 
 TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`). Every test
-isolates its own repositories, job queue and quiet directory, so the order does not matter.
+isolates its own repositories, job queue and quiet directory, so the order does not matter. A failing
+test is named (`FAIL: ID`) the moment it ends; the end report repeats each with its output.
 Every test reads a CPU speed limit of 100 from a stub `pmset` that run.py puts first on PATH (quiet
 reads it before Linux's throttle counters), never the host's. `python3 -m unittest` runs the same
 tests one by one without that stub, so on a throttled host their strict and exclusive jobs wait.
@@ -23,7 +24,7 @@ import tempfile
 import time
 import unittest
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -71,6 +72,13 @@ def run(test_id: str) -> tuple[str, int, float, str]:
     return test_id, p.returncode, time.time() - start, out
 
 
+def named(result: tuple[str, int, float, str]) -> None:
+    """Prints a passed test as a dot and a failed one by id the moment it ends, so a run stopped at its
+    deadline still names what failed; the end report repeats each failure with its output."""
+    ok = result[1] == 0
+    print("." if ok else f"\nFAIL: {result[0]}\n", end="", flush=True)
+
+
 def unthrottled(bin_dir: Path) -> None:
     """Puts a `pmset` reading CPU_Speed_Limit = 100 first on PATH, so no test's strict or exclusive
     hold waits for, or is invalidated by, the host's temperature."""
@@ -114,12 +122,12 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(dir=base) as bin_dir:
         unthrottled(Path(bin_dir))
         with ThreadPoolExecutor(max_workers=max(a.jobs, 1)) as pool:
-            for result in pool.map(run, together):
-                results.append(result)
-                print("." if result[1] == 0 else "F", end="", flush=True)
+            for future in as_completed([pool.submit(run, t) for t in together]):
+                results.append(future.result())
+                named(results[-1])
         for test_id in apart:
             results.append(run(test_id))
-            print("." if results[-1][1] == 0 else "F", end="", flush=True)
+            named(results[-1])
     print()
     failed = [r for r in results if r[1] != 0]
     for test_id, _, _, output in failed:

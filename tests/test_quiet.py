@@ -30,15 +30,21 @@ HANG = 120  # seconds that end a hung test only: under load, starved quiet proce
 
 # A stub `pmset -g therm`: the Nth call answers the Nth line of its script, the last line after that.
 # A number prints that CPU_Speed_Limit; the words are the ways a read goes wrong, and "none" is a
-# host that records no limit (Apple Silicon, an Intel Mac before its first thermal event).
+# host that records no limit (Apple Silicon, an Intel Mac before its first thermal event). It runs
+# shell builtins only, so a read starts no process beyond the stub's own.
 PMSET = """#!/bin/sh
 echo "$*" >> {calls}
-n=$(($(wc -l < {calls})))
-line=$(sed -n "${{n}}p" {script})
-[ -n "$line" ] || line=$(tail -n 1 {script})
+n=0
+while read -r _; do n=$((n+1)); done < {calls}
+i=0; line=
+while read -r l; do
+  i=$((i+1)); last=$l
+  if [ "$i" -eq "$n" ]; then line=$last; break; fi
+done < {script}
+[ -n "$line" ] || line=$last
 case "$line" in
   fail) exit 1 ;;
-  hang) exec sleep 30 ;;
+  hang) exec sleep 3600 ;;
   bad) printf '\\377\\n' ;;
   garbled) printf 'CPU Power notify\\n\\tCPU_Speed_Limit \\t= ?\\n' ;;
   empty) ;;
@@ -46,9 +52,16 @@ case "$line" in
   *) printf 'CPU Power notify\\n\\tCPU_Scheduler_Limit \\t= 100\\n\\tCPU_Speed_Limit \\t= %s\\n' "$line" ;;
 esac
 """
+# quiet's bound on one read, in seconds: far above what a stub takes on a starved host, so only the
+# "hang" stub meets it (the product's own is 2 s); the tests run quiet with it set in place of that
+PMSET_BOUND = 10
+BOUNDED_QUIET = (
+    f"import os, sys; sys.path.insert(0, {str(QUIET.parent)!r}); import quiet; "
+    "quiet.PMSET_TIMEOUT = int(os.environ['QUIET_TEST_PMSET_BOUND']); sys.exit(quiet.main())"
+)
 FAILED_READS = {  # each way a read fails, and the cause quiet names
     "fail": "pmset exited 1",
-    "hang": "pmset took over 2 s",
+    "hang": f"pmset took over {PMSET_BOUND} s",
     "bad": "pmset printed undecodable output",
     "garbled": "pmset printed a CPU_Speed_Limit that does not parse",
     "empty": "pmset printed nothing",
@@ -80,6 +93,7 @@ class Quiet(unittest.TestCase):
             QUIET_DISK_MIN_GB="0",
             QUIET_MIN_MEM_GB="0",  # a CI runner has less free memory than the default floor
             QUIET_STARVE_MIN="2",
+            QUIET_TEST_PMSET_BOUND=str(PMSET_BOUND),
         )
         # every test reads the CPU speed limit from this stub, never the host's own temperature
         self.therm, self.pmset_calls = self.dir / "therm", self.dir / "pmset-calls"
@@ -103,7 +117,7 @@ class Quiet(unittest.TestCase):
 
     def quiet(self, *args: str, **env: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
-            [sys.executable, str(QUIET), *args],
+            [sys.executable, "-c", BOUNDED_QUIET, *args],
             env={**self.env, **env},
             stdin=subprocess.DEVNULL,
             text=True,
@@ -118,7 +132,9 @@ class Quiet(unittest.TestCase):
         return self.log.read_text().split() if self.log.exists() else []  # none written yet
 
     def listed(self) -> str:
-        return subprocess.run([sys.executable, str(QUIET), "list"], env=self.env, text=True, capture_output=True).stdout
+        return subprocess.run(
+            [sys.executable, "-c", BOUNDED_QUIET, "list"], env=self.env, text=True, capture_output=True
+        ).stdout
 
     def until(self, test: Callable[[], object], seconds: float = HANG) -> None:
         end = time.time() + seconds
@@ -223,14 +239,18 @@ class Quiet(unittest.TestCase):
         self.assertEqual(self.events(), ["T-term", "T-exit", "U-start"])
 
     def test_list_shows_requests_waiting_for_a_hold(self) -> None:
-        a = self.quiet("exclusive", "A", "10", "A", "--", "sleep", "4")
-        time.sleep(1)
+        go = self.dir / "go"
+        a = self.quiet("exclusive", "A", "10", "A", "--", "bash", "-c", f"until [ -e {go} ]; do sleep 0.1; done")
+        self.until(lambda: "A [" in self.listed())
         b = self.quiet("exclusive", "B", "10", "the benchmark", "--", "true")
-        time.sleep(1.5)
-        listed = self.listed()
-        for p in (a, b):
-            p.communicate(timeout=HANG)
-        self.assertIn("B.pending [waiting, strict: behind a strict hold]: the benchmark", listed)
+        waiting = "B.pending [waiting, strict: behind a strict hold]: the benchmark"
+        try:
+            self.until(lambda: waiting in self.listed())  # B's first poll writes its reason
+            self.assertIn(waiting, self.listed())
+        finally:
+            go.touch()
+            for p in (a, b):
+                p.communicate(timeout=HANG)
 
     def test_a_starving_build_goes_before_a_queued_measurement(self) -> None:
         go = self.dir / "go"
@@ -395,10 +415,11 @@ class Quiet(unittest.TestCase):
     def test_a_measurement_waits_for_the_cpu_speed_limit(self) -> None:
         self.limits("60")
         p = self.quiet("strict", "S", "10", "measure", "--", "bash", "-c", self.mark("S", 0), QUIET_THERMAL_WAIT="60")
-        self.until(lambda: "S.pending" in self.listed() or self.log.exists())
+        waiting = "S.pending [waiting, strict: CPU speed limit 60%]: measure"
+        self.until(lambda: waiting in self.listed() or self.log.exists())  # the first poll writes its reason
         time.sleep(1)  # five polls at 60%
         self.assertFalse(self.log.exists(), "a measurement started at a CPU speed limit of 60%")
-        self.assertIn("S.pending [waiting, strict: CPU speed limit 60%]: measure", self.listed())
+        self.assertIn(waiting, self.listed())
         self.limits("100")
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 0, err)
