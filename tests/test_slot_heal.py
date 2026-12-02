@@ -13,12 +13,13 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
+import harness  # first: it puts the tools' directory on sys.path
 from harness import CampaignCase, campaign_module
 
 
@@ -138,6 +139,23 @@ class Heal(CampaignCase):
         self.valid(self.slot, commit)
         self.assertNotIn("locked", self.git(self.home, "worktree", "list", "--porcelain"))
 
+    def test_a1_a_kept_slot_whose_reset_fails_is_made_again(self) -> None:
+        """An add killed mid-checkout (KILL only: no cleanup), the slot kept in place: `.git` and the
+        admin dir are valid, but the dead add's leftovers fail the next reset. The next job makes the
+        slot again by the heal's one path, its log naming the failed reset, and passes."""
+        commit, go, inside = self.gated()
+        self.slot.parent.mkdir(parents=True)
+        self.killed_add(self.slot, commit, inside)
+        go.touch()
+        with self.jobs_env():
+            self.assertEqual(self.module.unregistered(self.slot), "")
+        nxt = self.run_in(self.c, self.BUILD, "--sync")
+        s = self.job(nxt)
+        self.assertEqual((s["state"], s.get("exit")), ("done", 0), s)
+        self.assertIn(f"campaign: slot s made again: its reset to {self.c[:12]} failed: ", self.log(nxt))
+        self.valid(self.slot, self.c)
+        self.assertNotIn("locked", self.git(self.home, "worktree", "list", "--porcelain"))
+
     def test_a1_drop_slot_removes_a_registration_a_killed_add_left_locked(self) -> None:
         """drop_slot (landing, `job prune`, a quest's last job) removes a locked entry with the slot."""
         commit, _, inside = self.gated()
@@ -225,6 +243,47 @@ class Heal(CampaignCase):
             self.module.reap()
         go.touch()
         self.wait(jid)
+        st = self.job(jid)
+        self.assertEqual((st["state"], st.get("exit"), st.get("attempt", 1)), ("done", 0, 1), st)
+        self.valid(self.slot, commit)
+
+    def test_a2_a_long_wait_for_the_slots_lock_leaves_the_add_its_beat(self) -> None:
+        """The setup cap counts from the slot's lock: a runner that waited past the cap for the lock (a
+        `--sync` job beside a holder) still beats through its slow add, so no reader reaps it."""
+        self.env.update(CAMPAIGN_STALE_SECONDS="5", CAMPAIGN_SETUP_SECONDS="12")
+        commit, go, inside = self.gated()
+        with self.jobs_env():
+            held = self.module.slot_lock_try(self.slot)
+        self.assertIsNotNone(held)
+        argv = [sys.executable, str(harness.CAMPAIGN), "job", "submit", "--sync", "--slot", "s", "--commit", commit]
+        cli = subprocess.Popen(
+            [*argv, "--", self.BUILD],
+            cwd=self.home,
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(cli.kill)
+        mine = lambda: [p.parent.name for p in (self.root / "jobs").glob("*/spec.json") if commit in p.read_text()]  # noqa: E731
+        self.wait_until(lambda: bool(mine()) and self.job(mine()[0]).get("state") == "running", timeout=60)
+        jid = mine()[0]
+
+        def steady(seconds: float) -> None:  # the job stays on attempt 1 while readers reap
+            end = time.time() + seconds
+            while time.time() < end:
+                with self.jobs_env(), mock.patch.object(self.module.runner, "STALE", 5.0):
+                    self.module.reap()
+                st = self.job(jid)
+                self.assertEqual((st.get("state"), st.get("attempt", 1)), ("running", 1), st)
+                time.sleep(0.3)
+
+        steady(14)  # past the cap, waiting for the lock
+        assert held is not None
+        held.close()
+        self.wait_until(inside.exists, timeout=60)
+        steady(9)  # the add held past STALE, inside the cap
+        go.touch()
+        cli.wait(timeout=120)
         st = self.job(jid)
         self.assertEqual((st["state"], st.get("exit"), st.get("attempt", 1)), ("done", 0, 1), st)
         self.valid(self.slot, commit)
