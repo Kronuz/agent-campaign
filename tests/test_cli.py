@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -144,6 +145,27 @@ class Runner(unittest.TestCase):
         code, out = self.run_py(root, "test_a test_nope", nested=False)
         self.assertEqual(code, 2, out)
         self.assertIn("run.py: no test id starts with 'test_nope'", out)
+
+    def test_an_argument_naming_no_test_id_fails_the_run(self) -> None:
+        """F17: an empty or whitespace-only argument exits 2 instead of running every test."""
+        root = self.suite()
+        for arg in (" ", ""):
+            code, out = self.run_py(root, "test_a", arg, nested=False)
+            self.assertEqual(code, 2, out)
+            self.assertIn(f"run.py: {arg!r} names no test id", out)
+
+    def test_no_test_clears_the_guard_for_the_real_run_py(self) -> None:
+        """F16: a command that clears CAMPAIGN_RUN_PY runs a copy of run.py beside no test, never the
+        suite's own (the 2026-12-07 incident's shape)."""
+        cleared = re.compile(r"CAMPAIGN_RUN_PY\S*\s+python3\s+(\S+)")
+        real = re.compile(r"\{RUN_PY\}|tests/run\.py|with_name\(.run\.py.\)")
+        found = [
+            f"{path.name}:{n}"
+            for path in sorted(Path(__file__).parent.glob("test_*.py"))
+            for n, line in enumerate(path.read_text().splitlines(), 1)
+            if (m := cleared.search(line)) and real.search(m.group(1))
+        ]
+        self.assertEqual(found, [])
 
     def test_a_run_py_started_under_another_refuses(self) -> None:
         """A test that runs run.py must not recurse: a nested run.py exits 2 and runs nothing."""

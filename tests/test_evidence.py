@@ -666,7 +666,7 @@ class Evidence(CampaignCase):
             self.assertEqual(self.job(jid)["state"], "failed", jid)
             self.assertIn(why, self.job(jid)["note"])
         self.fails(self.home, "land", "fix", match="criteria without evidence")
-        self.assertIn(f"{missing} failed: ran no test", self.ok(wt, "brief").out)
+        self.assertIn(f"{missing} failed: its log shows no failed test", self.ok(wt, "brief").out)
 
     def test_a_fails_without_record_is_read_by_the_rule_it_was_submitted_under(self) -> None:
         campaign = campaign_module()

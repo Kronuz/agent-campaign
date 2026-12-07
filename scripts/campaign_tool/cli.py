@@ -504,7 +504,7 @@ def parser() -> argparse.ArgumentParser:
         "--fails-without",
         action="store_true",
         help="--for a test run where the fix is missing, or --task a probe that must fail: "
-        "the job passes when CMD exits nonzero (not 124, 126, 127)",
+        "the job passes when its log shows a test that ran and failed (a FAIL line, a runner's failed test, a crash)",
     )
     p.add_argument("--repo", metavar="PATH", help="repository (default: this one, or the quest's)")
     p.add_argument("--commit", metavar="REF", help="the commit to run (default: HEAD, or the quest's branch)")

@@ -66,10 +66,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   tag, and `land` reads the newest that counts at the head. `--fails-without` marks a test run
   where the fix is missing (a mutant, one commit on the head, or the base): the flag owns the
   inversion, so give the plain test, not `! test`. The job counts only when its `--build` built and
-  its log shows a test that ran and failed (a `FAIL`/`FAILED` line, unittest's `ERROR: test`,
-  ctest's failed test, a failed `CHECK(`, an assert, a sanitizer report, a crash); a usage error, a
-  step that failed first, a build in the command or a timeout alone reads "ran no test", so a
-  harness prints `FAIL <what>` for a check that fails. Jobs recorded before the flag inverted keep
+  its log shows a test that ran and failed (a line starting `FAIL` or `FAILED`, a runner's failed
+  test, a failed `CHECK(`, an assert, a sanitizer report, a crash); anything else, a timeout alone
+  included, reads "its log shows no failed test", so a harness prints `FAIL <what>` first on its
+  line for a check that fails. Jobs recorded before the flag inverted keep
   their rule (command exits 0). Submit refuses both tags for one criterion. Otherwise a criterion
   counts the gate check its text names, or the journal's Evidence rows.
 - **Read sets** (`reads.json`). A `none` or `light` job on Linux runs under `strace -f`

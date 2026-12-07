@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
+import unittest
 from pathlib import Path
 
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, scratch
 
 RUN_PY = Path(__file__).resolve().parent / "run.py"
+BARE_RUN_PY = f"mkdir e && cp {RUN_PY} e/ && env -u CAMPAIGN_RUN_PY python3 e/run.py"  # a copy beside no test
 FAILING = "python3 app.py | grep -q 2 || { echo 'FAIL: app prints two'; exit 1; }"  # main prints 1
 UNITTEST = "printf 'import unittest\\nclass T(unittest.TestCase):\\n def test_a(self): {}\\n' > t_test.py"
 
@@ -64,20 +67,20 @@ class FailsWithout(CampaignCase):
     def test_a_command_that_did_not_run_is_not_evidence(self) -> None:
         wt = self.quest_with_a_test()
         jids = self.mutants(wt, ["--", "exit 125"], ["--", "no-such-command-here"], ["--", "/etc/hosts"])
-        none = "ran no test: its log shows no test that ran and failed"
+        none = "its log shows no failed test"
         self.refused(wt, jids, f"{none} (exit 125)", f"{none} (exit 127)", f"{none} (exit 126)")
         campaign = campaign_module()  # a record with no log, finished as "done" by an older rule
         old = {"id": "j", "spec": {"fails_without": campaign.FAILS_WITHOUT}, "state": {"state": "done", "exit": 1}}
         self.assertFalse(campaign.fails_without_met(old))
-        self.assertIn("j done: ran no test", campaign.fails_without_why(old))
+        self.assertIn("j done: its log shows no failed test", campaign.fails_without_why(old))
 
     def test_a_job_whose_log_shows_no_failed_test_ran_no_test(self) -> None:
         """A5: the job counts only when its log shows a test that ran and failed; a usage error, a step
-        that failed before the test, a harness's own wording and a build's failure all ran no test."""
+        that failed before the test, a harness's own wording and a build's failure show no failed test."""
         wt = self.quest_with_a_test()
-        none = "ran no test: its log shows no test that ran and failed"
+        none = "its log shows no failed test"
         cases = [  # each command and its exit
-            (f"env -u CAMPAIGN_RUN_PY python3 {RUN_PY} no_such_test_id", 2),  # run.py's usage error, not its guard
+            (f"{BARE_RUN_PY} no_such_test_id", 2),  # run.py's usage error, not its guard
             (f"git show 0123456ripts/app.py && ({FAILING})", 128),  # a mangled step before the test
             ("echo 'a check of its own went wrong'; exit 1", 1),  # a harness with no word for a failed test
             ("echo 't.cc:3:5: error: use of undeclared identifier FAIL'; exit 1", 1),  # a compiler's diagnostic
@@ -118,9 +121,9 @@ class FailsWithout(CampaignCase):
             ("[  FAILED  ] Suite.test (0 ms)", "[ FAILED ] Suite.test"),  # gtest
             ("test cases: 2 | 1 passed | 1 failed", "test cases: 2 | 1 passed | 1 failed"),  # Catch2
             ("  FAIL ../tests/t.cc:12: CHECK(a == b)", "FAIL ../tests/t.cc:12"),  # a CHECK harness
-            ("r1   FAIL ../tests/t.cc:12: CHECK(a == b)", "r1 FAIL ../tests/t.cc"),  # ... its line tagged
+            ("r1   FAIL ../tests/t.cc:12: CHECK(a == b)", "../tests/t.cc:12: CHECK"),  # ... tagged: its check
             ("../test/t.cc:12: CHECK(a == b)", "../test/t.cc:12: CHECK(a == b)"),  # ... its line bare
-            ("limits: FAILED", "limits: FAILED"),
+            ("FAILED: a nonzero byte in the padding refuses", "FAILED: a nonzero byte"),  # not a build output
             ("3 of 9 checks FAILED", "3 of 9 checks FAILED"),
             ("FAILED:\\n  the node did not stop within 20 s", "FAILED:"),
             ("failed: the descriptor wakes within 2000 ms", "failed: the descriptor"),  # a test main's own
@@ -146,7 +149,7 @@ class FailsWithout(CampaignCase):
         sigint = "python3 -c 'import os, signal; signal.signal(2, signal.SIG_DFL); os.kill(os.getpid(), 2)'"
         summary = "The following tests FAILED:\\n\\t  1 - t (Timeout)\\n"  # its header names no failure
         commands = [["--", f"echo '{timeout}'; exit 8"], ["--", sigint], ["--", f"printf '{summary}'; exit 8"]]
-        whys = ["it timed out: its log says '1/1 Test #1: t .", "ran no test: its log shows no test that ran"]
+        whys = ["it timed out: its log says '1/1 Test #1: t .", "its log shows no failed test"]
         whys.append("it timed out: its log says '1 - t (Timeout)'")
         if shutil.which("ctest"):  # the real one, a test past its TIMEOUT
             slow = "add_test(t /bin/sleep 30)\\nset_tests_properties(t PROPERTIES TIMEOUT 1)\\n"
@@ -200,3 +203,63 @@ class FailsWithout(CampaignCase):
         (real,) = self.mutants(wt, ["--", FAILING])
         self.counted([real], "FAIL: app prints two")
         self.ok(self.home, "land", "fix")
+
+
+class Shapes(unittest.TestCase):
+    """The detector on each runner's and tool's own output, read as a job's log (review round 5)."""
+
+    def verdicts(self, cases: list[tuple[int, str]]) -> list[bool]:
+        """Whether each (exit, log) counts as a failed test."""
+        miss = campaign_module().fails_without_miss
+        with tempfile.TemporaryDirectory(dir=scratch()) as tmp:
+            out = []
+            for n, (code, text) in enumerate(cases):  # a log each: the reader caches by path, size and mtime
+                (log := Path(tmp) / f"log{n}").write_text(text)
+                out.append(not miss({"exit": code}, log))
+            return out
+
+    def test_a_failure_word_counts_only_where_a_harness_writes_it(self) -> None:
+        """F15: FAIL or FAILED mid-line, an xtrace, a diff, an echoed script, a patch's hunk, a compiler's
+        or linker's line, a build output's FAILED: none shows a failed test."""
+        cases = [
+            (1, "patching file t.cc\nHunk #1 FAILED at 12.\n1 out of 1 hunk FAILED -- saving rejects\n"),
+            (1, "+ grep -q FAIL out.txt\nmake: *** No rule to make target\n"),
+            (2, "diff --git a/t.sh b/t.sh\n-  echo 'FAIL: x'; exit 1\n+  true\n"),
+            (1, '    echo "FAIL: $name"\n./t.sh: line 3: x: command not found\n'),
+            (1, "  [vm] FAILED: CMakeFiles/t.dir/t.cc.o\n"),
+            (1, "FAILED: CMakeFiles/t.dir/t.cc.o\nninja: build stopped\n"),
+            (1, "\x1b[31mFAILED: \x1b[0mCMakeFiles/t.dir/t.cc.o\n"),
+            (1, "/usr/bin/ld: t.o: in function `main': undefined reference to `FAIL'\n"),
+            (1, "t.cc:5:3:   required from 'void FAIL()'\n"),
+            (1, "t.cc:5: error: 'FAIL' was not declared\n"),
+            (1, '1: Test command: /b/t "--filter=FAIL"\n'),
+            (1, "quiet: hold FAILED to start: load\n"),
+            (1, "-- Check for working CXX compiler - FAILED\n"),
+            (65, "** BUILD FAILED **\n"),
+            (2, "mutant: expect FAIL from t\nusage: t [opts]\n"),
+        ]
+        self.assertEqual(self.verdicts(cases), [False] * len(cases))
+
+    def test_colored_doctest_and_runner_shapes_count(self) -> None:
+        """F14: a FAIL line and a sanitizer report in color, doctest, a bare `FAILED: <what>`, and the
+        runners' own shapes (gtest, go, unittest -v, cargo, TAP, pytest, an uncaught exception)."""
+        esc = "\x1b"
+        cases = [
+            (1, f"{esc}[31mFAIL{esc}[0m: replica 2 diverged\n"),
+            (1, f"{esc}[1;31mFAILED{esc}[0m limits\n"),
+            (1, f"{esc}[1m{esc}[31m==4242==ERROR: AddressSanitizer: x{esc}[0m\n"),
+            (1, f"{esc}[0;31m[  FAILED  ] {esc}[mS.t (0 ms)\n"),
+            (1, "t.cc:6: ERROR: CHECK( 1 == 2 ) is NOT correct!\n[doctest] Status: FAILURE!\n"),
+            (1, "t.cc:6: FATAL ERROR: REQUIRE( x ) is NOT correct!\n"),
+            (1, "[doctest] test cases: 1 | 0 passed | 1 failed | 0 skipped\n"),
+            (1, "FAILED: a nonzero byte in a page's padding refuses\n"),
+            (1, "--- FAIL: TestX (0.00s)\n"),
+            (1, "test_a (t.T.test_a) ... FAIL\n"),
+            (101, "test t ... FAILED\n"),
+            (1, "1..2\nok 1 - a\nnot ok 2 - b\n"),
+            (1, "F\n=== 1 failed in 0.01s ===\n"),
+            (1, "libc++abi: terminating due to uncaught exception of type std::runtime_error: x\n"),
+            (1, "terminate called after throwing an instance of 'std::logic_error'\n"),
+            (1, "r1 1 of 9 checks FAILED\n"),
+        ]
+        self.assertEqual(self.verdicts(cases), [True] * len(cases))

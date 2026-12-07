@@ -164,7 +164,7 @@ def parsed_submit(spec: Json, a: argparse.Namespace, ids: list[str]) -> str:
         "task": spec.get("task"),
         "inputs": ",".join(spec.get("inputs", [])),
         "for": ",".join(ids),
-        "fails-without": "the command must exit nonzero" if a.fails_without else "",
+        "fails-without": "its log must show a test that ran and failed" if a.fails_without else "",
         "ref": refs,
         "cwd": spec.get("cwd"),
         "slot": spec.get("slot"),

@@ -109,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"run.py: refusing to run inside run.py ({NESTED} is set)", file=sys.stderr)
         return 2
     os.environ[NESTED] = "1"  # every test, and anything it starts, inherits it
+    if empty := [arg for arg in a.only if not arg.split()]:
+        print(f"run.py: {empty[0]!r} names no test id", file=sys.stderr)
+        return 2
     a.only = [test for arg in a.only for test in arg.split()]  # a list quoted as one argument is still a list
     sys.path.insert(0, str(HERE))
     loaded = unittest.TestLoader().discover(str(HERE), pattern="test_*.py", top_level_dir=str(HERE))
