@@ -225,9 +225,8 @@ class Superseded(CampaignCase):
         mine, theirs = self.handed_while_retiring(lambda tool, job, token: tool.jobs.unclaim(job, token))
         self.assertEqual(theirs, mine)
         self.assert_queued(mine)
-        self.assertIn(
-            ["demo", "other"], [json.loads(f.read_text()) for f in (self.root / "jobs" / mine / "askers").iterdir()]
-        )
+        askers = [json.loads(f.read_text())[1] for f in (self.root / "jobs" / mine / "askers").iterdir()]
+        self.assertEqual(askers, ["other"], "the submit's ask was not recorded")
 
     def test_a_submit_handed_a_job_retire_cancels_queues_its_own(self) -> None:
         def cancel(tool: Any, job: dict[str, Any], token: dict[str, Any]) -> None:
