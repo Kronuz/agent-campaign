@@ -7,9 +7,9 @@ import json
 import shutil
 from pathlib import Path
 
-from harness import CampaignCase
+from harness import CampaignCase, failing
 
-PROBE = "grep -q 'X = 0' lib/util.py"  # fails at the task's head by design: it holds X = 2
+PROBE = failing("grep -q 'X = 0' lib/util.py")  # fails at the task's head by design: it holds X = 2
 
 
 class TaskProbes(CampaignCase):

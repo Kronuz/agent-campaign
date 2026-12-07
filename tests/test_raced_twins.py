@@ -77,6 +77,9 @@ class Raced(CampaignCase):
             json.dumps({"refs": {}, "env": {}, "level": "light", **spec, "after": list(after)})
         )
         (d / "state.json").write_text(json.dumps(state))
+        if exit_code:  # its log shows the test that failed, as a fails-without counts it
+            (d / "a1").mkdir()
+            (d / "a1" / "log").write_text("FAIL: the check\n")
 
     def edit_state(self, jid: str, **fields: Any) -> None:
         path = self.root / "jobs" / jid / "state.json"

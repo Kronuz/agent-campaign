@@ -8,9 +8,9 @@ import os
 from pathlib import Path
 from unittest import mock
 
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, failing
 
-PASSES = "python3 app.py | grep -q 2"
+PASSES = failing("python3 app.py | grep -q 2")
 FLAKES = "python3 app.py | grep -q 3"  # the same test failing at the same code: exit 1
 JOURNAL = ".campaign/demo/journal/fix.md"
 FLAKY = (  # fails on its first run and passes on every later one, at the same code

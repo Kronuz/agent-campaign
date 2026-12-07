@@ -6,7 +6,7 @@ import json
 import sys
 from typing import Any
 
-from harness import CampaignCase
+from harness import CampaignCase, failing
 
 
 class EvidenceHints(CampaignCase):
@@ -65,7 +65,7 @@ class EvidenceHints(CampaignCase):
         mutant = self.git(self.home, "rev-parse", "main")  # the code without the fix
         self.git(self.home, "update-ref", "refs/campaign/demo/fix-a1", mutant)
         self.commit(wt, {"app.py": "print(2)\n"})
-        test = "python3 app.py | grep -q 2"
+        test = failing("python3 app.py | grep -q 2")
         probe = self.submit(wt, "--quest", "fix", "--for", "A2", "--", test)
         tags = ("--quest", "fix", "--for", "A2", "--fails-without", "--commit", "refs/campaign/demo/fix-a1")
         pre = self.submit(wt, *tags, "--", test)

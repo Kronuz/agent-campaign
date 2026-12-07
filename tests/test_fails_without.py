@@ -79,7 +79,11 @@ class FailsWithout(CampaignCase):
         cases = [  # each command and its exit
             (f"env -u CAMPAIGN_RUN_PY python3 {RUN_PY} no_such_test_id", 2),  # run.py's usage error, not its guard
             (f"git show 0123456ripts/app.py && ({FAILING})", 128),  # a mangled step before the test
-            ("echo 'failed: a check of its own'; exit 1", 1),  # a harness with no FAIL line
+            ("echo 'a check of its own went wrong'; exit 1", 1),  # a harness with no word for a failed test
+            ("echo 't.cc:3:5: error: use of undeclared identifier FAIL'; exit 1", 1),  # a compiler's diagnostic
+            ("printf '    3 |   FAIL(x);\\n'; exit 1", 1),  # a compiler's source line
+            ("echo '** BUILD FAILED **'; exit 65", 65),  # Xcode's failed build
+            ("echo '0 of 3 runs failed, 0 failures'; exit 1", 1),  # counts of none
             ("echo 'FAILED: CMakeFiles/app.dir/app.cc.o'; exit 1", 1),  # ninja: a build in the command
             ("kill -KILL $$", 137),  # killed from outside before any test failed
         ]
@@ -107,18 +111,53 @@ class FailsWithout(CampaignCase):
         self.counted(self.mutants(wt, *(["--", cmd] for cmd, _ in cases)), *(line for _, line in cases))
         self.ok(self.home, "land", "fix")
 
+    def test_every_runner_and_harness_wording_of_a_failed_test_is_evidence(self) -> None:
+        """A5: the failed-test lines tests and harnesses print, each alone in its log after a build's noise."""
+        wt = self.quest_with_a_test()
+        lines = [  # each line as printed (printf escapes) and the start of what the note shows
+            ("[  FAILED  ] Suite.test (0 ms)", "[ FAILED ] Suite.test"),  # gtest
+            ("test cases: 2 | 1 passed | 1 failed", "test cases: 2 | 1 passed | 1 failed"),  # Catch2
+            ("  FAIL ../tests/t.cc:12: CHECK(a == b)", "FAIL ../tests/t.cc:12"),  # a CHECK harness
+            ("r1   FAIL ../tests/t.cc:12: CHECK(a == b)", "r1 FAIL ../tests/t.cc"),  # ... its line tagged
+            ("../test/t.cc:12: CHECK(a == b)", "../test/t.cc:12: CHECK(a == b)"),  # ... its line bare
+            ("limits: FAILED", "limits: FAILED"),
+            ("3 of 9 checks FAILED", "3 of 9 checks FAILED"),
+            ("FAILED:\\n  the node did not stop within 20 s", "FAILED:"),
+            ("failed: the descriptor wakes within 2000 ms", "failed: the descriptor"),  # a test main's own
+            ("run 1 rc=134 Assertion failed: (gap >= 90), function rate, file t.cc, line 5.", "Assertion failed: ("),
+            ("t: t.cc:5: int main(): Assertion \\140x\\047 failed.", "t: t.cc:5: int main(): Assertion"),
+            ("AssertionError: 2 != 1", "AssertionError: 2 != 1"),  # Python's
+            ("2 checks, 2 failures", "2 failures"),
+            ("rate: 3 of 3 runs failed", "rate: 3 of 3 runs failed"),
+            ("t10: failed 2 of 2", "t10: failed 2 of 2"),
+            ("==12==ERROR: AddressSanitizer: heap-use-after-free", "==12==ERROR: AddressSanitizer"),
+            ("SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior t.cc:3:5", "SUMMARY: UndefinedBehavior"),
+            ("t.cc:3:5: runtime error: signed integer overflow", "t.cc:3:5: runtime error"),
+            ("./r.sh: line 7: 95504 Abort trap: 6   ./t", "./r.sh: line 7: 95504 Abort trap"),  # a shell's
+        ]
+        noise = "[2/2] Linking CXX executable t\\n-- Performing Test HAVE_X - Failed\\n"
+        jids = self.mutants(wt, *(["--", f"printf '{noise}{line}\\n'; exit 1"] for line, _ in lines))
+        self.counted(jids, *(shown for _, shown in lines))
+
     def test_a_test_that_timed_out_or_was_interrupted_is_not_evidence(self) -> None:
         wt = self.quest_with_a_test()
         timeout = "1/1 Test #1: t ......***Timeout   1.09 sec"  # ctest: past the test's TIMEOUT
         # SIGINT at its default action, then sent to itself: a shell may ignore it (Linux bash -c does)
         sigint = "python3 -c 'import os, signal; signal.signal(2, signal.SIG_DFL); os.kill(os.getpid(), 2)'"
-        commands = [["--", f"echo '{timeout}'; exit 8"], ["--", sigint]]
-        whys = ["ran no test: its log says '1/1 Test #1: t .", "ran no test: its log shows no test that ran"]
+        summary = "The following tests FAILED:\\n\\t  1 - t (Timeout)\\n"  # its header names no failure
+        commands = [["--", f"echo '{timeout}'; exit 8"], ["--", sigint], ["--", f"printf '{summary}'; exit 8"]]
+        whys = ["it timed out: its log says '1/1 Test #1: t .", "ran no test: its log shows no test that ran"]
+        whys.append("it timed out: its log says '1 - t (Timeout)'")
         if shutil.which("ctest"):  # the real one, a test past its TIMEOUT
             slow = "add_test(t /bin/sleep 30)\\nset_tests_properties(t PROPERTIES TIMEOUT 1)\\n"
             commands.append(["--", f"mkdir -p s && cd s && printf '{slow}' > CTestTestfile.cmake && ctest"])
-            whys.append("ran no test: its log says '1/1 Test #1: t .")
+            whys.append("it timed out: its log says '1/1 Test #1: t .")
         self.refused(wt, self.mutants(wt, *commands), *whys)
+
+    def test_a_test_whose_checks_failed_before_it_timed_out_is_evidence(self) -> None:
+        wt = self.quest_with_a_test()
+        log = "  FAIL: node3 restarts from its state\\n1/1 Test #1: t ......***Timeout 180.37 sec\\n"
+        self.counted(self.mutants(wt, ["--", f"printf '{log}'; exit 8"]), "FAIL: node3 restarts from its state")
 
     def test_a_unittest_fixture_error_is_not_evidence(self) -> None:
         wt = self.quest_with_a_test()  # setUpClass or setUpModule raises: "Ran 0 tests", errors=1, exit 1

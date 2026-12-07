@@ -381,11 +381,27 @@ NO_RUN = (126, 127)  # not executable, not found: the command never ran, so it p
 FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one thing a fails-without counts
     rb"|".join(
         (
-            rb"^FAIL\b.*",  # run.py's and unittest's `FAIL: <test>`, and any harness's line for a failed test
+            # FAIL or FAILED as an upper-case word: run.py's and unittest's `FAIL: <test>`, a harness's
+            # `FAIL <check>`, `limits: FAILED`, `3 of 9 checks FAILED`, gtest's `[  FAILED  ]`, Catch2's and
+            # pytest's FAILED; not ninja's or Xcode's failed build, a compiler's diagnostic or source line, or
+            # ctest's summary header (it heads a timed-out test too: its line below names how each failed)
+            rb"^(?!FAILED: \S|.*\bBUILD FAILED\b|.*\[(?:build|setup) failed\]|.*:\d+:\d+: \w+: |\s*\d* \| "
+            rb"|The following tests FAILED:).*\bFAIL(?:ED)?\b.*",
+            rb"^\s*failed: .*",  # a test main's own `failed: <check>`
             rb"^ERROR: test\w* \((?!unittest\.loader\._FailedTest).*",  # unittest: a test method raised
             rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*(?:Failed|Exception).*",  # ctest: a test failed or crashed
             rb"^\s+\d+ - \S.* \((?:Failed|SEGFAULT|Subprocess aborted|Child aborted|ILLEGAL|BUS_ERROR|NUMERICAL"
             rb"|OTHER_FAULT|Exception)\)",  # ctest's summary of one
+            rb"\S+\.(?:c|cc|cpp|cxx|h|hh|hpp|m|mm|rs|py):\d+: (?:CHECK|REQUIRE|ASSERT|EXPECT)\w*\(.*",  # a failed check
+            rb"Assertion failed: .*|^.*: Assertion [`'].*' failed\..*",  # assert(): macOS's, then glibc's
+            rb"^AssertionError\b.*",  # Python's assert, in a harness's traceback
+            rb"\b[1-9]\d* (?:\w+ )?failures?\b.*|\b[1-9]\d* failure\(s\).*",  # `3 failures`, `2 checks, 2 failures`
+            rb"^.*\b(?:[1-9]\d* of \d+ (?:\w+ )?failed|failed [1-9]\d* of \d+)\b.*",  # `3 of 3 runs failed`
+            rb"^test cases:.*\| [1-9]\d* failed\b.*",  # Catch2's summary
+            rb"^==\d+==ERROR: \w+Sanitizer.*|^SUMMARY: \w+Sanitizer.*|^WARNING: ThreadSanitizer.*",  # sanitizers
+            rb"^.*\bruntime error: .*",  # UBSan
+            rb"^.*: line \d+: +\d+ (?:Abort trap|Segmentation fault|Bus error|Illegal instruction|Trace/BPT trap"
+            rb"|Floating point exception|Aborted).*",  # a shell's word for a test that crashed under it
         )
     ),
     re.M,
@@ -393,44 +409,65 @@ FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one 
 NO_RESULT_LINES = (  # a runner's line saying a test it was asked to run gave no result: it voids the log
     rb"^No tests were found",  # ctest: nothing matched
     rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*Not Run",  # ctest: a selected test's executable was never built
-    rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*Timeout",  # ctest: a test past its TIMEOUT, no more than exit 124
     rb"^Ran 0 tests in ",  # unittest: no test method ran (none matched, or a setUpClass/setUpModule error)
     rb"^ImportError: Failed to import test module:",  # unittest: a test module that did not import
     rb"^ERROR: could not load ",  # run.py: a test module that did not import
+)
+TIMED_OUT_LINES = (  # a runner's line saying its test ran past its bound: no more than exit 124, unless
+    # the log also shows a check of the test that failed before it
+    rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*Timeout",  # ctest: a test past its TIMEOUT
+    rb"^\s+\d+ - \S.* \(Timeout\)",  # ctest's summary of one
     rb"^timed out after \d+ s$",  # run.py: a test past its TEST_TIMEOUT
 )
 NO_RESULT = re.compile(b"|".join(NO_RESULT_LINES), re.M)
+TIMED_OUT = re.compile(b"|".join(TIMED_OUT_LINES), re.M)
+CUE = re.compile(  # a word every `FAILED_TEST` line holds: only lines holding one are matched in full
+    rb"FAIL|failed|failure|Assertion|CHECK|REQUIRE|ASSERT|EXPECT|Sanitizer|runtime error|Test +#|: line \d"
+)
 CRASHES = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV"}
 
 
 @functools.lru_cache(maxsize=256)
-def _log_lines(log: str, stat: tuple[int, int]) -> tuple[str, str]:
-    """LOG's first no-result line and first failed-test line ("" for none), each with its spaces folded;
+def _log_lines(log: str, stat: tuple[int, int]) -> tuple[str, str, str]:
+    """LOG's first no-result, timed-out and failed-test lines ("" for none), each with its spaces folded;
     STAT keys the cache to its content."""
     try:
         data = Path(log).read_bytes()
     except OSError:
-        return "", ""
-    return _folded(NO_RESULT.search(data)), _folded(FAILED_TEST.search(data))
+        return "", "", ""
+    return _folded(NO_RESULT.search(data)), _folded(TIMED_OUT.search(data)), _folded(_failed_test(data))
+
+
+def _failed_test(data: bytes) -> re.Match[bytes] | None:
+    """DATA's first `FAILED_TEST` line, matched one cued line at a time: linear in the log's size."""
+    pos = 0
+    while cue := CUE.search(data, pos):
+        start, end = data.rfind(b"\n", 0, cue.start()) + 1, data.find(b"\n", cue.end())
+        end = len(data) if end < 0 else end
+        if found := FAILED_TEST.search(data, start, end):
+            return found
+        pos = end + 1
+    return None
 
 
 def _folded(found: re.Match[bytes] | None) -> str:
     return " ".join(found.group().decode(errors="replace").split())[:120] if found else ""
 
 
-def log_lines(log: Path | None) -> tuple[str, str]:
-    """A job LOG's (no-result line, failed-test line), as `_log_lines`; ("", "") when it is gone."""
+def log_lines(log: Path | None) -> tuple[str, str, str]:
+    """A job LOG's (no-result, timed-out, failed-test) lines, as `_log_lines`; all "" when it is gone."""
     try:
         s = log.stat() if log is not None else None
     except OSError:
         s = None
-    return _log_lines(str(log), (s.st_size, s.st_mtime_ns)) if s else ("", "")
+    return _log_lines(str(log), (s.st_size, s.st_mtime_ns)) if s else ("", "", "")
 
 
 def fails_without_miss(st: Json, log: Path | None) -> str:
     """Why a finished --fails-without attempt (ST, its output LOG) shows nothing about the fix, or ""
     when it does: its build built and its log shows a test that ran and failed (`FAILED_TEST`, with no
-    `NO_RESULT` line), or the test crashed (`CRASHES`). Anything else ran no test."""
+    `NO_RESULT` line), or the test crashed (`CRASHES`). A test that only timed out (`TIMED_OUT`) shows
+    nothing; anything else ran no test."""
     built, code = (st.get("build") or {}).get("exit"), st.get("exit")
     if built not in (None, 0):
         return f"the mutant did not build: its build failed (exit {built}), so it shows nothing about the fix"
@@ -438,11 +475,13 @@ def fails_without_miss(st: Json, log: Path | None) -> str:
         return "the test passed without the fix: it must fail there"
     if code == 124:
         return "it timed out, so it shows nothing about the fix"
-    void, failed = log_lines(log)
+    void, timed, failed = log_lines(log)
     if void:
         return f"ran no test: its log says {void!r} (exit {code}), so it shows nothing about the fix"
     if failed or crash(code):
         return ""
+    if timed:
+        return f"it timed out: its log says {timed!r} (exit {code}), so it shows nothing about the fix"
     return f"ran no test: its log shows no test that ran and failed (exit {code}), so it shows nothing about the fix"
 
 
@@ -454,7 +493,7 @@ def crash(code: object) -> str:
 
 def fails_without_shown(code: int, log: Path | None) -> str:
     """What a counted --fails-without attempt shows: its failed-test line, or its crash."""
-    return log_lines(log)[1] or f"the test crashed: {crash(code)}"
+    return log_lines(log)[2] or f"the test crashed: {crash(code)}"
 
 
 def claim(job: Json) -> bool:

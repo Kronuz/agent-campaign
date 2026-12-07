@@ -12,9 +12,9 @@ import sys
 import time
 from pathlib import Path
 
-from harness import CAMPAIGN, CampaignCase
+from harness import CAMPAIGN, CampaignCase, failing
 
-TEST = "python3 app.py | grep -q 2"
+TEST = failing("python3 app.py | grep -q 2")
 
 
 def set_state(case: CampaignCase, wt: Path, pid: str, state: str) -> None:

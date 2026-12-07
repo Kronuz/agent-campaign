@@ -64,11 +64,14 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
 - **Tags** (`for.json`). `--for A1` records that the job proves criterion A1 of its quest by
   passing; a later run of the same job (same command, level, directory, environment) carries the
   tag, and `land` reads the newest that counts at the head. `--fails-without` marks a test run
-  where the fix is missing (a mutant, a revert or the base): the flag owns the inversion, so the
-  job passes when its command exits nonzero, and never on 124, 126, 127 or a failed `--build`;
-  give the plain test, not `! test`. Jobs recorded before the flag inverted keep their rule
-  (command exits 0). Submit refuses both tags for one criterion. Otherwise
-  a criterion counts the gate check its text names, or the journal's Evidence rows.
+  where the fix is missing (a mutant, one commit on the head, or the base): the flag owns the
+  inversion, so give the plain test, not `! test`. The job counts only when its `--build` built and
+  its log shows a test that ran and failed (a `FAIL`/`FAILED` line, unittest's `ERROR: test`,
+  ctest's failed test, a failed `CHECK(`, an assert, a sanitizer report, a crash); a usage error, a
+  step that failed first, a build in the command or a timeout alone reads "ran no test", so a
+  harness prints `FAIL <what>` for a check that fails. Jobs recorded before the flag inverted keep
+  their rule (command exits 0). Submit refuses both tags for one criterion. Otherwise a criterion
+  counts the gate check its text names, or the journal's Evidence rows.
 - **Read sets** (`reads.json`). A `none` or `light` job on Linux runs under `strace -f`
   (`$CAMPAIGN_STRACE` names another, `""` none); if it passes and the trace ends cleanly, its read
   set is every tracked file its processes touched, with its mode, and every path name. Any other

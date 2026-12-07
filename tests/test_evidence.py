@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from harness import CampaignCase, campaign_module
+from harness import FAILS, CampaignCase, campaign_module, failed_job, failing
 from test_evidence_once import CHECK
 
 
@@ -150,7 +150,7 @@ class Evidence(CampaignCase):
         self.git(self.home, "commit", "-qam", "named")
         self.run_cli(self.home, "wait", "--quest", "fix", "--timeout", "60")
         self.fails(self.home, "land", "fix", match=": A4 (")  # a passing check, but no failing job without the fix
-        mutant = self.submit(wt, "--quest", "fix", "--for", "A4", "--fails-without", "--", "exit 1")
+        mutant = self.submit(wt, "--quest", "fix", "--for", "A4", "--fails-without", "--", FAILS)
         self.ok(self.home, "wait", mutant, "--timeout", "60")
         self.ok(self.home, "land", "fix")
 
@@ -592,7 +592,7 @@ class Evidence(CampaignCase):
         brief = self.home / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
         self.git(self.home, "commit", "-qam", "criteria")
-        mutant = self.submit(wt, "--quest", "fix", "--for", "A1", "--fails-without", "--", "exit 1")
+        mutant = self.submit(wt, "--quest", "fix", "--for", "A1", "--fails-without", "--", FAILS)
         self.run_cli(wt, "wait", mutant, "--timeout", "60")  # one at a time: the fake cmux's writes interleave
         plain = self.submit(wt, "--quest", "fix", "--", "exit 2")
         self.run_cli(wt, "wait", plain, "--timeout", "60")
@@ -608,7 +608,7 @@ class Evidence(CampaignCase):
         self.git(self.home, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.fails(wt, "job", "submit", "--quest", "fix", "--fails-without", "--", "true", match="needs --for")
-        test = "python3 app.py | grep -q 2"
+        test = failing("python3 app.py | grep -q 2")
         self.submit(wt, "--quest", "fix", "--for", "A1", "--", test)
         self.submit(wt, "--quest", "fix", "--for", "A1", "--fails-without", "--commit", "main", "--", test)
         self.submit(wt, "--quest", "fix", "--for", "A1", "--fails-without", "--", test)  # passes: the fix is in
@@ -621,11 +621,12 @@ class Evidence(CampaignCase):
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 holds: a regression test"))
         self.git(self.home, "commit", "-qam", "criteria")
         self.commit(bad_only, {"lib/util.py": "X = 2\n"})
-        plain = self.submit(bad_only, "--quest", "other", "--for", "A1", "--", "grep -q 2 lib/util.py")
+        test = failing("grep -q 2 lib/util.py")
+        plain = self.submit(bad_only, "--quest", "other", "--for", "A1", "--", test)
         args = ("--quest", "other", "--for", "A1", "--fails-without")
-        inverted = self.submit(bad_only, *args, "--", "grep -q 2 lib/util.py")
+        inverted = self.submit(bad_only, *args, "--", test)
         self.assertNotEqual(plain, inverted, "the flag is part of a job's identity")
-        mutant = self.submit(bad_only, *args, "--commit", "main", "--", "grep -q 1 lib/util.py")
+        mutant = self.submit(bad_only, *args, "--commit", "main", "--", failing("grep -q 1 lib/util.py"))
         self.ok(self.home, "verify", "other")
         self.run_cli(self.home, "wait", "--quest", "other", "--timeout", "60")
         self.assertIn(f"{mutant} failed: the test passed without the fix", self.ok(bad_only, "brief").out)
@@ -641,11 +642,13 @@ class Evidence(CampaignCase):
             "--commit",
             "main",
             "--",
-            "grep -q 2 lib/util.py",
+            test,
         )
         self.ok(self.home, "wait", good)
         self.assertEqual(self.job(good)["state"], "done")
-        self.assertIn("failed without the fix, as it must (exit 1)", self.job(good)["note"])
+        self.assertIn(
+            "failed without the fix, as it must (FAIL: grep -q 2 lib/util.py; exit 1)", self.job(good)["note"]
+        )
         self.ok(self.home, "land", "other")
 
     def test_a_fails_without_job_never_counts_a_command_that_did_not_run(self) -> None:
@@ -663,14 +666,14 @@ class Evidence(CampaignCase):
             self.assertEqual(self.job(jid)["state"], "failed", jid)
             self.assertIn(why, self.job(jid)["note"])
         self.fails(self.home, "land", "fix", match="criteria without evidence")
-        self.assertIn(f"{missing} failed: exit 127", self.ok(wt, "brief").out)
+        self.assertIn(f"{missing} failed: ran no test", self.ok(wt, "brief").out)
 
     def test_a_fails_without_record_is_read_by_the_rule_it_was_submitted_under(self) -> None:
         campaign = campaign_module()
 
         def job(version: int, state: str, exit_code: int) -> dict[str, object]:
             spec: dict[str, object] = {"fails_without": version} if version else {}
-            return {"id": "j", "spec": spec, "state": {"state": state, "exit": exit_code}}
+            return failed_job(self.root, spec, {"state": state, "exit": exit_code})  # its log: a failed test
 
         met, why = campaign.fails_without_met, campaign.fails_without_why
         self.assertTrue(met(job(0, "done", 0)))  # an older, self-inverted command that exited 0

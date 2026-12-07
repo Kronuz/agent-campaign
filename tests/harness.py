@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -25,6 +26,22 @@ CAMPAIGN = SKILL / "scripts" / "campaign.py"
 CAMPAIGN_CODE = SKILL / "scripts" / "campaign_tool"  # the package the command imports
 QUIET = SKILL / "scripts" / "quiet.py"
 sys.path.insert(0, str(SKILL / "scripts"))  # the tools import report, so loading one in a test needs it
+FAILS = "echo 'FAIL: the test'; exit 1"  # a --fails-without command whose test ran and failed
+
+
+def failing(test: str) -> str:
+    """TEST, a shell check, printing the FAIL line a --fails-without job counts when it fails."""
+    return f"{test} || {{ echo {shlex.quote('FAIL: ' + test)}; exit 1; }}"
+
+
+def failed_job(
+    root: Path, spec: dict[str, Any], state: dict[str, Any], log: str = "FAIL: the test\n"
+) -> dict[str, Any]:
+    """A job record whose last attempt's log under ROOT holds LOG, as the evidence readers take it."""
+    jdir = root / "j"
+    (jdir / f"a{state.get('attempt', 1)}").mkdir(parents=True, exist_ok=True)
+    (jdir / f"a{state.get('attempt', 1)}" / "log").write_text(log)
+    return {"id": "j", "dir": jdir, "spec": spec, "state": state}
 
 
 def scratch() -> str | None:
