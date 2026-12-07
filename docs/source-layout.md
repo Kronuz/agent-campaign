@@ -99,9 +99,10 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `wait.py` (288 lines): Waiting: sleeping until a quest branch moves, a job ends, a message
   arrives, or the lead's to-do list has an item it has not been shown. Boundary: the wait command and what wakes it. Opened alone when a wait wakes too late or
   not at all.
-- `jobcmds.py` (653 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
-  `message`. Boundary: the `job` and `message` command lines over the job store and mail. Opened
-  alone to change a job command's options or output.
+- `jobcmds.py` (807 lines): The job commands (submit, list, show, log, rerun, cancel, prune),
+  `message`, and the cancel of a quest's superseded queued jobs (`retire`, run by submit, rerun and
+  `land`). Boundary: the `job` and `message` command lines over the job store and mail. Opened
+  alone to change a job command's options or output, or which queued jobs a quest's move cancels.
 - `checks.py` (254 lines): `check` and `verify`: the campaign's consistency, housekeeping, and a
   quest's gate checks as jobs. Boundary: the two commands that audit a campaign and queue its gates.
   Opened alone to add a consistency check or change what verify queues.

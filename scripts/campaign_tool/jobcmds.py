@@ -1,4 +1,5 @@
-"""The job commands (submit, list, show, log, rerun, cancel, prune) and messages."""
+"""The job commands (submit, list, show, log, rerun, cancel, prune), messages, and the cancel of a
+quest's superseded queued jobs."""
 
 from __future__ import annotations
 
