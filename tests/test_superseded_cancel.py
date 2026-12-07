@@ -206,8 +206,9 @@ class Landing(CampaignCase):
         self.assertIn("): cancelled, quest landed\ncampaign: cancelled 1 queued job no quest can use any more", r.err)
         for jid in (soak, free):
             self.assertEqual(self.job(jid)["state"], "queued", f"{jid} was cancelled at landing")
-        after = self.submit(self.home, "--quest", "ship", "--after", self.gate, "--", "true after landing")
-        self.submit(self.home, "--quest", "ship", "--after", self.gate, "--", "true one more")
+        landed = ("--quest", "ship", "--commit", "main", "--after", self.gate)  # its branch is gone
+        after = self.submit(self.home, *landed, "--", "true after landing")
+        self.submit(self.home, *landed, "--", "true one more")
         self.assertEqual(self.job(after)["state"], "queued", "a job asked for after landing was cancelled")
 
     def tearDown(self) -> None:
