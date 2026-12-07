@@ -4,7 +4,8 @@ marked `alone` (they load the whole machine or time it) one at a time with nothi
 
   python3 run.py [-j JOBS] [--durations N] [TEST ...]
 
-TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`). Every test
+TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`); one argument
+holding several, space-separated (a list quoted as one), is split into them. Every test
 isolates its own repositories, job queue and quiet directory, so the order does not matter. A failing
 test is named (`FAIL: ID`) the moment it ends; the end report repeats each with its output.
 Every test reads a CPU speed limit of 100 from a stub `pmset` that run.py puts first on PATH (quiet
@@ -102,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--durations", type=int, default=0, metavar="N", help="list the N slowest tests")
     ap.add_argument("only", nargs="*", metavar="TEST", help="run only tests whose id starts with one of these")
     a = ap.parse_args(argv)
+    a.only = [test for arg in a.only for test in arg.split()]  # a list quoted as one argument is still a list
     sys.path.insert(0, str(HERE))
     loaded = unittest.TestLoader().discover(str(HERE), pattern="test_*.py", top_level_dir=str(HERE))
     found = list(cases(loaded))

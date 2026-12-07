@@ -52,6 +52,7 @@ from .jobs import (
     awaited,
     campaign_env,
     fails_without_miss,
+    fails_without_shown,
     finish,
     load_job,
     read_stamp,
@@ -562,8 +563,8 @@ def outcome(
     log: Path | None = None,
 ) -> tuple[str, str]:
     """A command's result as the job's (state, note); BUILT is its staged build's exit, LOG its output.
-    A --fails-without job passes when its test ran and failed (`fails_without_miss`); a timeout and a
-    cancel never count as failing."""
+    A --fails-without job passes when its log shows a test that ran and failed (`fails_without_miss`);
+    a timeout and a cancel never count as failing."""
     if cancelled:
         return "cancelled", ""
     if timed_out or code == 124:
@@ -572,8 +573,9 @@ def outcome(
         if built not in (None, 0):
             return "failed", f"its build failed (exit {built})"
         return ("done" if code == 0 else "failed"), ""
-    miss = fails_without_miss({"exit": code, "build": {"exit": built}}, log)
-    return ("failed", miss) if miss else ("done", f"the test failed without the fix, as it must (exit {code})")
+    if miss := fails_without_miss({"exit": code, "build": {"exit": built}}, log):
+        return "failed", miss
+    return "done", f"the test failed without the fix, as it must ({fails_without_shown(code, log)}; exit {code})"
 
 
 def admission(d: Path, limit: float) -> str:

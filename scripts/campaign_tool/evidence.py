@@ -31,7 +31,18 @@ from .core import (
     section,
     table_cells,
 )
-from .jobs import FAILS_WITHOUT, NO_RUN, all_jobs, derived, fails_without_miss, job_key, key_links, load_job, resolve_job
+from .jobs import (
+    FAILS_WITHOUT,
+    NO_RUN,
+    all_jobs,
+    attempt_dir,
+    derived,
+    fails_without_miss,
+    job_key,
+    key_links,
+    load_job,
+    resolve_job,
+)
 from .journals import decisions, state_of
 from .repo import (
     SHA,
@@ -898,13 +909,19 @@ def named_check(c: Campaign, p: Json, text: str, commits: list[str]) -> Json | N
 
 def fails_without_met(j: Json) -> bool:
     """Whether a job tagged --fails-without shows the test failing where the fix is missing, by the
-    rule of its own record: a current job's test ran and failed (`fails_without_miss`); an older
+    rule of its own record: a current job's log shows a test that ran and failed (`fails_without_miss`,
+    re-read here, so a record finished under an older rule is judged by this one); an older
     job's self-inverted command exited 0; never a raced slot job (`raced`: its failure may be
     another commit's build)."""
     st = j["state"]
     if st.get("state") != "done" or raced(j):
         return False
-    return j["spec"].get("fails_without", 0) < FAILS_WITHOUT or not fails_without_miss(st)
+    return j["spec"].get("fails_without", 0) < FAILS_WITHOUT or not fails_without_miss(st, job_log(j))
+
+
+def job_log(j: Json) -> Path | None:
+    """The log of job J's last attempt, which a fails-without record is re-read by; None for no job dir."""
+    return attempt_dir(j) / "log" if j.get("dir") else None
 
 
 def fails_without_why(j: Json) -> str:
@@ -915,7 +932,7 @@ def fails_without_why(j: Json) -> str:
     if state == "failed" and v < FAILS_WITHOUT:
         return f"{j['id']} exited {st.get('exit')}: its command had to exit 0 where the fix is missing"
     if state in ("done", "failed") and v >= FAILS_WITHOUT:
-        why = (state == "failed" and st.get("note")) or fails_without_miss(st)
+        why = (state == "failed" and st.get("note")) or fails_without_miss(st, job_log(j))
         return f"{j['id']} {state}: {why or 'it did not fail without the fix'}"
     return f"{j['id']} {state}: no result yet" if state in ("queued", "running") else f"{j['id']} {state}"
 

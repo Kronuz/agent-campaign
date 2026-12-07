@@ -377,50 +377,84 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
 
 
 FAILS_WITHOUT = 2  # spec["fails_without"]: the command must fail; no field is a self-inverted command that exits 0
-NO_RUN = {  # the command ran no test
-    125: "exited 125 (git bisect's skip / the command's own refusal)",
-    126: "exit 126: the command did not run (it is not runnable)",
-    127: "exit 127: the command did not run (it was not found)",
-}
-KILLS = {2: "SIGINT", 9: "SIGKILL", 15: "SIGTERM"}  # sent from outside (the OOM killer, an operator), unlike a crash
-NO_TEST_LINES = (  # a runner's line saying a test it was asked to run gave no result
+NO_RUN = (126, 127)  # not executable, not found: the command never ran, so it proves nothing
+FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one thing a fails-without counts
+    rb"|".join(
+        (
+            rb"^FAIL\b.*",  # run.py's and unittest's `FAIL: <test>`, and any harness's line for a failed test
+            rb"^ERROR: test\w* \((?!unittest\.loader\._FailedTest).*",  # unittest: a test method raised
+            rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*(?:Failed|Exception).*",  # ctest: a test failed or crashed
+            rb"^\s+\d+ - \S.* \((?:Failed|SEGFAULT|Subprocess aborted|Child aborted|ILLEGAL|BUS_ERROR|NUMERICAL"
+            rb"|OTHER_FAULT|Exception)\)",  # ctest's summary of one
+        )
+    ),
+    re.M,
+)
+NO_RESULT_LINES = (  # a runner's line saying a test it was asked to run gave no result: it voids the log
     rb"^No tests were found",  # ctest: nothing matched
     rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*Not Run",  # ctest: a selected test's executable was never built
     rb"^ *\d+/\d+ Test +#\d+: .*\*\*\*Timeout",  # ctest: a test past its TIMEOUT, no more than exit 124
     rb"^Ran 0 tests in ",  # unittest: no test method ran (none matched, or a setUpClass/setUpModule error)
     rb"^ImportError: Failed to import test module:",  # unittest: a test module that did not import
+    rb"^ERROR: could not load ",  # run.py: a test module that did not import
+    rb"^timed out after \d+ s$",  # run.py: a test past its TEST_TIMEOUT
 )
-NO_TESTS = re.compile(b"|".join(NO_TEST_LINES), re.M)
+NO_RESULT = re.compile(b"|".join(NO_RESULT_LINES), re.M)
+CRASHES = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV"}
 
 
-def ran_no_test(log: Path) -> str:
-    """The first line of a job's LOG saying a test runner gave no result (`NO_TEST_LINES`), or "": the
-    one fact a fails-without record has only in its log."""
+@functools.lru_cache(maxsize=256)
+def _log_lines(log: str, stat: tuple[int, int]) -> tuple[str, str]:
+    """LOG's first no-result line and first failed-test line ("" for none), each with its spaces folded;
+    STAT keys the cache to its content."""
     try:
-        found = NO_TESTS.search(log.read_bytes())
+        data = Path(log).read_bytes()
     except OSError:
-        return ""
-    return " ".join(found.group().decode(errors="replace").split()) if found else ""
+        return "", ""
+    return _folded(NO_RESULT.search(data)), _folded(FAILED_TEST.search(data))
 
 
-def fails_without_miss(st: Json, log: Path | None = None) -> str:
-    """Why a finished --fails-without attempt (ST, with its LOG once) shows nothing about the fix, or
-    "" when it does: its build built, its command ran a test, and the test failed."""
+def _folded(found: re.Match[bytes] | None) -> str:
+    return " ".join(found.group().decode(errors="replace").split())[:120] if found else ""
+
+
+def log_lines(log: Path | None) -> tuple[str, str]:
+    """A job LOG's (no-result line, failed-test line), as `_log_lines`; ("", "") when it is gone."""
+    try:
+        s = log.stat() if log is not None else None
+    except OSError:
+        s = None
+    return _log_lines(str(log), (s.st_size, s.st_mtime_ns)) if s else ("", "")
+
+
+def fails_without_miss(st: Json, log: Path | None) -> str:
+    """Why a finished --fails-without attempt (ST, its output LOG) shows nothing about the fix, or ""
+    when it does: its build built and its log shows a test that ran and failed (`FAILED_TEST`, with no
+    `NO_RESULT` line), or the test crashed (`CRASHES`). Anything else ran no test."""
     built, code = (st.get("build") or {}).get("exit"), st.get("exit")
-    signum = -code if isinstance(code, int) and code < 0 else code - 128 if isinstance(code, int) else 0
     if built not in (None, 0):
         return f"the mutant did not build: its build failed (exit {built}), so it shows nothing about the fix"
     if code == 0:
         return "the test passed without the fix: it must fail there"
     if code == 124:
         return "it timed out, so it shows nothing about the fix"
-    if code in NO_RUN:
-        return f"{NO_RUN[code]}, so it shows nothing about the fix"
-    if signum in KILLS:
-        return f"exit {code}: it was killed by {KILLS[signum]} from outside, so it shows nothing about the fix"
-    if log is not None and (line := ran_no_test(log)):
-        return f"no test result ({line}; exit {code}), so it shows nothing about the fix"
-    return ""
+    void, failed = log_lines(log)
+    if void:
+        return f"ran no test: its log says {void!r} (exit {code}), so it shows nothing about the fix"
+    if failed or crash(code):
+        return ""
+    return f"ran no test: its log shows no test that ran and failed (exit {code}), so it shows nothing about the fix"
+
+
+def crash(code: object) -> str:
+    """The crash signal a command's exit CODE reports (SIGSEGV, SIGABRT, ...), or ""."""
+    signum = -code if isinstance(code, int) and code < 0 else code - 128 if isinstance(code, int) else 0
+    return CRASHES.get(signum, "")
+
+
+def fails_without_shown(code: int, log: Path | None) -> str:
+    """What a counted --fails-without attempt shows: its failed-test line, or its crash."""
+    return log_lines(log)[1] or f"the test crashed: {crash(code)}"
 
 
 def claim(job: Json) -> bool:
