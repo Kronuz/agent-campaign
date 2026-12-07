@@ -91,7 +91,7 @@ class CiWaiter(CampaignCase):
     # A3: an item wakes no sooner than CAMPAIGN_TODO_REPEAT; other wakes print it as it stands
 
     def test_an_item_wakes_once_per_bound_and_other_wakes_only_print_it(self) -> None:
-        self.env["CAMPAIGN_TODO_REPEAT"] = "20"
+        self.env["CAMPAIGN_TODO_REPEAT"] = "60"  # past what the steps before its check take under load
         self.lib_quest("flakes")
         self.runs("completed", "failure")  # a resume item
         other = self.started("other", files="app.py")
@@ -115,9 +115,9 @@ class CiWaiter(CampaignCase):
         self.assertTrue(
             any(x.startswith("todo: resume flakes") for x in self.todo(out)), "every return prints the list"
         )
-        self.assertLess(time.time() - start, 20, "the test ran past the bound")
-        again = self.ok(self.home, "wait", "--commits", "--timeout", "30").out  # due again only past the bound
-        self.assertGreater(time.time() - start, 20, "it fired again before its bound")
+        self.assertLess(time.time() - start, 60, "the test ran past the bound")
+        again = self.ok(self.home, "wait", "--commits", "--timeout", "90").out  # due again only past the bound
+        self.assertGreater(time.time() - start, 60, "it fired again before its bound")
         self.assertTrue(any(x.startswith("todo: resume flakes") for x in self.todo(again)), again)
 
     # A4: a task's State names jobs tagged with its quest only; they are queued, so it is waiting
@@ -443,19 +443,42 @@ class CloseLifetime(CampaignCase):
         self.verified(pid)
         self.set_state(pid, state)
 
-    def view(self, run: str, status: str, conclusion: str = "") -> None:
+    def view(self, run: str, status: str, conclusion: str = "", attempt: int = 1) -> None:
         found: dict[str, Any] = {
             "status": status,
             "conclusion": conclusion or None,
             "createdAt": "2026-01-01T00:00:00Z",
+            "attempt": attempt,
         }
         (self.root / f"gh-view-{run}").write_text(json.dumps(found) + "\n")
         self.forget()
 
-    def red_head(self) -> None:
-        run = {"databaseId": 7, "name": "CI", "status": "completed", "conclusion": "failure"}
+    def head(self, status: str, conclusion: str = "", attempt: int = 1) -> None:
+        """The head's run list: one run, 7, rerun in place as ATTEMPT."""
+        run = {"databaseId": 7, "name": "CI", "status": status, "conclusion": conclusion or None, "attempt": attempt}
         (self.root / "gh-runs").write_text(json.dumps([run]) + "\n")
         self.forget()
+
+    def red_head(self) -> None:
+        self.head("completed", "failure")
+
+    def blip(self, on: bool, run: str = "") -> None:
+        """gh fails (HTTP 502) to view a named RUN, or to list the head's runs, until called off."""
+        path = self.root / (f"view-fails-{run}" if run else "runs-fail")
+        if on:
+            path.write_text("HTTP 502: Bad Gateway\n")
+        else:
+            path.unlink(missing_ok=True)
+        self.forget()
+
+    def unanswered_for(self, seconds: float) -> str:
+        """Moves back by SECONDS when gh first could not say, for every question it cannot answer."""
+        since = time.time() - seconds
+        found = [f for f in (self.root / "jobs" / ".gh").glob("waiter-*") if "since" in json.loads(f.read_text())]
+        self.assertTrue(found, "no question is unanswered")
+        for f in found:
+            f.write_text(json.dumps({**json.loads(f.read_text()), "since": since}))
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
 
     def status(self) -> str:
         return self.ok(self.home, "status").out
@@ -487,6 +510,29 @@ class CloseLifetime(CampaignCase):
     def close_first(self, pid: str) -> None:
         (first,) = self.mails(pid)
         self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "the lead's answer")
+
+    def idle_closed(self) -> None:
+        """A started quest nothing moves (resume idle), its State not waiting, mailed and closed."""
+        self.env["CAMPAIGN_IDLE"] = "3600"
+        self.head("completed", "success")
+        self.started("idle", files="idle.py")
+        journal = self.wt("idle") / ".campaign/demo/journal/idle.md"
+        then = time.time() - 7200
+        os.utime(journal, (then, then))
+        self.assertTrue(self.items("idle"))
+        self.look(0)
+        self.close_first("idle")
+        self.assertEqual(self.items("idle"), [], "closed")
+
+    def closed_on(self, state: str) -> None:
+        """flakes, its State STATE, CI red at its head and at run 44989408833: mailed and closed."""
+        self.lib_quest("flakes", state)
+        self.red_head()
+        self.view("44989408833", "completed", "failure")
+        self.assertTrue(self.items("flakes"))
+        self.look(0)
+        self.close_first("flakes")
+        self.assertEqual(self.items("flakes"), [], "closed")
 
     def cmux(self, what: str) -> list[list[str]]:
         calls = self.calls.read_text().split("\036")[:-1] if self.calls.exists() else []
@@ -603,27 +649,171 @@ class CloseLifetime(CampaignCase):
         self.assertTrue([x for x in self.cmux("set-status") if x[-1].startswith("🚨 ")], self.cmux("set-status"))
         self.assertNotIn(" dead ", self.mails("other")[-1]["text"], "a closed item rode in a mail")
 
-    # C2: a waiter gh cannot answer is the lead's, a named run's and the head's alike (S4, S4b)
+    # a waiter gh cannot answer: live until QUEUE_LIMIT since gh first could not say, then the lead's
+    # (S4, S4b, R1, R1b); never ends or revives one, so a close holds (R2); only a State that waits
+    # is made the lead's, after the working checks (R1c, R1d)
 
     def test_a_named_run_gh_cannot_answer_is_the_leads(self) -> None:
         self.lib_quest("flakes", "waiting on CI run 44989408833")
         self.red_head()  # nothing of the head waits
-        (self.root / "view-fails-44989408833").write_text("HTTP 502: Bad Gateway\n")
+        self.blip(True, "44989408833")  # never answered
+        self.assertEqual(self.items("flakes"), [], "live until the bound")
+        self.assertIn("CI run 44989408833 (gh cannot say yet: HTTP 502: Bad Gateway)", self.status())
+        since = self.unanswered_for(7300)
         self.assertEqual(
             self.items("flakes"),
             [
-                "todo: resume flakes: CI run 44989408833: gh cannot say (HTTP 502: Bad Gateway): `campaign status flakes`"
+                "todo: resume flakes: CI run 44989408833: gh cannot say (HTTP 502: Bad Gateway) since "
+                f"{since}: `campaign status flakes`"
             ],
         )
 
     def test_the_heads_ci_gh_cannot_answer_is_the_leads(self) -> None:
         self.lib_quest("flakes", "waiting on CI")
-        (self.root / "runs-fail").write_text("HTTP 502: Bad Gateway\n")
-        self.forget()
+        self.blip(True)
+        self.assertEqual(self.items("flakes"), [], "live until the bound")
+        since = self.unanswered_for(7300)
         self.assertEqual(
             self.items("flakes"),
-            ["todo: resume flakes: CI at its head: gh cannot say (HTTP 502: Bad Gateway): `campaign status flakes`"],
+            [
+                f"todo: resume flakes: CI at its head: gh cannot say (HTTP 502: Bad Gateway) since {since}: "
+                "`campaign status flakes`"
+            ],
         )
+
+    def test_an_answer_restarts_the_unanswered_clock(self) -> None:
+        self.lib_quest("flakes", "waiting on CI run 44989408833")
+        self.red_head()
+        self.blip(True, "44989408833")
+        self.items("flakes")
+        self.unanswered_for(7300)
+        self.blip(False, "44989408833")
+        self.view("44989408833", "in_progress")
+        self.assertEqual(self.items("flakes"), [], "held: it runs")
+        self.blip(True, "44989408833")
+        self.assertEqual(self.items("flakes"), [], "a blip after an answer counts from now")
+
+    def test_one_blip_of_a_named_run_sends_no_mail(self) -> None:
+        self.lib_quest("flakes", "waiting on CI run 44989408833")
+        self.red_head()
+        self.view("44989408833", "in_progress")
+        self.assertEqual(self.items("flakes"), [], "held while the run is in progress")
+        self.look(0)
+        self.blip(True, "44989408833")
+        self.assertEqual(self.items("flakes"), [], "a blip of a live run")
+        self.look(300)
+        self.blip(False, "44989408833")
+        self.look(600)
+        self.assertEqual(self.mails("flakes"), [], "one 502 woke the lead")
+
+    def test_one_blip_of_the_heads_ci_sends_no_mail(self) -> None:
+        self.lib_quest("flakes", "waiting on CI")
+        self.head("in_progress")
+        self.assertEqual(self.items("flakes"), [], "held while the head's CI runs")
+        self.look(0)
+        self.blip(True)
+        self.assertEqual(self.items("flakes"), [], "a blip of the head's running CI")
+        self.look(300)
+        self.blip(False)
+        self.look(600)
+        self.assertEqual(self.mails("flakes"), [], "one 502 woke the lead")
+
+    def test_a_head_ci_blip_keeps_a_close(self) -> None:
+        self.idle_closed()
+        self.blip(True)
+        self.assertEqual(self.items("idle"), [], "a gh error reopened the close")
+        self.look(300)
+        self.blip(False)
+        self.assertEqual(self.items("idle"), [], "the close was lost after the blip")
+        self.look(600)
+        self.assertEqual(len(self.mails("idle")), 1)
+
+    def test_a_blip_of_a_named_run_keeps_a_close(self) -> None:
+        self.closed_on("waiting on CI run 44989408833")
+        self.blip(True, "44989408833")
+        self.assertEqual(self.items("flakes"), [], "a gh error reopened the close, or hid its item as live")
+        self.look(300)
+        self.blip(False, "44989408833")
+        self.assertEqual(self.items("flakes"), [], "the close was lost after the blip")
+        self.look(600)
+        self.assertEqual(len(self.mails("flakes")), 1)
+        self.assertIn("1 item closed until the quest moves (resume flakes)", self.status(), "absent, not closed")
+
+    def test_a_blip_of_the_heads_ci_keeps_a_close(self) -> None:
+        self.closed_on("waiting on CI")
+        self.blip(True)
+        self.assertIn("1 item closed until the quest moves (resume flakes)", self.status(), "reopened or held")
+        self.look(300)
+        self.blip(False)
+        self.assertEqual(self.items("flakes"), [], "the close was lost after the blip")
+        self.look(600)
+        self.assertEqual(len(self.mails("flakes")), 1)
+
+    def test_a_blip_never_overrides_working(self) -> None:
+        self.env["CAMPAIGN_IDLE"] = "3600"
+        self.head("completed", "success")
+        wt = self.started("busy", files="busy.py")
+        self.set_state("busy", "ready for review (evidence passed; CI next)")  # mentions CI, waits on nothing
+        os.utime(wt / ".campaign/demo/journal/busy.md")  # at work: the journal changed just now
+        self.assertEqual(self.items("busy"), [], "working")
+        self.blip(True)
+        self.unanswered_for(7300)
+        self.assertEqual(self.items("busy"), [], "an unanswered head made a quest at work the lead's")
+
+    def test_a_named_run_in_a_working_state(self) -> None:
+        self.env["CAMPAIGN_IDLE"] = "3600"
+        self.head("completed", "success")
+        wt = self.started("busy", files="busy.py")
+        self.set_state("busy", "fixing what CI run 46862980891 found")
+        os.utime(wt / ".campaign/demo/journal/busy.md")
+        self.blip(True, "46862980891")  # never answered
+        self.assertEqual(self.items("busy"), [], "working")
+        self.unanswered_for(7300)
+        self.assertEqual(self.items("busy"), [], "an unanswered run made a quest at work the lead's")
+
+    # a rerun in place keeps the run's id and gains an attempt (R4, R4b)
+
+    def test_a_named_run_rerun_in_place_that_fails_again_reopens(self) -> None:
+        self.closed_on("waiting on CI run 44989408833")
+        self.view("44989408833", "in_progress", attempt=2)  # `gh run rerun`: the same id
+        self.assertEqual(self.items("flakes"), [], "held while the rerun runs")
+        self.look(300)
+        self.view("44989408833", "completed", "failure", attempt=2)
+        self.assertTrue(self.items("flakes"), "the rerun's failure is silent")
+        self.look(4000)
+        self.assertEqual(len(self.mails("flakes")), 2)
+
+    def test_a_head_ci_rerun_in_place_that_fails_again_reopens(self) -> None:
+        self.closed_on("waiting on CI")
+        self.head("in_progress", attempt=2)
+        self.assertEqual(self.items("flakes"), [], "held while the rerun runs")
+        self.look(300)
+        self.head("completed", "failure", attempt=2)
+        self.assertTrue(self.items("flakes"), "the head CI rerun's failure is silent")
+
+    # only what the State names: a job it does not name (R3); a named job's rerun holds (msg-209)
+
+    def test_an_unnamed_probe_job_keeps_a_close(self) -> None:
+        self.idle_closed()
+        jid = self.submit(self.home, "--quest", "idle", "--what", "reviewer probe", "--", "true")
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.assertEqual(self.items("idle"), [], "a reviewer's probe ending reopened the lead's close")
+        self.look(400)
+        self.assertEqual(len(self.mails("idle")), 1)
+
+    def test_a_named_jobs_rerun_holds_it(self) -> None:
+        wt = self.started("suite", files="suite.py", check="unit=true")
+        self.commit(wt, {"suite.py": "x = 1\n"})
+        jid = self.submit(wt, "--quest", "suite", "--", "false")
+        self.run_cli(self.home, "wait", jid, "--timeout", "60")
+        self.set_state("suite", f"waiting on jobs {jid}")
+        self.assertTrue(self.items("suite"), "its named job ended")
+        blocker = self.submit(self.home, "--", "sleep", "60")
+        again = self.submit(wt, "--quest", "suite", "--force", "--after", blocker, "--", "false")
+        self.assertEqual(self.items("suite"), [], "the named job's rerun is queued")
+        self.ok(self.home, "job", "cancel", blocker)
+        self.run_cli(self.home, "wait", again, "--timeout", "60")
+        self.assertTrue(self.items("suite"), "the rerun ended")
 
 
 class Notes(CampaignCase):

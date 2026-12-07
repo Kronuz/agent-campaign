@@ -15,7 +15,7 @@ from pathlib import Path
 
 import report
 
-from .ci import ci_outcome, ci_stuck, ci_unanswered, ci_waiting, run_outcome, run_status
+from .ci import ci_stuck, ci_waiting, head_ci, run_status, waiter_ended
 from .core import (
     FAILED,
     FLIGHT,
@@ -138,15 +138,16 @@ def unattended(c: Campaign, jobs: list[Json]) -> list[str]:
 
 def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
     """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "held" (its
-    State waits on jobs or CI, and a waiter it names, or with none named one of its own, is live:
-    no item until each ends), "working" (its journal or a task's changed within CAMPAIGN_IDLE
+    State waits on jobs or CI, and a waiter it has is live (`waiters`, `waiting`): no item until each
+    ends), "working" (its journal or a task's changed within CAMPAIGN_IDLE
     seconds, an hour, or a file left changed in its worktrees within RECENT, or a commit since its
     last job ended: a contributor at work), "waiting" (only a live waiter moves it: a job of its, or
     one its State names, queued or running, or CI running at its head; or it says ready and only a
     dependency not yet landed holds it, since `after` orders the landing, never the work) or "lead"
     (nothing moves it unless the lead does: a journal that says it waits on the lead, whatever runs;
     else, with no waiter, one that waits on the owner (the lead parks it), one that says it waits on
-    jobs (they ended, and nothing changed since) or one untouched), each with why."""
+    jobs or CI (they ended, or one is queued or unanswered past QUEUE_LIMIT, and nothing changed
+    since) or one untouched), each with why."""
     live = [
         j for j in jobs if j["spec"].get("campaign") == c.ident and j["state"].get("state") in ("queued", "running")
     ]
@@ -165,22 +166,19 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
             age = min(journal_age(c, x) for x in (names if name == k else [name]))  # a task at work moves its quest
             own = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
             ci = name == k and ci_waiting(c, p)
-            head = "running" if ci else ci_unanswered(c, p) if name == k and HEAD_CI.search(state) else ""
-            named, waits = state_waiters(c, p, state, jobs, head)
-            stuck = [x for x in waits if LEADS.search(x)]
-            waits = [x for x in waits if x not in stuck]
-            if JOB_WAIT.match(state) and (waits or (not named and (own or ci))):
-                out[name] = ("held", f"its State waits on {', '.join(waits) or 'its jobs or CI'}")
+            waits, stuck = waiting(waiters(c, p, name, state, jobs))
+            if JOB_WAIT.match(state) and waits:
+                out[name] = ("held", f"its State waits on {', '.join(waits)}")
             elif own or waits or ci:
                 out[name] = ("working" if age < quiet_for else "waiting", state)
-            elif stuck:
-                out[name] = ("lead", ", ".join(stuck))
-            elif name == k and (since := ci_stuck(c, p)):
-                out[name] = ("lead", f"CI queued since {since} (stuck?)")
             elif OWNER_WAIT.search(state):
                 out[name] = ("lead", f"its journal waits on the owner: {state}")
             elif touched(c, name, branch, jobs, quiet_for):
                 out[name] = ("working", state)
+            elif JOB_WAIT.match(state) and stuck:
+                out[name] = ("lead", ", ".join(stuck))
+            elif name == k and (since := ci_stuck(c, p)):
+                out[name] = ("lead", f"CI queued since {since} (stuck?)")
             elif JOB_WAIT.match(state):
                 out[name] = ("lead", f"its jobs ended: {state}")
             elif age < quiet_for:
@@ -195,7 +193,6 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
 SHORT_ID = re.compile(r"(?<![\w-])\d{6}-[0-9a-f]{6}(?![\w-])")  # a job id without its day: 023744-aa9d79
 CI_RUNS = re.compile(r"\b(?:CI(?: runs?)?|runs?)((?:[\s,]+(?:and\s+)?#?\d{8,}(?:\s*\([^)]*\))?)+)", re.I)
 HEAD_CI = re.compile(r"\bCI\b")
-LEADS = re.compile(r" \(stuck\?\)$|: gh cannot say \(")  # a waiter no clock moves: the lead's
 
 
 def named_waiters(state: str) -> tuple[list[str], list[str], list[str]]:
@@ -208,48 +205,63 @@ def named_waiters(state: str) -> tuple[list[str], list[str], list[str]]:
     )
 
 
-def state_waiters(c: Campaign, p: Json, state: str, jobs: list[Json], head: str = "") -> tuple[bool, list[str]]:
-    """Whether a journal STATE names anything to wait on, and the live ones, described: job ids of
-    any quest, task or campaign, whole or without their day (a live job whose id ends so); CI run ids
-    (`CI run N`, `run N`, `CI N, M`), asked of GitHub in the quest's repository, where one it does not
-    have counts as ended; CI with no run id, the head's (HEAD_CI), HEAD: "running", gh's error when
-    it cannot say, or "". A run queued past QUEUE_LIMIT, or one gh cannot answer for, is never ended
-    and never live: it is the lead's (LEADS)."""
-    live = {j["id"]: str(j["state"].get("state")) for j in jobs if j["state"].get("state") in ("queued", "running")}
+def waiters(c: Campaign, p: Json, name: str, state: str, jobs: list[Json]) -> dict[str, str]:
+    """The waiters of NAME's (a quest's, or QUEST--TASK's) journal STATE, each with what the job store
+    or GitHub says of it: each job it names, of any quest, task or campaign, whole or without its day
+    (a job whose id ends so), and each rerun of one (a job with its `key`), "gone" once the store has
+    none; each CI run it names (`CI run N`, `run N`, `CI N, M`, `run_status`); CI at the quest's head
+    (`head_ci`) when it names CI with no run id; and, for a State that waits on jobs or CI and names
+    none, the jobs tagged for NAME and CI at the head. The hold (`waiting`) and a close's stamp
+    (`waiter_outcomes`) read this one list."""
+    pid, _, task = name.partition("--")
+    found = {j["id"]: j for j in jobs}
     whole, short, runs = named_waiters(state)
-    waits = [f"job {x} ({live[x]})" for x in whole if x in live]
-    waits += [f"job {j} ({s})" for x in short for j, s in live.items() if j.endswith(f"-{x}")]
-    for run in runs:
-        status = run_status(c.repo(p), run)
-        if status.startswith("stuck since "):
-            waits.append(f"CI run {run} queued since {status[len('stuck since ') :]} (stuck?)")
-        elif status.startswith("unknown"):
-            waits.append(f"CI run {run}: gh cannot say ({status.partition(': ')[2] or 'no answer'})")
-        elif not status.startswith("completed") and status not in ("gone", "no gh"):
-            waits.append(f"CI run {run} ({status})")
-    if not runs and HEAD_CI.search(state) and head:
-        waits.append("CI at its head (running)" if head == "running" else f"CI at its head: gh cannot say ({head})")
-    return bool(whole or short or runs or HEAD_CI.search(state)), list(dict.fromkeys(waits))
+    ids = whole + [j for x in short for j in found if j.endswith(f"-{x}")]
+    keys = {found[x]["spec"].get("key") for x in ids if x in found} - {None, ""}
+    ids += [j["id"] for j in jobs if j["spec"].get("key") in keys]
+    fallback = JOB_WAIT.match(state) and not (whole or short or runs or HEAD_CI.search(state))
+    if fallback:
+        ids += [
+            j["id"]
+            for j in jobs
+            if j["spec"].get("campaign") == c.ident
+            and j["spec"].get("quest") == pid
+            and (not task or (j["spec"].get("task") or "") == task)
+        ]
+    out = {f"job {x}": str(found[x]["state"].get("state")) if x in found else "gone" for x in dict.fromkeys(ids)}
+    out.update({f"CI run {run}": run_status(c.repo(p), run) for run in runs})
+    if not task and (fallback or (HEAD_CI.search(state) and not runs)):
+        out["CI at its head"] = head_ci(c, p)
+    return out
+
+
+def waiting(found: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The live waiters among FOUND (`waiters`) and those no clock moves, the lead's (a run queued past
+    QUEUE_LIMIT, one gh cannot answer past it), each described."""
+    live: list[str] = []
+    lead: list[str] = []
+    for what, said in found.items():
+        if said.startswith("stuck since "):
+            lead.append(f"{what} queued since {said[len('stuck since ') :]} (stuck?)")
+        elif said.startswith("unanswered since "):
+            since, _, why = said[len("unanswered since ") :].partition(": ")
+            lead.append(f"{what}: gh cannot say ({why}) since {since}")
+        elif said.startswith("unknown: "):
+            live.append(f"{what} (gh cannot say yet: {said[len('unknown: ') :]})")
+        elif not waiter_ended(what, said):
+            live.append(f"{what} ({said})")
+    return live, lead
 
 
 def waiter_outcomes(c: Campaign, pid: str, jobs: list[Json]) -> list[str]:
-    """What became of every waiter quest PID has, as a close's stamp keeps it: each job its and its
-    tasks' States name and each job tagged for it (live, how it ended, or gone), each CI run the
-    States name (`run_outcome`), and CI at its head (`ci_outcome`)."""
+    """What became of each waiter quest PID's and its tasks' States have (`waiters`), as a close's
+    stamp keeps it: "live", or how it ended (a run's and the head CI's with their attempts)."""
     p = c.quests[pid]
-    found = {j["id"]: j for j in jobs}
-    ids = [j["id"] for j in jobs if j["spec"].get("campaign") == c.ident and j["spec"].get("quest") == pid]
-    runs: list[str] = []
+    out: list[str] = []
     for name, branch, _, _ in branches(c, pid):
-        whole, short, named = named_waiters(state_of(journal_text(c, name, branch)))
-        ids += whole + [j for x in short for j in found if j.endswith(f"-{x}")]
-        runs += named
-    out = []
-    for x in sorted(set(ids)):
-        s = str(found[x]["state"].get("state")) if x in found else "gone"
-        out.append(f"job {x} {'live' if s in ('queued', 'running') else s}")
-    out += [f"run {r} {run_outcome(run_status(c.repo(p), r))}" for r in sorted(set(runs))]
-    return [*out, f"CI {ci_outcome(c, p)}"]
+        found = waiters(c, p, name, state_of(journal_text(c, name, branch)), jobs)
+        out += [f"{what} {said if waiter_ended(what, said) else 'live'}" for what, said in found.items()]
+    return sorted(set(out))
 
 
 RECENT = 900.0  # seconds a file left changed in a worktree marks a contributor at work

@@ -282,27 +282,74 @@ def status_kept(view: Any) -> float:
 
 def run_status(repo: Path, run: str) -> str:
     """A CI run's status by its id, as GitHub says it in REPO ("queued", "in_progress", "completed:
-    CONCLUSION"), "stuck since T" for one queued past QUEUE_LIMIT; "gone" when GitHub has no such
-    run, "unknown: E" when gh cannot say (any other failure), "no gh" without gh."""
+    CONCLUSION (attempt N)": a rerun in place keeps the id and gains an attempt), "stuck since T" for
+    one queued past QUEUE_LIMIT, "gone" when GitHub has no such run, "no gh" without gh; when gh
+    cannot say (any other failure), what `kept_answer` keeps."""
     if not shutil.which("gh"):
         return "no gh"
-    code, view = gh_json(repo, ["run", "view", run, "--json", "status,conclusion,createdAt"], status_kept)
+    question = f"run {run}"
+    code, view = gh_json(repo, ["run", "view", run, "--json", "status,conclusion,createdAt,attempt"], status_kept)
     if code != 0:
         why = str(view)
-        return "gone" if "could not find" in why.lower() or "404" in why else f"unknown: {first_line(why)}"
+        if "could not find" in why.lower() or "404" in why:
+            return kept_answer(repo, question, "gone", True)
+        return kept_answer(repo, question, "", False, first_line(why))
     if not isinstance(view, dict) or not view.get("status"):
-        return "unknown: gh gave no status"
+        return kept_answer(repo, question, "", False, "gh gave no status")
     status, born = str(view["status"]), str(view.get("createdAt") or "")
-    if status == "queued" and born and age_of(born) >= QUEUE_LIMIT:
-        return f"stuck since {born}"
-    return f"completed: {view.get('conclusion') or 'none'}" if status == "completed" else status
+    if status == "completed":
+        said = f"completed: {view.get('conclusion') or 'none'} (attempt {view.get('attempt') or 1})"
+        return kept_answer(repo, question, said, True)
+    stuck = status == "queued" and born and age_of(born) >= QUEUE_LIMIT
+    return kept_answer(repo, question, f"stuck since {born}" if stuck else status, False)
 
 
-def run_outcome(status: str) -> str:
-    """A `run_status` answer as a close's stamp keeps it: "live", "stuck", "unknown", or how it ended."""
-    if status.startswith(("stuck since ", "unknown")):
-        return status.split(maxsplit=1)[0].rstrip(":")
-    return status if status.startswith("completed") or status in ("gone", "no gh") else "live"
+def kept_answer(repo: Path, question: str, said: str, final: bool, error: str = "") -> str:
+    """What the to-do reads of QUESTION about REPO (a named run, CI at a head): SAID, gh's answer (FINAL
+    once it can no longer change but by a rerun), kept on the host as its last; when gh cannot say
+    (ERROR), its last answer if final, so a gh error neither ends nor revives a waiter, else its last
+    one, or "unknown: E" with none, until QUEUE_LIMIT has passed since gh first could not say: then
+    "unanswered since T: E", the lead's. Any answer clears that clock."""
+    key = hashlib.sha256(json.dumps([str(repo), question]).encode()).hexdigest()[:32]
+    path = jobs_dir() / ".gh" / f"waiter-{key}"
+    kept: Json = {}
+    with contextlib.suppress(OSError, ValueError):
+        kept = json.loads(path.read_text())
+    if not error:
+        if kept != {"last": said, "final": final}:
+            keep(path, {"last": said, "final": final})
+        return said
+    last = str(kept.get("last") or "")
+    if last and kept.get("final"):
+        return last
+    if not kept.get("since"):
+        kept["since"] = time.time()
+        keep(path, kept)
+    else:
+        with contextlib.suppress(OSError):
+            os.utime(path)  # asked while unanswered: the day's prune of answers leaves it
+    since = float(kept["since"])
+    if time.time() - since >= QUEUE_LIMIT:
+        return f"unanswered since {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))}: {error}"
+    return last or f"unknown: {error}"
+
+
+def keep(path: Path, record: Json) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record))
+    tmp.replace(path)
+
+
+def waiter_ended(what: str, said: str) -> bool:
+    """Whether a waiter WHAT ("job ID", "CI run N", "CI at its head") ended, by SAID (`waiters`): a
+    job's terminal state, a run completed or gone, the head's CI decided or absent; one gh cannot
+    answer never ended."""
+    if said.startswith(("unknown: ", "unanswered since ", "stuck since ")):
+        return False
+    if what.startswith("CI run "):
+        return said.startswith("completed") or said in ("gone", "no gh")
+    return said not in ("queued", "running")
 
 
 def first_line(text: str) -> str:
@@ -609,7 +656,7 @@ def ci_job(repo: Path, commit: str, name: str) -> str:
     return "success"
 
 
-def ci_head(c: Campaign, p: Json) -> list[str]:
+def ci_gates(c: Campaign, p: Json) -> list[CiGate]:
     """CI's answers at the quest's head (`ci_gate`'s): the landing's, with ci=github, and each `ci:`
     check's; none without gh or a branch."""
     repo = c.repo(p)
@@ -617,8 +664,13 @@ def ci_head(c: Campaign, p: Json) -> list[str]:
         return []
     head = rev(repo, p["branch"])
     names = [x["cmd"][len(CI_CHECK) :].strip() for x in gates(p) if x["cmd"].startswith(CI_CHECK)]
-    found = [ci_gate(c, p, head).state] if c.state.get("ci") == "github" else []
-    return found + [ci_gate(c, p, head, lambda k, n=name: ci_job(repo, k, n)).state for name in names]
+    found = [ci_gate(c, p, head)] if c.state.get("ci") == "github" else []
+    return found + [ci_gate(c, p, head, lambda k, n=name: ci_job(repo, k, n)) for name in names]
+
+
+def ci_head(c: Campaign, p: Json) -> list[str]:
+    """What each of `ci_gates` says."""
+    return [g.state for g in ci_gates(c, p)]
 
 
 def ci_running(state: str) -> bool:
@@ -633,17 +685,22 @@ def ci_waiting(c: Campaign, p: Json) -> bool:
     return any(ci_running(x) for x in ci_head(c, p))
 
 
-def ci_unanswered(c: Campaign, p: Json) -> str:
-    """gh's error when it cannot say what CI at the quest's head does ("" when it answered): never a
-    waiter that ended, so a State waiting on it is the lead's."""
-    failed = [x for x in ci_head(c, p) if x.startswith("gh failed: ")]
-    return first_line(failed[0][len("gh failed: ") :]) if failed else ""
-
-
-def ci_outcome(c: Campaign, p: Json) -> str:
-    """CI at the quest's head as a close's stamp keeps it: running, unknown, or each verdict."""
-    said = ["running" if ci_running(x) else "unknown" if x.startswith("gh failed: ") else x for x in ci_head(c, p)]
-    return "; ".join(said)
+def head_ci(c: Campaign, p: Json) -> str:
+    """CI at the quest's head as a State waiting on it reads it (`kept_answer`): "running" while a gate
+    runs, else each gate's verdict with its runs' attempts (a rerun in place keeps its id), "" with
+    no CI."""
+    found = ci_gates(c, p)
+    if not found:
+        return ""
+    repo = c.repo(p)
+    question = f"CI at {rev(repo, p['branch'])}"
+    if failed := [g.state for g in found if g.state.startswith("gh failed: ")]:
+        return kept_answer(repo, question, "", False, first_line(failed[0][len("gh failed: ") :]))
+    if any(ci_running(g.state) for g in found):
+        return kept_answer(repo, question, "running", False)
+    later = c.state.get("ci_later", [])
+    runs = [[f"{r['databaseId']}#{r.get('attempt') or 1}" for r in gating_runs(repo, g.commit, later)] for g in found]
+    return kept_answer(repo, question, "; ".join(f"{g.state} ({' '.join(x)})" for g, x in zip(found, runs)), True)
 
 
 def ci_stuck(c: Campaign, p: Json) -> str:
