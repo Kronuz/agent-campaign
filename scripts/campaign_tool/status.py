@@ -574,6 +574,9 @@ def print_quest(v: Json, full: bool) -> None:
             checks.append("after landing: " + ", ".join(v["later"]))
         if checks:
             print(f"  {mark('🧪')}checks: " + "; ".join(checks))
+        for lens, text in v["reviews"].items():
+            if " deferred by " in text:
+                print(f"  {mark('📌')}{lens}: {text}")
         tasks = dict(v["tasks"])
         for name, w in v["journal"].items():
             dirty = " [worktree missing]" if w["dirty"] < 0 else f" [{w['dirty']} uncommitted]" if w["dirty"] else ""

@@ -62,6 +62,11 @@ The reviewer carries every question the lead names; the lens decides the emphasi
 2. **Probe the rest.** One probe per suspicion, as a job, from a script kept under
    `.scratch/<campaign>/review-<ID>-<lens>/` (a one-line `.purpose`) in the home checkout. Each blocking finding names the test its
    fix must add; the suite passing it confirms the fix, with no second review.
+   **A finding the owner moved** to another quest or gate is accepted with `campaign accept ID LENS
+   --deferred FINDING=DECISION`, DECISION an id in PLAN.md's Decisions whose text names the carrying
+   `quest X` or `gate X`. Only an owner's recorded decision qualifies, never the lead's own call: with
+   no such row, the finding is fixed and confirmed. `status` shows the deferral, and the carrier's own
+   landing is where the finding is proven.
 3. **A failing probe stays blocking** until it is root-caused to a finding whose fix has a
    fails-without test. "Unreachable" is shown by a run, never argued, and the lead never relabels
    a failing probe as non-blocking.
