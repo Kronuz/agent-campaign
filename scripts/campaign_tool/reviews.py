@@ -225,7 +225,7 @@ def review_path(c: Campaign, pid: str, lens: str) -> Path:
     return c.home / c.meta / "reviews" / f"{pid}-{lens}.md"
 
 
-def rounds(text: str) -> list[str]:
+def review_rounds(text: str) -> list[str]:
     """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
     carries `(Commit: X)`; a `Commit:` line right under such a heading is that round's own. `Round N`
     headings must ascend, else the file is refused: the form is never guessed."""
@@ -245,8 +245,8 @@ def rounds(text: str) -> list[str]:
 
 
 def newest_round(text: str) -> str:
-    """The text of the review's newest round: the last in file order (see rounds)."""
-    found = rounds(text)
+    """The text of the review's newest round: the last in file order (see review_rounds)."""
+    found = review_rounds(text)
     return found[-1] if found else text
 
 

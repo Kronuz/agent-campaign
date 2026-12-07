@@ -456,8 +456,12 @@ class RoundOrder(CampaignCase):
     """A review's newest round is its last in file order; a round starts at a `Commit:` line or at a
     `## ` heading carrying `(Commit: X)`."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.campaign = campaign_module()
+
     def read(self, text: str) -> dict[str, Any]:
-        return campaign_module().read_review(text)
+        return self.campaign.read_review(text)
 
     def test_a_heading_carrying_its_commit_is_a_round_without_a_commit_line(self) -> None:
         got = self.read((FIXTURES / "review-heading-commit.md").read_text())
@@ -467,7 +471,7 @@ class RoundOrder(CampaignCase):
         text = (
             "Commit: aaaaaaa\nVerdict: CHANGES\n\n## Re-check (Commit: bbbbbbb)\n\nCommit: bbbbbbb\nVerdict: APPROVE\n"
         )
-        rounds = campaign_module().rounds(text)
+        rounds = self.campaign.review_rounds(text)
         self.assertEqual(len(rounds), 2)
         self.assertEqual(self.read(text)["verdict"], "APPROVE")
 
@@ -478,7 +482,7 @@ class RoundOrder(CampaignCase):
 
     def test_round_headings_out_of_order_are_refused(self) -> None:
         text = "# Round 3\nCommit: aaaaaaa\nVerdict: CHANGES\n\n# Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n"
-        with self.assertRaisesRegex(campaign_module().CampaignError, "`## Round N` headings must ascend"):
+        with self.assertRaisesRegex(self.campaign.CampaignError, "`## Round N` headings must ascend"):
             self.read(text)
 
     def test_ascending_round_headings_read_the_last(self) -> None:
