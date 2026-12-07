@@ -3,14 +3,10 @@ ran and failed."""
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import shutil
-import unittest
 from pathlib import Path
 
-import run  # tests/run.py, beside this file
 from harness import CampaignCase, campaign_module
 
 RUN_PY = Path(__file__).resolve().parent / "run.py"
@@ -81,7 +77,7 @@ class FailsWithout(CampaignCase):
         wt = self.quest_with_a_test()
         none = "ran no test: its log shows no test that ran and failed"
         cases = [  # each command and its exit
-            (f"python3 {RUN_PY} no_such_test_id", 2),  # run.py's usage error
+            (f"env -u CAMPAIGN_RUN_PY python3 {RUN_PY} no_such_test_id", 2),  # run.py's usage error, not its guard
             (f"git show 0123456ripts/app.py && ({FAILING})", 128),  # a mangled step before the test
             ("echo 'failed: a check of its own'; exit 1", 1),  # a harness with no FAIL line
             ("echo 'FAILED: CMakeFiles/app.dir/app.cc.o'; exit 1", 1),  # ninja: a build in the command
@@ -165,12 +161,3 @@ class FailsWithout(CampaignCase):
         (real,) = self.mutants(wt, ["--", FAILING])
         self.counted([real], "FAIL: app prints two")
         self.ok(self.home, "land", "fix")
-
-
-class QuotedTestList(unittest.TestCase):
-    def test_run_py_splits_a_test_list_quoted_as_one_argument(self) -> None:
-        """A6: `run.py 'a b'` asks for a and b; only the id that names no test is refused."""
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = run.main(["test_fails_without.QuotedTestList no_such_test_id"])
-        self.assertEqual((code, err.getvalue().strip()), (2, "run.py: no test id starts with 'no_such_test_id'"))

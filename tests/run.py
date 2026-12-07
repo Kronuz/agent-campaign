@@ -5,9 +5,10 @@ marked `alone` (they load the whole machine or time it) one at a time with nothi
   python3 run.py [-j JOBS] [--durations N] [TEST ...]
 
 TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`); one argument
-holding several, space-separated (a list quoted as one), is split into them. Every test
-isolates its own repositories, job queue and quiet directory, so the order does not matter. A failing
-test is named (`FAIL: ID`) the moment it ends; the end report repeats each with its output.
+holding several, space-separated (a list quoted as one), is split into them. A run.py started under
+another (by a test, or anything a test starts) refuses with exit 2, so no test runs the suite over
+itself. Every test isolates its own repositories, job queue and quiet directory, so the order does not
+matter. A failing test is named (`FAIL: ID`) the moment it ends; the end report repeats each with its output.
 Every test reads a CPU speed limit of 100 from a stub `pmset` that run.py puts first on PATH (quiet
 reads it before Linux's throttle counters), never the host's. `python3 -m unittest` runs the same
 tests one by one without that stub, so on a throttled host their strict and exclusive jobs wait.
@@ -29,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+NESTED = "CAMPAIGN_RUN_PY"  # set for run.py's children: a test that runs run.py again would recurse
 TEST_TIMEOUT = 300  # seconds: a hung test fails with its output instead of stalling the suite
 
 
@@ -103,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--durations", type=int, default=0, metavar="N", help="list the N slowest tests")
     ap.add_argument("only", nargs="*", metavar="TEST", help="run only tests whose id starts with one of these")
     a = ap.parse_args(argv)
+    if os.environ.get(NESTED):
+        print(f"run.py: refusing to run inside run.py ({NESTED} is set)", file=sys.stderr)
+        return 2
+    os.environ[NESTED] = "1"  # every test, and anything it starts, inherits it
     a.only = [test for arg in a.only for test in arg.split()]  # a list quoted as one argument is still a list
     sys.path.insert(0, str(HERE))
     loaded = unittest.TestLoader().discover(str(HERE), pattern="test_*.py", top_level_dir=str(HERE))

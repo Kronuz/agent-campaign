@@ -709,10 +709,12 @@ class RunnerNamesFailures(unittest.TestCase):
             "        time.sleep(300)\n"
         )
         out = root / "out"
+        unnested = {k: v for k, v in os.environ.items() if k != "CAMPAIGN_RUN_PY"}  # it runs its own two modules
         with out.open("w") as fh:
             run = subprocess.Popen(
                 [sys.executable, str(root / "run.py"), "-j", "2"],
                 cwd=root,
+                env=unnested,
                 stdin=subprocess.DEVNULL,
                 stdout=fh,
                 stderr=subprocess.STDOUT,

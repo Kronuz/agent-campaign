@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -97,17 +100,57 @@ class Pills(unittest.TestCase):
 
 
 class Runner(unittest.TestCase):
-    def test_a_name_that_matches_no_test_fails_the_run(self) -> None:
-        """Several modules in one quoted argument name no test: the run fails instead of passing empty."""
-        for args in (["test_cli test_pace"], ["test_cli.Shell", "test_nope"]):
-            r = subprocess.run(
-                [sys.executable, str(Path(__file__).with_name("run.py")), *args],
-                capture_output=True,
-                text=True,
-                timeout=120,
+    """tests/run.py, copied beside two modules of its own: it never runs over this module."""
+
+    def suite(self) -> Path:
+        tmp = tempfile.TemporaryDirectory(dir=harness.scratch())
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        shutil.copy(Path(__file__).with_name("run.py"), root / "run.py")
+        for name in ("a", "b"):  # each passes only under run.py, whose guard its children inherit
+            (root / f"test_{name}.py").write_text(
+                "import os, unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+                "        self.assertEqual(os.environ.get('CAMPAIGN_RUN_PY'), '1')\n"
             )
-            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-            self.assertIn(f"no test id starts with {args[-1]!r}", r.stderr)
+        return root
+
+    def run_py(self, root: Path, *args: str, nested: bool) -> tuple[int, str]:
+        env = {k: v for k, v in os.environ.items() if k != "CAMPAIGN_RUN_PY"}
+        if nested:
+            env["CAMPAIGN_RUN_PY"] = "1"
+        with subprocess.Popen(
+            [sys.executable, str(root / "run.py"), "-j", "1", *args],
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        ) as p:
+            try:
+                out, _ = p.communicate(timeout=120)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(p.pid, signal.SIGKILL)  # nothing it started outlives the test
+        return p.returncode, out
+
+    def test_a_test_list_quoted_as_one_argument_runs_and_a_name_matching_no_test_fails(self) -> None:
+        """A6: `run.py 'test_a test_b'` runs both; a name in the list that matches no test exits 2."""
+        root = self.suite()
+        code, out = self.run_py(root, "test_a test_b", nested=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Ran 2 tests", out)
+        code, out = self.run_py(root, "test_a test_nope", nested=False)
+        self.assertEqual(code, 2, out)
+        self.assertIn("run.py: no test id starts with 'test_nope'", out)
+
+    def test_a_run_py_started_under_another_refuses(self) -> None:
+        """A test that runs run.py must not recurse: a nested run.py exits 2 and runs nothing."""
+        code, out = self.run_py(self.suite(), "test_a", nested=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn("run.py: refusing to run inside run.py (CAMPAIGN_RUN_PY is set)", out)
+        self.assertNotIn("Ran ", out)
 
 
 if __name__ == "__main__":
