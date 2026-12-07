@@ -438,7 +438,7 @@ class DeferredFindings(CampaignCase):
             match="S1: confirmed and deferred",
         )
 
-    def test_the_newest_round_by_number_is_read_wherever_it_sits(self) -> None:
+    def test_rounds_out_of_order_are_refused_naming_the_form(self) -> None:
         review = self.home / ".campaign/demo/reviews/feat-correctness.md"
         head = self.git(self.wt("feat"), "rev-parse", "HEAD")
         table = "| ID | Blocking | Kind |\n|---|---|---|\n"
@@ -446,4 +446,50 @@ class DeferredFindings(CampaignCase):
         round2 = f"# Round 2\n\nCommit: {head}\nVerdict: APPROVE\n\n## Findings\n\n{table}"
         review.write_text(round3 + round2)
         self.git(self.home, "commit", "-qam", "rounds out of order")
-        self.fails(self.home, "accept", "feat", "correctness", match="S3 has no confirming job")
+        self.fails(self.home, "accept", "feat", "correctness", match="`## Round N` headings must ascend")
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+class RoundOrder(CampaignCase):
+    """A review's newest round is its last in file order; a round starts at a `Commit:` line or at a
+    `## ` heading carrying `(Commit: X)`."""
+
+    def read(self, text: str) -> dict[str, Any]:
+        return campaign_module().read_review(text)
+
+    def test_a_heading_carrying_its_commit_is_a_round_without_a_commit_line(self) -> None:
+        got = self.read((FIXTURES / "review-heading-commit.md").read_text())
+        self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "7a88800e2"))
+
+    def test_the_commit_line_under_a_headed_round_is_that_round_not_a_new_one(self) -> None:
+        text = (
+            "Commit: aaaaaaa\nVerdict: CHANGES\n\n## Re-check (Commit: bbbbbbb)\n\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        )
+        rounds = campaign_module().rounds(text)
+        self.assertEqual(len(rounds), 2)
+        self.assertEqual(self.read(text)["verdict"], "APPROVE")
+
+    def test_the_last_round_wins_with_commit_lines_alone(self) -> None:
+        text = "Commit: aaaaaaa\nVerdict: CHANGES\n\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        got = self.read(text)
+        self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "bbbbbbb"))
+
+    def test_round_headings_out_of_order_are_refused(self) -> None:
+        text = "# Round 3\nCommit: aaaaaaa\nVerdict: CHANGES\n\n# Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        with self.assertRaisesRegex(campaign_module().CampaignError, "`## Round N` headings must ascend"):
+            self.read(text)
+
+    def test_ascending_round_headings_read_the_last(self) -> None:
+        text = "## Round 1\nCommit: aaaaaaa\nVerdict: CHANGES\n\n## Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        self.assertEqual(self.read(text)["commit"], "bbbbbbb")
+
+    def test_a_body_naming_an_older_round_never_changes_the_newest(self) -> None:
+        text = (
+            "## Round 1\nCommit: aaaaaaa\nVerdict: CHANGES\n\n"
+            "## Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n\nRound 1 found S1; round 3 is not needed.\n"
+            "Round 7 was a rumor.\n"
+        )
+        got = self.read(text)
+        self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "bbbbbbb"))

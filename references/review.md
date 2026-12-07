@@ -78,3 +78,6 @@ The reviewer carries every question the lead names; the lens decides the emphasi
    `Verdict:` (APPROVE, CHANGES or REJECT), the evidence relied on, what was checked, a findings
    table (ID, Blocking yes or no, Kind defect, gap or nit), and "Not run". An APPROVE has no
    blocking row; a CHANGES whose findings are all nits is an APPROVE.
+   A re-review is appended below, newest last: a round starts at a `Commit:` line or at a `## `
+   heading carrying `(Commit: X)`, and the last round is the one read. `## Round N` headings must
+   ascend; a file with them out of order is refused.

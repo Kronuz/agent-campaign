@@ -216,6 +216,8 @@ REVIEWED = re.compile(r"^Commit:\s*\**\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b", re.
 
 
 ROUND = re.compile(r"^#+\s*Round\s+(\d+)\b", re.M | re.I)
+HEADING = re.compile(r"^#+\s", re.M)
+HEADED = re.compile(r"^##\s[^\n]*\(Commit:\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b[^\n]*$", re.M)  # `## X (Commit: sha)`
 CARRIER = re.compile(r"\b(quest|gate)\s+`?([\w][\w.-]*)", re.I)
 
 
@@ -223,21 +225,29 @@ def review_path(c: Campaign, pid: str, lens: str) -> Path:
     return c.home / c.meta / "reviews" / f"{pid}-{lens}.md"
 
 
+def rounds(text: str) -> list[str]:
+    """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
+    carries `(Commit: X)`; a `Commit:` line right under such a heading is that round's own. `Round N`
+    headings must ascend, else the file is refused: the form is never guessed."""
+    heads = [int(n) for n in ROUND.findall(text)]
+    if heads != sorted(set(heads)):
+        die(
+            "review rounds are out of order: `## Round N` headings must ascend, each round after the older "
+            f"one (found {', '.join(map(str, heads))}); move the rounds into file order, newest last"
+        )
+    starts: list[tuple[int, bool]] = []  # (offset, a heading carrying its commit)
+    for m in sorted([*REVIEWED.finditer(text), *HEADED.finditer(text)], key=lambda x: x.start()):
+        heading = m.re is HEADED
+        if not heading and starts and starts[-1][1] and not HEADING.search(text, starts[-1][0] + 1, m.start()):
+            continue
+        starts.append((m.start(), heading))
+    return [text[o : starts[i + 1][0] if i + 1 < len(starts) else len(text)] for i, (o, _) in enumerate(starts)]
+
+
 def newest_round(text: str) -> str:
-    """The text of the review's newest round: each `Commit:` line starts a round, numbered by the
-    `Round N` heading before it (else by its position); the highest number wins, the later on a tie,
-    so a round written above an older one still reads."""
-    marks = list(REVIEWED.finditer(text))
-    if not marks:
-        return text
-    best, top, prev = 0, -1, 0
-    for i, m in enumerate(marks):
-        heads = ROUND.findall(text[prev : m.start()])
-        if (int(heads[-1]) if heads else i + 1) >= top:
-            best, top = i, int(heads[-1]) if heads else i + 1
-        prev = m.start()
-    end = marks[best + 1].start() if best + 1 < len(marks) else len(text)
-    return text[marks[best].start() : end]
+    """The text of the review's newest round: the last in file order (see rounds)."""
+    found = rounds(text)
+    return found[-1] if found else text
 
 
 def read_review(text: str) -> Json:
@@ -245,7 +255,7 @@ def read_review(text: str) -> Json:
     An appended re-check counts: the newest round is read (see newest_round). A nit never
     blocks, and a CHANGES whose findings all do not block is an APPROVE."""
     text = newest_round(text)
-    verdict, reviewed = VERDICT.search(text), REVIEWED.search(text)
+    verdict, reviewed = VERDICT.search(text), REVIEWED.search(text) or HEADED.search(text)
     findings: list[Json] = []
     for row in (section(text, "Findings") or text).splitlines():
         cells = [x.strip("*`") for x in table_cells(row)] if row.startswith("|") else []
@@ -279,7 +289,10 @@ def verdict(c: Campaign, pid: str, lens: str) -> str:
     review = review_path(c, pid, lens)
     if not review.exists():
         return "none yet"
-    return read_review(review.read_text())["verdict"] or "no verdict"
+    try:
+        return read_review(review.read_text())["verdict"] or "no verdict"
+    except CampaignError:
+        return "rounds out of order"
 
 
 def review_step(said: str, pid: str, lens: str) -> str:
