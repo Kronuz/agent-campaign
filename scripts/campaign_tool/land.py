@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .campaign import Campaign, blockers, close_hunt, find_campaign, landing_record, writing
-from .checks import submit_checks
+from .checks import landing_refusal, submit_checks
 from .ci import check_evidence, ci_covers, ci_fresh, ci_landing, clean_merge
 from .core import (
     EXCLUDE_META,
@@ -29,7 +29,7 @@ from .core import (
     write_json,
 )
 from .disk import readers_of
-from .evidence import criteria_evidence, unparsed_criteria
+from .evidence import criteria_evidence, unparsed_criteria, waivers
 from .jobcmds import quest_slot
 from .jobs import all_jobs, claim, resolve_job, slot_of
 from .journals import journals_at, land_journals, landing_journals
@@ -50,7 +50,7 @@ from .repo import (
     same_repo,
 )
 from .reuse import submit
-from .reviews import landing_gaps, main_moved, repo_lock, review_gaps, task_gaps
+from .reviews import landing_gap_kinds, main_moved, repo_lock, review_gaps, task_gaps
 from .runner import drop_slot, spawn
 from .state import branches, deferred
 from .wait import wait_for
@@ -201,15 +201,17 @@ def cmd_task_merge(a: argparse.Namespace) -> int:
         repo = c.repo(p)
         places = [(repo, "worktree"), *([(c.home, "journal")] if not same_repo(repo, c.home) else [])]
         merged = all(ancestor(owner, t["branch"], p["branch"]) for owner, _ in places)  # nothing left to merge
-        if not merged and (gaps := task_gaps(c, a.id, a.task, all_jobs())):
+        jobs = all_jobs()
+        if not merged and (gaps := task_gaps(c, a.id, a.task, jobs)):
             die(f"task {a.task} cannot merge yet:\n  " + "\n  ".join(gaps))
         head = rev(repo, t["branch"])
+        live = [j for j in jobs if j["state"].get("state") not in TERMINAL]  # an ended job reads nothing
         for _, field in places:
             mine = (c.home / t[field]).resolve() if t.get(field) else None
             if mine and mine.exists():
                 if git(mine, "status", "--porcelain"):
                     die(f"{mine} has uncommitted or untracked files: commit or remove them first")
-                if field == "worktree" and (readers := readers_of(mine)):
+                if field == "worktree" and (readers := readers_of(mine, live)):
                     die(f"job {', '.join(readers)} reads from {mine}: merge once it ends")
             into = (c.home / p[field]).resolve() if p.get(field) else None
             if into is None or not into.exists():
@@ -366,10 +368,16 @@ def cmd_land(a: argparse.Namespace) -> int:
         if not ancestor(repo, target, head):
             die(f"{a.upto} is not on {p['branch']}")
         if not final:
-            if re.match(r"none\b", section(c.quest_file(a.id), "May land early").strip(), re.I):
+            early = section(c.quest_file(a.id), "May land early").strip()
+            if re.match(r"none\b", early, re.I):
                 die(f"{a.id}'s quest file says None under 'May land early': it all waits for the review")
-            if code_tree(repo, target) == code_tree(repo, head):
-                die(f"{a.upto} has the whole quest's code: land it without --upto")
+            # the branch head is an increment only where the lead planned increments: the template's
+            # placeholder plans none, so the head's code is the whole quest's
+            if code_tree(repo, target) == code_tree(repo, head) and re.fullmatch(r"<.*>", early, re.S):
+                die(
+                    f"{a.upto} has the whole quest's code: land it without --upto, or write under"
+                    " 'May land early' which increments land before the quest's criteria"
+                )
         if git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != main:
             die(f"{checkout} is not on {main}")
         if git(checkout, "status", "--porcelain", "--untracked-files=no"):
@@ -379,16 +387,19 @@ def cmd_land(a: argparse.Namespace) -> int:
         merged = merge_main_into(c, a.id) if a.merge_main else ""
         if merged:
             target = rev(repo, p["branch"])
+        carried = landing_journals(c, a.id) if not same_repo(repo, c.home) else journals_at(c, repo, target, a.id)
+        if a.waive and not final:
+            die("--waive passes a failed run a criterion needs: an increment lands no criteria")
+        waived = waivers(c, a.id, target, carried, waive=a.waive, reason=a.reason or "") if final else {}
         with frozen():  # the gaps only read
-            gaps = landing_gaps(c, a.id, target, final=final, ci=a.no_ci is None)
+            gaps = landing_gap_kinds(c, a.id, target, final=final, ci=a.no_ci is None, waived=waived)
         if gaps:
-            die(merged + f"{a.id} cannot land yet:\n  " + "\n  ".join(gaps))
+            die(merged + landing_refusal(c, a.id, gaps, merged=bool(merged)))
         if merged:
             print(merged.rstrip("; "))
         evidence = check_evidence(c, p, target, ci=a.no_ci is None and ci_covers(c))[1]
-        carried = landing_journals(c, a.id) if not same_repo(repo, c.home) else journals_at(c, repo, target, a.id)
         proven: dict[str, list[Json]] = (
-            criteria_evidence(c, a.id, [target], carried, ci=a.no_ci is None) if final else {}
+            criteria_evidence(c, a.id, [target], carried, ci=a.no_ci is None, waived=waived) if final else {}
         )
         met = {x: "; ".join(r["evidence"] for r in rows if r["met"]) for x, rows in proven.items()}
         main_head = rev(repo, main)
@@ -399,13 +410,14 @@ def cmd_land(a: argparse.Namespace) -> int:
             "id": a.id,
             "target": target,
             "final": final,
-            "reason": a.reason or "",
+            "reason": "" if waived else a.reason or "",  # a waiver's reason is kept with what it waived
             "evidence": evidence,
             **({"criteria": met} if met else {}),
             "mode": mode,
             "from": main_head,
             "at": stamp(),
             **({"ci_skipped": a.no_ci} if a.no_ci and c.state.get("ci") else {}),
+            **({"waived": waived} if waived else {}),
             **({"ci": ci_landing(c, p, target)} if a.no_ci is None and c.state.get("ci") == "github" else {}),
         }
         write_json(c.path, c.state)

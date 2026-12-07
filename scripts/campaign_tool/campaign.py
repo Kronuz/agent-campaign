@@ -15,7 +15,7 @@ from pathlib import Path
 
 import report
 
-from .ci import ci_waiting
+from .ci import ci_stuck, ci_waiting, head_ci, run_status, waiter_ended
 from .core import (
     FAILED,
     FLIGHT,
@@ -33,11 +33,24 @@ from .core import (
     table_cells,
     write_json,
 )
+from .evidence import JOB_ID
 from .jobs import all_jobs, quest_jobs
 from .journals import decisions, journal_place, journal_text, milestone_groups, state_of
-from .mail import settle_mail
-from .repo import ancestor, code_tree, frozen, has_ref, main_branch, rev, toplevel
-from .state import branches, clashes, cycles, follow, foreign, locate, register, select, unstarted_waits, validate
+from .mail import recorded_lead, settle_mail
+from .repo import ancestor, code_tree, common_dir, frozen, has_ref, main_branch, on_commits, rev, toplevel
+from .state import (
+    branches,
+    clashes,
+    cycles,
+    follow,
+    foreign,
+    locate,
+    register,
+    registry,
+    select,
+    unstarted_waits,
+    validate,
+)
 
 
 def find_campaign(cwd: Path) -> Campaign:
@@ -124,13 +137,17 @@ def unattended(c: Campaign, jobs: list[Json]) -> list[str]:
 
 
 def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
-    """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "working" (its
-    journal or a task's changed within CAMPAIGN_IDLE seconds, an hour: a contributor at work),
-    "waiting" (only a live waiter moves it: a job of its queued or running, or CI running at its
-    head; or it says ready and only a dependency not yet landed holds it, since `after` orders the
-    landing, never the work) or "lead" (nothing moves it unless the lead does: a journal that says
-    it waits on the lead, whatever runs; else, with no waiter, one that waits on the owner (the lead
-    parks it), one that says it waits on jobs (they ended) or one untouched), each with why."""
+    """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "held" (its
+    State waits on jobs or CI, and a waiter it has is live (`waiters`, `waiting`): no item until each
+    ends), "working" (its journal or a task's changed within CAMPAIGN_IDLE
+    seconds, an hour, or a file left changed in its worktrees within RECENT, or a commit since its
+    last job ended: a contributor at work), "waiting" (only a live waiter moves it: a job of its, or
+    one its State names, queued or running, or CI running at its head; or it says ready and only a
+    dependency not yet landed holds it, since `after` orders the landing, never the work) or "lead"
+    (nothing moves it unless the lead does: a journal that says it waits on the lead, whatever runs;
+    else, with no waiter, one that waits on the owner (the lead parks it), one that says it waits on
+    jobs or CI (they ended, or one is queued or unanswered past QUEUE_LIMIT, and nothing changed
+    since) or one untouched), each with why."""
     live = [
         j for j in jobs if j["spec"].get("campaign") == c.ident and j["state"].get("state") in ("queued", "running")
     ]
@@ -147,11 +164,21 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
                 out[name] = ("lead", f"its journal waits on the lead: {state}")
                 continue
             age = min(journal_age(c, x) for x in (names if name == k else [name]))  # a task at work moves its quest
-            moving = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
-            if moving or (name == k and ci_waiting(c, p)):
+            own = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
+            ci = name == k and ci_waiting(c, p)
+            waits, stuck = waiting(waiters(c, p, name, state, jobs))
+            if JOB_WAIT.match(state) and waits:
+                out[name] = ("held", f"its State waits on {', '.join(waits)}")
+            elif own or waits or ci:
                 out[name] = ("working" if age < quiet_for else "waiting", state)
             elif OWNER_WAIT.search(state):
                 out[name] = ("lead", f"its journal waits on the owner: {state}")
+            elif touched(c, name, branch, jobs, quiet_for):
+                out[name] = ("working", state)
+            elif JOB_WAIT.match(state) and stuck:
+                out[name] = ("lead", ", ".join(stuck))
+            elif name == k and (since := ci_stuck(c, p)):
+                out[name] = ("lead", f"CI queued since {since} (stuck?)")
             elif JOB_WAIT.match(state):
                 out[name] = ("lead", f"its jobs ended: {state}")
             elif age < quiet_for:
@@ -161,6 +188,133 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
             else:
                 out[name] = ("lead", f"nothing moved it for {duration(age)}: {state}")
     return out
+
+
+SHORT_ID = re.compile(r"(?<![\w-])\d{6}-[0-9a-f]{6}(?![\w-])")  # a job id without its day: 023744-aa9d79
+CI_RUNS = re.compile(r"\b(?:CI(?: runs?)?|runs?)((?:[\s,]+(?:and\s+)?#?\d{8,}(?:\s*\([^)]*\))?)+)", re.I)
+HEAD_CI = re.compile(r"\bCI\b")
+
+
+def named_waiters(state: str) -> tuple[list[str], list[str], list[str]]:
+    """The whole job ids, the job ids without their day and the CI run ids a journal STATE names."""
+    runs = (r for m in CI_RUNS.finditer(state) for r in re.findall(r"\d{8,}", m.group(1)))
+    return (
+        list(dict.fromkeys(JOB_ID.findall(state))),
+        list(dict.fromkeys(SHORT_ID.findall(state))),
+        list(dict.fromkeys(runs)),
+    )
+
+
+def waiters(c: Campaign, p: Json, name: str, state: str, jobs: list[Json]) -> dict[str, str]:
+    """The waiters of NAME's (a quest's, or QUEST--TASK's) journal STATE, each with what the job store
+    or GitHub says of it: each job it names, of any quest, task or campaign, whole or without its day
+    (a job whose id ends so), and each rerun of one (a job with its `key`), "gone" once the store has
+    none; each CI run it names (`CI run N`, `run N`, `CI N, M`, `run_status`); CI at the quest's head
+    (`head_ci`) when it names CI with no run id; and, for a State that waits on jobs or CI and names
+    none, the jobs tagged for NAME and CI at the head. The hold (`waiting`) and a close's stamp
+    (`waiter_outcomes`) read this one list."""
+    pid, _, task = name.partition("--")
+    found = {j["id"]: j for j in jobs}
+    whole, short, runs = named_waiters(state)
+    ids = whole + [j for x in short for j in found if j.endswith(f"-{x}")]
+    keys = {found[x]["spec"].get("key") for x in ids if x in found} - {None, ""}
+    ids += [j["id"] for j in jobs if j["spec"].get("key") in keys]
+    fallback = JOB_WAIT.match(state) and not (whole or short or runs or HEAD_CI.search(state))
+    if fallback:
+        ids += [
+            j["id"]
+            for j in jobs
+            if j["spec"].get("campaign") == c.ident
+            and j["spec"].get("quest") == pid
+            and (not task or (j["spec"].get("task") or "") == task)
+        ]
+    out = {f"job {x}": str(found[x]["state"].get("state")) if x in found else "gone" for x in dict.fromkeys(ids)}
+    out.update({f"CI run {run}": run_status(c.repo(p), run) for run in runs})
+    if not task and (fallback or (HEAD_CI.search(state) and not runs)):
+        out["CI at its head"] = head_ci(c, p)
+    return out
+
+
+def waiting(found: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The live waiters among FOUND (`waiters`) and those no clock moves, the lead's (a run queued past
+    QUEUE_LIMIT, one gh cannot answer past it), each described."""
+    live: list[str] = []
+    lead: list[str] = []
+    for what, said in found.items():
+        if said.startswith("stuck since "):
+            lead.append(f"{what} queued since {said[len('stuck since ') :]} (stuck?)")
+        elif said.startswith("unanswered since "):
+            since, _, why = said[len("unanswered since ") :].partition(": ")
+            lead.append(f"{what}: gh cannot say ({why}) since {since}")
+        elif said.startswith("unknown: "):
+            live.append(f"{what} (gh cannot say yet: {said[len('unknown: ') :]})")
+        elif not waiter_ended(what, said):
+            live.append(f"{what} ({said})")
+    return live, lead
+
+
+def waiter_outcomes(c: Campaign, pid: str, jobs: list[Json]) -> list[str]:
+    """What became of each waiter quest PID's and its tasks' States have (`waiters`), as a close's
+    stamp keeps it: "live", or how it ended (a run's and the head CI's with their attempts)."""
+    p = c.quests[pid]
+    out: list[str] = []
+    for name, branch, _, _ in branches(c, pid):
+        found = waiters(c, p, name, state_of(journal_text(c, name, branch)), jobs)
+        out += [f"{what} {said if waiter_ended(what, said) else 'live'}" for what, said in found.items()]
+    return sorted(set(out))
+
+
+RECENT = 900.0  # seconds a file left changed in a worktree marks a contributor at work
+
+
+def touched(c: Campaign, name: str, branch: str, jobs: list[Json], idle: float) -> bool:
+    """Whether a contributor works on NAME (a quest, or QUEST--TASK) without a job: a file of its
+    worktree or journal worktree changed and not committed within RECENT seconds (IDLE when shorter),
+    or a commit on its branch after its last job ended, within IDLE."""
+    pid, _, task = name.partition("--")
+    p = c.quests[pid]
+    record = p.get("tasks", {}).get(task, {}) if task else p
+    now = time.time()
+    places = {c.home / x for x in (record.get("worktree"), record.get("journal")) if x}
+    for place in places:
+        if place.is_dir() and now - newest_change(place) < min(RECENT, idle):
+            return True
+    ended = [
+        float(j["state"]["ended"])
+        for j in jobs
+        if j["spec"].get("campaign") == c.ident
+        and j["spec"].get("quest") == pid
+        and (j["spec"].get("task") or "") == task
+        and j["state"].get("ended")
+    ]
+    if not ended or not branch or idle <= 0:
+        return False
+    heads = {(r, rev(r, branch)) for r in {c.repo(p), resolved(c.home)} if has_ref(r, branch)}
+    last = max((commit_time(r, sha) for r, sha in heads), default=float("-inf"))
+    return last > max(ended) and now - last < idle
+
+
+def commit_time(repo: Path, sha: str) -> float:
+    """When commit SHA was made: asked of git once, then remembered (`on_commits`)."""
+    stamp = on_commits(("ctime", str(repo), sha), lambda: git(repo, "log", "-1", "--format=%ct", sha, check=False))
+    return float(stamp) if str(stamp).isdigit() else float("-inf")
+
+
+def newest_change(worktree: Path) -> float:
+    """When a file left changed or untracked in WORKTREE was last modified (-inf when it is clean)."""
+    out = git(worktree, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules", check=False)
+    entries, paths = iter(out.split("\0")), list[str]()
+    for e in entries:
+        kind, cut = e[:1], {"1": 8, "2": 9, "u": 10, "?": 1}.get(e[:1])
+        if cut is not None and len(parts := e.split(" ", cut)) > cut:
+            paths.append(parts[cut])
+        if kind == "2":
+            next(entries, None)  # a rename's original path
+    newest = float("-inf")
+    for rel in paths:
+        with contextlib.suppress(OSError):
+            newest = max(newest, (worktree / rel).stat().st_mtime)
+    return newest
 
 
 def duration(seconds: float) -> str:
@@ -350,10 +504,13 @@ def close_hunt(c: Campaign, quest: str, repo: Path, commit: str) -> tuple[str, .
 
 def sidebar(c: Campaign) -> None:
     """A bar for the current milestone, a pill for the project and one per quest in flight, drawn
-    by commands run in the home. Only changes are sent; the last view per workspace is cached in the
-    git directory."""
+    by the recorded lead's commands run in the home. Only changes are sent; the last view per
+    workspace is cached in the git directory, and the lead's draw clears the campaign from the rest."""
     workspace = os.environ.get("CMUX_WORKSPACE_ID", "")
-    if not workspace or not Path.cwd().resolve().is_relative_to(c.home.resolve()):
+    surface = os.environ.get("CMUX_SURFACE_ID", "")
+    if not workspace or not surface or surface != recorded_lead(c.name):
+        return  # only the recorded lead draws, as only it names its workspace (`set_workspace_title`)
+    if not Path.cwd().resolve().is_relative_to(c.home.resolve()):
         return  # drawn only from its home: a message to another campaign leaves that sidebar alone
     o = overview(c)
     counts, m = o["counts"], o["milestone"]
@@ -377,14 +534,17 @@ def sidebar(c: Campaign) -> None:
         want["bar"] = f"{m['landed']}/{m['quests']}\t{label}"
     cache = Path(git(c.home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "campaign-sidebar.json"
     view = f"{workspace} {c.ident}"
-    seen: dict[str, str] = {}
-    with contextlib.suppress(FileNotFoundError, json.JSONDecodeError, AttributeError):
-        seen = json.loads(cache.read_text()).get(view, {})
-    for key in seen.keys() - want.keys():
-        if key == "bar":
-            report.clear()
-        else:
-            report.unstatus(key.split(":", 1)[1])
+    views: dict[str, dict[str, str]] = {}
+    with contextlib.suppress(OSError, ValueError):
+        views = json.loads(cache.read_text())
+    views = views if isinstance(views, dict) else {}
+    strays = [v for v in views if v != view and v.partition(" ")[2] == c.ident]
+    for other in strays:
+        unsidebar(views.pop(other), other.partition(" ")[0])  # drawn there by an earlier session
+    if strays:
+        forget_bars({v.partition(" ")[0] for v in strays}, views, cache)
+    seen = views.get(view, {})
+    unsidebar(seen.keys() - want.keys(), None)
     for key, value in want.items():
         if seen.get(key) == value:
             continue
@@ -393,11 +553,42 @@ def sidebar(c: Campaign) -> None:
             report.progress(report.fraction(done), label)
         else:
             report.status(key.split(":", 1)[1], value, "map" if key == project else "hammer")
-    with contextlib.suppress(OSError, json.JSONDecodeError):
-        views = json.loads(cache.read_text()) if cache.exists() else {}
+    with contextlib.suppress(OSError):
         views.pop(workspace, None)
         views[view] = want
         cache.write_text(json.dumps(views))
+
+
+def forget_bars(workspaces: set[str], views: dict[str, dict[str, str]], cache: Path) -> None:
+    """cmux keeps one bar per workspace, so clearing one there may clear another campaign's: every
+    cached view in WORKSPACES, in this cache (VIEWS) and every registered home's, forgets its bar."""
+
+    def drop(held: dict[str, dict[str, str]]) -> bool:
+        hit = [shown for v, shown in held.items() if v.partition(" ")[0] in workspaces and "bar" in shown]
+        for shown in hit:
+            del shown["bar"]
+        return bool(hit)
+
+    drop(views)
+    homes: set[Path] = set()
+    with contextlib.suppress(OSError):
+        homes = {Path(f.read_text().strip()) for f in registry().iterdir()}
+    for path in {Path(common_dir(h)) / "campaign-sidebar.json" for h in homes if h.is_dir() and common_dir(h)} - {
+        cache
+    }:
+        with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+            held = json.loads(path.read_text())
+            if drop(held):
+                atomic_write(path, json.dumps(held))
+
+
+def unsidebar(keys: Collection[str], workspace: str | None) -> None:
+    """Clears the bar and pills KEYS of a cached view from WORKSPACE (None: this one)."""
+    for key in keys:
+        if key == "bar":
+            report.clear(workspace)
+        else:
+            report.unstatus(key.split(":", 1)[1], workspace)
 
 
 @contextlib.contextmanager
@@ -443,6 +634,7 @@ def landing_record(repo: Path, main: str, intent: Json) -> Json | None:
         **({"criteria": intent["criteria"]} if intent.get("criteria") else {}),
         **({"from": intent["from"]} if intent.get("from") else {}),
         **({"ci_skipped": intent["ci_skipped"]} if intent.get("ci_skipped") else {}),
+        **({"waived": intent["waived"]} if intent.get("waived") else {}),
         **({"ci": intent["ci"]} if intent.get("ci") else {}),
     }
 

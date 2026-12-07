@@ -34,7 +34,8 @@ They apply the Zen in the global AGENTS.md ("The Zen German keeps").
    recording a landing done by hand needs a reason, which the tool records.
 6. **State lives in files.** `.campaign/<campaign>/` and git hold how the campaign runs; what the
    product is goes to `docs/` of the repository it describes.
-7. **Agents never wait on machines, and measurements never run without isolation.**
+7. **Agents never wait on machines, except a contributor's own iteration builds and targeted tests in
+   its worktree under `quiet light`, and measurements never run without isolation.**
 8. **The owner decides goals, scope, and any removal or narrowing of user-visible behavior.** The
    lead decides the rest and records it in `PLAN.md`. **Campaign never rents machines** or creates
    any other billable resource.
@@ -47,6 +48,12 @@ They apply the Zen in the global AGENTS.md ("The Zen German keeps").
 | Lead (the main session) | Plans quests, launches agents, accepts reviews, lands, reports to the owner | `state.json` (only through `campaign`), quest files, `PLAN.md`, `main` |
 | Contributor (`campaign-contributor` agent) | One quest or task, by its assignment | its branch and journal |
 | Reviewer (`campaign-reviewer` agent) | One quest through one lens, from a fresh context | one review file |
+
+**Session names.** Every session's title leads with its campaign and role, so messages and the
+owner's session list name the campaign: start the lead with `claude -n '<campaign> · lead'` (in
+cmux: `cmux new-workspace --name '<campaign> · lead' --cwd HOME --command "claude -n '<campaign> ·
+lead'"`; other harnesses: `references/harness.md`); a lead's `campaign brief`, `status` and `wait`
+name its cmux workspace and print the `/rename` to type when the session's title is not that.
 
 A contributor's **assignment** names the kind of work; each but implementation has a method in
 `references/assignments/<name>.md`. The lead names the assignment, the model tier and the effort
@@ -62,8 +69,9 @@ at every launch, choosing by the work, never by habit:
 | documentation | docs, guides, READMEs | economical, medium |
 | maintenance | one mechanical change across repositories | economical, medium |
 
-Reviewers use the strong tier at high effort (max for critical quests); for critical quests and
-the plan challenge, a reviewer from another model family when the harness offers one.
+Reviewers use the strong tier at high effort; every review of a critical quest, a re-review
+included, launches at effort max. For critical quests and the plan challenge, a reviewer from
+another model family when the harness offers one.
 
 The **frontier** tier, the most capable model a harness offers above strong, is for targeted hard
 or sensitive work only: research, a critical quest's review, and the design or review of a format,
@@ -112,7 +120,9 @@ shrink a review or check, or trim a criterion to save quota.
   its assignment, tier and effort chosen for that step, on a branch off the quest branch. `campaign
   task merge ID T` merges it once its own tests (its `none` and `light` jobs, `--task T`) pass at
   its head; its `strict` and `exclusive` jobs are measurements the quest's landing checks, so they
-  never hold a merge. The quest branch takes `main` daily. Disjoint tasks run at once.
+  never hold a merge. A probe that must fail (a mutant probe) goes in as `--task T --fails-without`:
+  it passes when its command fails and never holds the merge. The quest branch takes `main` daily.
+  Disjoint tasks run at once.
 - **Increments:** `campaign land ID --upto COMMIT --reason R` lands a prefix the quest file's "May
   land early" allows (behavior-preserving refactors, tests, unused internal APIs, code behind a
   disabled switch). Never early: bytes on disk or the wire, public API, user-visible behavior, or
@@ -140,10 +150,10 @@ shrink a review or check, or trim a criterion to save quota.
 
 ## Direct path first
 
-A **task**'s gate is its own jobs, never a review. A **quest**'s gate, once, when the feature is done: the suite
+A **task**'s gate is its own jobs, never a review. A **quest**'s gate, once, when the feature is done: its targeted tests
 and CI, the review its risk needs, and the measurements its criteria name. Findings and slow rows
-become tasks on the quest branch; nothing reruns but what they change. Sanitizers and the platform
-matrix are CI's. Gate checks queued by `verify` run first, at priority 2, ahead of the quest's other light evidence (1).
+become tasks on the quest branch; nothing reruns but what they change. The full suite, sanitizers and the platform
+matrix are CI's: `check` flags a local sanitizer gate check CI already builds. Gate checks queued by `verify` run first, at priority 2, ahead of the quest's other light evidence (1).
 
 Crash matrices, fuzzing, soaks, mutant batches and full sanitizer sweeps are **milestone checks**
 (`--later`): queued at low priority on the landed code, run once per milestone on `main`, green
@@ -163,8 +173,12 @@ job passing at the exact commit; it queues no local job.
    (`references/prompts.md`), critical path first, capped by what it can merge and the host's
    light slots. A quest is launchable when it is planned, its `needs` are met and its file set is
    free in its repository; `campaign status` lists them, critical path first.
-2. A contributor builds its task, runs its tests as jobs (`--quest ID --task T`), commits and ends
-   its turn; the lead merges it and starts what it unblocked.
+2. A contributor builds its task, iterating in its worktree under `quiet light`, and submits evidence
+   once per round: commit the code, commit State `ready for review`, submit the round, then commit
+   State `waiting on jobs <ids>`. Until a State set at the head releases them, `job submit --for`,
+   `job rerun` and `verify` queue nothing new (the table: `references/host.md`); probes queue. A
+   passed `--fails-without` job holds until the code its mutation reverts changes; `status`, `check`
+   and `brief` flag a quest whose rounds churn. The lead merges it and starts what it unblocked.
 3. The lead waits with one background `campaign wait --commits`, never with a loop that retries
    `land`, which hides every refusal. It returns when a job ends, a branch moves, a message arrives
    or the lead's **to-do list** gains an item, at once when the wait starts with one, and again for
@@ -178,7 +192,9 @@ job passing at the exact commit; it queues no local job.
    completed, and a run's jobs for good once green. Waiting on a job, CI or a drain is never a reason for the
    list to be empty. The lead acts on every item at every wake: it resumes a contributor by message
    while its context is small (about 150k tokens), else starts a fresh one with the "Resume"
-   prompt; "wait again" is printed only when the list is empty.
+   prompt; "wait again" is printed only when the list is empty. The worker also mails the list to
+   the lead, and again every 30 minutes while an item is undone; at 2 hours the owner is told. Closing
+   the mail declines nothing: park the quest with a reason, or answer it.
 4. When every task is in, the quest is the feature: the lead sets `status=review`, runs the suite,
    launches the review its risk needs and the measurements its criteria name, all at once. Their
    findings become tasks; then `campaign accept ID LENS` and `campaign land ID` on a green suite
@@ -223,15 +239,19 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
   suite job that passes it at the fixed commit confirms it: `campaign accept ID LENS --confirm
   C1=JOB --confirm C2=JOB`. A job confirms only if it passed at the accepted code in the quest's
   repository, and a blocking defect needs changed code. A fix that changes files the review never
-  saw goes back to the reviewer, unless `--fix-scope REASON` says why it adds no mechanism.
+  saw goes back to the reviewer, unless `--fix-scope REASON` says why it adds no mechanism; a fix in
+  a lifecycle is re-reviewed as the whole mechanism, not its diff. A failing probe stays blocking
+  until root-caused to a finding with a fails-without; the lead never relabels it non-blocking.
 - **Two fix rounds, then stop.** A third means the quest or design is wrong: re-plan or ask the
-  owner.
+  owner. When every earlier finding is fixed and the new one sits in the same mechanism, the lead
+  runs a third round with the lifecycle table and the class sweep, and informs the owner; a changed
+  goal or design still goes to the owner.
 - **A design is reviewed once,** with one text fix round; the reviewer's probes, run as jobs, settle
   what is still disputed, never another text round.
-- **What a quest must pass changes only on the record:** `campaign set ID ... --weaken REASON`
-  lowers its risk, removes a lens, or removes, changes, defers or scopes a check; it is kept in its
-  history, shown by `campaign status ID`, and voids its acceptances. The review a risk needs (a code
-  review for high and critical, a design review for critical) cannot be removed.
+- **What a quest must pass changes only on the record:** `set ID --check NAME=CMD` (`--later`)
+  edits NAME alone, `NAME=` drops it; `--weaken REASON` lowers the risk, removes a lens, or drops
+  (naming it), changes, defers or scopes a check; `campaign status ID` shows it, and it voids the
+  acceptances. The review a risk needs (code at high and critical, design at critical) stays.
 - **System review on events, not on a calendar:** when `campaign check` reports two quests
   changing one file or one contract, ask one reviewer (lens `system`) that specific question.
 
@@ -241,7 +261,7 @@ Each criterion names its test or other evidence, and landing reads it from the r
 
 | Criterion | Its evidence |
 |---|---|
-| `- A1 ...` (untagged) | a job tagged `--for A1` (or a later run of it), or the one gate check its text names (`` the `unit` check ``), passed at the quest's code; with `--fails-without` tags, one of those's test also ran and failed: a failed `--build`, exit 124-127, SIGINT, SIGKILL or SIGTERM, or ctest's or unittest's "no test ran" or timeout lines (a unittest `setUpClass` or `setUpModule` error among them) show nothing; a build inside the command that fails, a unittest dotted-path import failure (a bare traceback, exit 1), or another runner that runs no test, still reads as failing, so stage the build with `--build` |
+| `- A1 ...` (untagged) | a job tagged `--for A1` (or a later run of it), or the one gate check its text names (`` the `unit` check ``), passed at the quest's code, and no run tagged for it, cited in its row or of that check failed at that code (exited nonzero, not 124-127): a passing rerun does not clear it, a commit that changes the code does, and only the lead's `land --waive JOB --reason R` passes it, recorded with the landing; with `--fails-without` tags, one of those's test failed (exited nonzero) where the code its mutation reverts is unchanged since |
 | `- A2 [artifact] ...` | a journal row naming a path committed in the quest's repository; with a quote (`` `path`: "text" ``), the text it holds |
 | `- A3 [decision] ...` | a journal row naming an id in `PLAN.md`'s Decisions table |
 | `- A4 [manual] ...` | a journal row saying who checked what; shown as manual, never as automated proof |
@@ -257,7 +277,7 @@ claim has one short before/after run (`references/measurement.md`).
 |---|---|---|
 | `none` | tiny single-threaded probes | no hold |
 | `light` | builds, suites, fuzzing, at most 4 processes each | half the CPUs, nice 19 |
-| `strict` | timings, including a decision's interleaved A/B with its A/A; load and race repros | own cores on Linux; beside light work on macOS |
+| `strict` | timings, including a decision's interleaved A/B with its A/A; load and race repros | own cores on Linux; drains light work, as `exclusive`, on macOS |
 | `exclusive` | a number that gets published, or a decision whose strict interval straddles its threshold: one short job each | the machine to itself |
 
 Peak memory, disk, bytes written and operation counts do not move with load while memory is free:
@@ -267,7 +287,7 @@ clears its A/A band decides without an exclusive run.
 Jobs run at their submitted commit, a quest's in its build slot, with the submitter's PATH;
 `--build CMD` builds there under light first. A result is reused for identical code
 (without `.campaign/`), command, directory, level, `--env`, host and toolchain, by read sets, and
-across docs-only commits and merges from `main` touching neither the quest's files nor the job's
+across prose-only commits and merges from `main` touching neither the quest's files nor the job's
 `--inputs GLOBS` (a measurement without them: only docs). Name a mutable input with
 `--env`; rerun with `--force` what depends on more. A strict or exclusive job lasts at most 10
 minutes, a light fuzz or soak 30, each stopped at its deadline (`--long REASON` lifts it, deferred).
@@ -345,6 +365,6 @@ permission system denied an agent stays undone until the owner authorizes it.
 | `references/assignments/<name>.md` | the method of a contributor's assignment |
 | `references/review.md` | before writing tests for a claim, reviewing, or judging proof |
 | `references/measurement.md` | before planning or judging any benchmark |
-| `references/host.md` | for jobs, `quiet`, build slots, remote hosts and failure behavior |
+| `references/host.md` | for jobs, when evidence runs, `quiet`, build slots, remote hosts and failure behavior |
 | `references/harness.md` | for launching, resuming and model tiers in Claude Code, Copilot CLI and Codex, and every harness-specific mechanism the campaign relies on (hooks, status line, scheduler, session names), listed so another harness can build it |
 | `references/lessons.md` | before changing a rule: the incidents behind them |

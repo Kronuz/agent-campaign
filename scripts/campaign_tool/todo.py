@@ -1,17 +1,42 @@
 """The lead's to-do list: what nothing moves without, critical path first, each item with its exact
-next command. `status`, `brief` and every return of `wait --commits` end with it."""
+next command. `status`, `brief` and every return of `wait --commits` end with it, and the worker
+mails it to the lead until each item is done (`lead_todo`)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import secrets
+import sys
+from pathlib import Path
 
-from .campaign import READY, Campaign, activity, critical_path, hunt_open, overview, park_met
-from .core import Json, plural
+import report
+
+from .campaign import (
+    JOB_WAIT,
+    READY,
+    Campaign,
+    activity,
+    critical_path,
+    duration,
+    hunt_open,
+    overview,
+    park_met,
+    waiter_outcomes,
+)
+from .ci import forget_ci
+from .core import FLIGHT, CampaignError, Json, atomic_write, plural, section
+from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
+from .jobs import quest_jobs
 from .journals import journal_text, state_of
-from .repo import has_ref, rev
+from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
+from .map import first_paragraph
+from .repo import ancestor, frozen, has_ref, rev, same_repo
 from .reviews import landing_gaps, task_gaps
-from .worker import light_slots, light_weight
+from .state import branches, registry
+from .worker import drains, light_slots, light_weight
 
 KINDS = ("merge", "land", "review", "finish", "answer", "park", "resume", "start", "unpark", "slots")  # within a quest
 
@@ -33,6 +58,33 @@ def first_command(gaps: list[str], fallback: str) -> str:
     return fallback
 
 
+def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
+    """Whether quest K's round exists at its head: State ready for review (or waiting on jobs) set at
+    the head, and a job tagged for it, or a gate check of it, submitted since that State; a reused job
+    was submitted before, so it does not count. In one repository "since" is by ancestry (the job ran
+    at code that holds the State's commit), across two by time. Only then is it worth a review."""
+    repo = c.repo(p)
+    _, states, found = journal_states(c, p, k, p["branch"])
+    if not set_at_head(states, found) or not ready(states[0][1]):
+        return False
+    since, setter = states[0][0], states[0][2]
+    for at, state, commit in states[1:]:  # the oldest State of the run that ended the round
+        if not ready(state):
+            break
+        since, setter = at, commit
+    mine = same_repo(repo, c.home)
+
+    def after(j: Json) -> bool:
+        commit = j["spec"].get("commit") or ""
+        if mine:
+            return bool(commit) and ancestor(repo, setter, commit)
+        return float(j["spec"].get("submitted") or 0) >= since
+
+    check = re.compile(rf"{re.escape(k)} (?:deferred )?check ")
+    jobs = [j for j in quest_jobs(jobs, c.ident, k) if j.get("tags") or check.match(j["spec"].get("what", ""))]
+    return any(after(j) for j in jobs)
+
+
 def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None) -> Json:
     """The list ("items", critical path first) and what the quests in flight are doing ("flight":
     worked on, waiting on a job, CI or a landing, needing the lead). GAPS are the landing gaps
@@ -51,7 +103,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             continue
         for task, t in sorted(p.get("tasks", {}).items()):
             name = f"{k}--{task}"
-            if t.get("merged") or t.get("status") == "dropped":
+            if t.get("merged") or t.get("status") == "dropped" or doing.get(name, ("",))[0] == "held":
                 continue
             if not task_gaps(c, k, task, jobs):
                 merge = f"campaign task merge {k} {task}"
@@ -61,17 +113,21 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 items.append(
                     item("resume", k, f"resume {k}'s task {task}: {why}", f"campaign status {k}", f"resume {name}")
                 )
+        if doing.get(k, ("",))[0] == "held":  # its State waits on a live job or run: nothing to do yet
+            continue
         missing = gaps[k] if k in gaps else landing_gaps(c, k, rev(repo, p["branch"]), final=True, ci=True, jobs=jobs)
-        state = state_of(journal_text(c, k, p["branch"]))
+        state, hold = committed_state(c, k), iterating(c, k)  # the one State decision, as the hold reads it
         if not missing:
             items.append(item("land", k, f"land {k}: nothing keeps it from landing", f"campaign land {k}"))
-        elif p["status"] == "active" and READY.match(state) and p["lenses"]:
+        elif p["status"] == "active" and not hold and p["lenses"] and round_at_head(c, k, p, jobs):
             lenses = " and ".join(p["lenses"])
             text = f"review {k}: its journal says {state}; then launch its {lenses} review"
             items.append(item("review", k, text, f"campaign set {k} status=review"))
         elif doing.get(k, ("",))[0] == "lead":
             why = doing[k][1]
-            if READY.match(state):
+            if READY.match(state) and hold:  # it says ready, and the hold keeps its round open
+                items.append(item("resume", k, f"resume {k}: {hold}", f"campaign status {k}"))
+            elif READY.match(state):
                 items.append(
                     item(
                         "finish",
@@ -95,20 +151,65 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots"))
+    shut = closed(c, jobs)
+    closing = [x for x in items if x["key"] in shut]
+    items = [x for x in items if x["key"] not in shut]
     order = critical_path(c)
     items.sort(key=lambda x: (*order(x["quest"]), KINDS.index(x["kind"])) if x["quest"] else (1 << 30, 0, 0, 0))
-    flight = {
-        s: sorted(k for k, (x, _) in doing.items() if x == s and "--" not in k) for s in ("working", "waiting", "lead")
+    kinds = {"working": ("working",), "waiting": ("waiting", "held"), "lead": ("lead",)}
+    flight = {s: sorted(k for k, (x, _) in doing.items() if x in kinds[s] and "--" not in k) for s in kinds}
+    return {"items": items, "flight": flight, "closed": closing}
+
+
+def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
+    """Where quest PID stands: its status, its branches' heads (its own and its tasks', in its
+    repository and in the home, where its journal is) and a digest of what became of its waiters
+    (`waiter_outcomes`); "" before it starts. A closed item stays closed while it holds: until the
+    quest moves or a waiter ends."""
+    p = c.quests.get(pid)
+    if p is None or not branches(c, pid):  # a quest not started has no branch to move: nothing stays closed
+        return ""
+    heads = [p["status"]]
+    for _, branch, _, _ in branches(c, pid):
+        heads += [rev(r, branch) if has_ref(r, branch) else "-" for r in (c.repo(p), c.home)]
+    waiters = hashlib.sha1("\n".join(waiter_outcomes(c, pid, jobs)).encode()).hexdigest()[:12]
+    return " ".join([*heads, waiters])
+
+
+def closed_mail(c: Campaign) -> set[str]:
+    """The tokens of the to-do mails the lead closed (`message --close` keeps a message whole; one
+    the tool settled keeps only its id)."""
+    return {
+        str(m["settles"]["todo"])
+        for m in c.state.get("messages", [])
+        if m.get("closed") and isinstance(m.get("settles"), dict) and m["settles"].get("todo")
     }
-    return {"items": items, "flight": flight}
+
+
+def closed(c: Campaign, jobs: list[Json]) -> set[str]:
+    """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
+    while their quest stands where it stood then (`stamp`)."""
+    tokens = closed_mail(c)
+    sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
+    stamps: dict[str, str] = {}
+    out: set[str] = set()
+    for k, v in sent.items():
+        if isinstance(v, dict) and v.get("token") in tokens and v.get("stamp"):
+            pid = str(v.get("quest"))
+            if pid not in stamps:
+                stamps[pid] = stamp(c, pid, jobs)
+            if v["stamp"] == stamps[pid]:
+                out.add(str(k))
+    return out
 
 
 def idle_slots(jobs: list[Json]) -> tuple[int, int] | None:
-    """(free, all) light slots when at least half idle and nothing is queued or draining the machine."""
+    """(free, all) light slots when at least half idle and nothing is queued or draining the machine
+    (`drains`: an exclusive job, or a strict one that can't have cores of its own)."""
     if any(j["state"].get("state") == "queued" for j in jobs):
         return None
     running = [j for j in jobs if j["state"].get("state") == "running"]
-    if any(j["spec"].get("level") == "exclusive" for j in running):
+    if any(drains(j) for j in running):
         return None
     total = light_slots()
     used = sum(light_weight(j, {}) for j in running if j["spec"].get("level", "light") == "light")
@@ -126,10 +227,192 @@ def todo_lines(t: Json, shown: int | None = SHOWN) -> list[str]:
     counts = [f"{len(f['working'])} worked on", f"{len(f['waiting'])} waiting on jobs, CI or a landing"]
     counts.append(f"{len(f['lead'])} needing the lead")
     head = f"in flight: {', '.join(counts)}"
+    if shut := [str(x["key"]) for x in t.get("closed") or []]:
+        head += f"; {plural(len(shut), 'item')} closed until the quest moves ({', '.join(shut)})"
     if not t["items"]:
         return [f"{head}; the lead has nothing to do: wait again after this"]
     lines = [f"to do, critical path first ({head}):"]
-    lines += [f"- {x['text']}: `{x['cmd']}`" for x in t["items"][:shown]]
+    lines += [f"todo: {x['text']}: `{x['cmd']}`" for x in t["items"][:shown]]
     if shown is not None and len(t["items"]) > shown:
-        lines.append(f"- and {len(t['items']) - shown} more: `campaign status`")
+        lines.append(f"todo: and {len(t['items']) - shown} more: `campaign status`")
     return lines
+
+
+def mail_every() -> float:
+    """Seconds between two looks of the worker at one campaign's to-do."""
+    return float(os.environ.get("CAMPAIGN_TODO_MAIL", "300"))
+
+
+def escalate_after() -> float:
+    """Seconds after its first send that an undone item is the owner's to see."""
+    return float(os.environ.get("CAMPAIGN_TODO_ESCALATE", "7200"))
+
+
+PARK = "or park it with a reason"
+DEMANDS = {"start": PARK, "unpark": "or park it again with a reason", "resume": PARK, "answer": PARK}
+
+
+def jobs_note(state: str, jobs: list[Json], now: float) -> str:
+    """What the jobs a journal waits on did ("its journal waits on jobs A and B, which passed 52 h
+    ago"), or "" unless it names jobs that all ended."""
+    ids = list(dict.fromkeys(JOB_ID.findall(state)))
+    known = {j["id"].removeprefix("job-"): j for j in jobs}
+    ended = [known[x]["state"] for x in ids if x in known and known[x]["state"].get("ended")]
+    if not ids or not ended or len(ended) < len(ids):
+        return ""
+    states = {str(x.get("state")) for x in ended}
+    how = "passed" if states == {"done"} else "ended (" + ", ".join(sorted(states)) + ")"
+    names = " and ".join(ids) if len(ids) < 3 else f"{', '.join(ids[:-1])} and {ids[-1]}"
+    note = f"its journal waits on jobs {names}, which {how} {duration(now - max(float(x['ended']) for x in ended))} ago"
+    if unmeasured := [x for x in ids if never_measured(known[x])]:
+        note += f"; {' and '.join(unmeasured)}: its build failed, the measurement never ran"
+    return note
+
+
+def never_measured(job: Json) -> str:
+    """Why a strict or exclusive job's measurement never ran ("" when it did, or the job measures
+    nothing): its `--build` step failed, so its command never started."""
+    build = job["state"].get("build") or {}
+    if job["spec"].get("level") not in ("strict", "exclusive") or build.get("exit") in (None, 0):
+        return ""
+    return f"its build failed (exit {build['exit']})"
+
+
+def mail_line(c: Campaign, x: Json, jobs: list[Json], age: float, now: float) -> str:
+    """An item as the lead's mail says it: what, its evidence and age, then its command and what else
+    the lead may do instead."""
+    head, _, why = str(x["text"]).partition(": ")
+    then = DEMANDS.get(x["kind"], "")
+    p = c.quests.get(x["quest"], {})
+    if x["kind"] in ("resume", "answer") and "--" not in x["key"] and p.get("branch"):
+        journal = journal_text(c, x["quest"], p["branch"])
+        state = state_of(journal)
+        if JOB_WAIT.match(state) and (note := jobs_note(state, jobs, now)):
+            why, then = note, f"read them, {PARK}"
+        elif x["kind"] == "answer" and (ask := first_paragraph(section(journal, "Blocked on"), 300)):
+            why, then = f"{why}; it asks: {ask}", f"answer it (`campaign message {x['quest']} TEXT`), {PARK}"
+    listed = "new" if age < 60 else f"listed {duration(age)}"
+    return f"todo: {head} ({why}; {listed}): `{x['cmd']}`" + (f", {then}" if then else "")
+
+
+def pill_key(c: Campaign) -> str:
+    """The lead's sidebar pill for its undone to-do: quest ids hold no "--", so no quest's pill is it."""
+    return f"campaign-{c.name}--todo"
+
+
+AGE = re.compile(r"\b\d+(?:\.\d+)? (?=[a-z])")  # "45 min", "2 h", "3 jobs": an age or a count
+
+
+def said(x: Json) -> str:
+    """What an item asks of the lead, its gap and command, without the ages and counts that change
+    while it stands."""
+    return f"{AGE.sub('# ', str(x['text']))}: `{x['cmd']}`"
+
+
+def lasts(c: Campaign, record: Json, tokens: set[str]) -> bool:
+    """Whether a mailed item's RECORD is kept while its item is absent from the list: the lead closed
+    its mail (TOKENS) and its quest is still in flight, so its stamp alone says when the close ends,
+    whenever the worker looks."""
+    p = c.quests.get(str(record.get("quest")))
+    return bool(record.get("stamp")) and record.get("token") in tokens and p is not None and p["status"] in FLIGHT
+
+
+def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool:
+    """One look at C's to-do for its live lead, whose cmux workspace is WORKSPACE: when an item is new
+    or was last sent `repeat_seconds` ago, or the list differs from the one last sent (an item came
+    or left, or its gap or command changed: `said`), every item goes in one message, critical path
+    first, that replaces the one before (`settled`); an item first sent `escalate_after` ago and
+    undone is told to the owner once, and draws a pill in the lead's workspace while one is.
+    Recorded, with when each item was first and last sent and what was sent, in `todo_mail_file`.
+    True while the list holds items."""
+    records = todo_mail(c)
+    rec: Json = dict(records.get(c.ident) or {})
+    forget_ci()  # CI that was running may have finished
+    with frozen():
+        listed = todo(c, jobs)
+        items = [x for x in listed["items"] if x["kind"] != "slots"]  # advice, not work a quest waits on
+        shut: list[Json] = listed["closed"]
+        reopened = closed_mail(c)
+        kept = {x["key"] for x in items}
+        seen = {str(k): dict(v) for k, v in dict(rec.get("items") or {}).items() if k in kept or lasts(c, v, reopened)}
+        for x in items:  # back after the lead closed it: its quest moved (`closed`), so it is new
+            if seen.get(x["key"], {}).get("stamp") and seen[x["key"]].get("token") in reopened:
+                seen[x["key"]] = {"first": now}
+        repeat = repeat_seconds()
+        text = ""
+        asks = {x["key"]: said(x) for x in items}
+        due = any(now - float(seen.get(x["key"], {}).get("sent", float("-inf"))) >= repeat for x in items)
+        token = secrets.token_hex(4)
+        if items and (due or asks != rec.get("sent")):
+            for x in items:  # what the lead closes, with the message, is the quest as it stood when sent
+                seen.setdefault(x["key"], {"first": now}).update(sent=now, token=token, quest=x["quest"])
+                seen[x["key"]]["stamp"] = stamp(c, x["quest"], jobs)
+            lines = [mail_line(c, x, jobs, now - float(seen[x["key"]]["first"]), now) for x in items]
+            text = "to do, critical path first:\n" + "\n".join(lines)
+    if text or not items:  # recorded before the message: its own token must not settle it
+        rec["token"] = token if text else ""
+        rec["sent"] = asks
+    rec.update(looked=now, items=seen)
+    late = [x for x in [*items, *shut] if now - float(seen[x["key"]]["first"]) >= escalate_after()]
+    if fresh := [x for x in late if not seen[x["key"]].get("escalated")]:
+        for x in fresh:
+            seen[x["key"]]["escalated"] = True
+        heads = ", ".join(str(x["text"]).partition(": ")[0] for x in late)
+        body = f"{c.name}: {plural(len(late), 'item')} untouched {duration(escalate_after())}+: {heads}"
+        report.notify(f"campaign: {c.name}'s lead leaves its to-do undone", body, workspace=workspace)
+    oldest = max((now - float(seen[x["key"]]["first"]) for x in late), default=0.0)
+    want = f"🚨 {len(items) + len(shut)} to do, oldest {duration(oldest)}" if late else ""
+    drawn: Json = dict(rec.get("pill") or {})
+    if drawn and (not want or drawn.get("workspace") != workspace):
+        report.unstatus(pill_key(c), str(drawn["workspace"]))
+        drawn = {}
+    if want and drawn.get("value") != want:
+        report.status(pill_key(c), want, workspace=workspace)
+        drawn = {"workspace": workspace, "value": want}
+    rec["pill"] = drawn
+    records[c.ident] = rec
+    atomic_write(todo_mail_file(c), json.dumps(records, indent=2) + "\n")
+    if text:
+        leave_message(c, "", text, "campaign", quietly=True, settles={"todo": rec["token"]})  # the wake is the notice
+    return bool(items)
+
+
+SCAN = 30.0  # seconds between the worker's looks at which campaign's to-do is due
+_scanned: list[Json] = [{"at": float("-inf"), "pending": False}]
+_failed: dict[str, float] = {}  # campaign ident -> when its look last failed, waited out like a look
+
+
+def lead_todo(jobs: list[Json], now: float) -> bool:
+    """The worker's tick: at most every SCAN seconds, looks at the registered campaign longest
+    unlooked whose recorded lead cmux lists, once `mail_every` passed for it (`mail_todo`); a
+    campaign with no recorded lead is skipped unread. True while cmux lists a recorded lead: the
+    worker stays to mail it."""
+    last = _scanned[0]
+    if now - float(last["at"]) < SCAN:
+        return bool(last["pending"])
+    led: list[tuple[str, Path, str]] = []
+    folder = registry()
+    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if lead := recorded_lead(f.name):
+            led.append((f.name, Path(f.read_text().strip()), lead))
+    spaces = surface_spaces() if led else None
+    due: list[tuple[float, Campaign, str]] = []
+    live = [(name, home, lead) for name, home, lead in led if spaces is not None and lead in spaces]
+    for name, home, lead in live:  # without a live lead, the items wait for the next one
+        try:
+            c = Campaign(home, name)
+        except (CampaignError, OSError):
+            continue
+        rec = todo_mail(c).get(c.ident) or {}
+        looked = max(float(rec.get("looked", float("-inf"))), _failed.get(c.ident, float("-inf")))
+        if now - looked >= mail_every():
+            due.append((looked, c, spaces[lead] if spaces else ""))
+    if due:
+        _, c, workspace = min(due, key=lambda d: d[0])
+        try:
+            mail_todo(c, jobs, now, workspace)
+        except Exception as e:  # a campaign the worker cannot read never stops its queue
+            _failed[c.ident] = now
+            print(f"campaign: the to-do of {c.name} failed: {e}", file=sys.stderr)
+    _scanned[0] = {"at": now if len(due) <= 1 else now - SCAN, "pending": bool(live)}  # the rest, next tick
+    return bool(live)

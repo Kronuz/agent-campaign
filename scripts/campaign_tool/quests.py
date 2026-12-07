@@ -40,12 +40,14 @@ from .reviews import blob_id, confirmations, drift, live_task, own_diffs, read_r
 from .state import (
     campaigns,
     campaigns_in,
+    ci_owned,
     clashes,
     criteria_hash,
     cross_overlaps,
     declare_inputs,
     deferred,
     dependents,
+    edit_checks,
     follow,
     gates,
     lens_floor,
@@ -57,6 +59,7 @@ from .state import (
     starved,
     weakening,
     worktree_path,
+    writes,
 )
 
 
@@ -116,6 +119,11 @@ def cmd_config(a: argparse.Namespace) -> int:
                 elif key == "tested_docs" and sep:
                     c.state["tested_docs"] = csv(value)
                 elif key == "env" and sep and all(re.fullmatch(r"[A-Za-z_]\w*=\S*", x) for x in csv(value)):
+                    if quiet := [n for n, _, _ in (x.partition("=") for x in csv(value)) if n.startswith("QUIET_")]:
+                        die(
+                            f"env= can't set {', '.join(quiet)}: quiet's settings belong to the host or a job's "
+                            "--env, since the worker plans a job's drain without the campaign's env"
+                        )
                     c.state["env"] = csv(value)  # every job's environment, read when it runs
                 elif key == "disk_warn" and sep and re.fullmatch(r"\d+(\.\d+)?|", value):
                     c.state.pop("disk_warn", None)
@@ -158,6 +166,8 @@ def cmd_new(a: argparse.Namespace) -> int:
                 key = "suite" if home else f"suite.{repo.name}"
                 die(f"no gate: --check NAME=CMD, or `campaign config {key}=CMD` (the native build plus tests)")
             checks.insert(0, parse_check(f"suite={suite}"))
+        if local := ci_owned(checks, repo):
+            die(f"{a.id}: {'; '.join(local)}; to keep it local, add it by `campaign set --check` with --weaken REASON")
         refuse_dead(c, csv(a.needs) + csv(a.after))
         c.quests[a.id] = {
             "title": a.title,
@@ -284,6 +294,7 @@ def cmd_set(a: argparse.Namespace) -> int:
         if "status=dropped" not in a.assignments and (why := unparsed_criteria(c, a.id, filled=False)):
             die(why)
         waited, was, waiting = blockers(c), p["status"], dependents(c, a.id)
+        held, crossed = clashes(c, a.id), cross_overlaps(c, a.id)  # overlaps it had: narrowing never refuses
         before = {k: json.loads(json.dumps(p[k])) for k in ("risk", "lenses", "checks")}
         for item in a.assignments:
             key, sep, value = item.partition("=")
@@ -309,10 +320,23 @@ def cmd_set(a: argparse.Namespace) -> int:
                     f"needs, after, provides, consumes, files and lenses (`campaign get {a.id}`), and --check, "
                     "--later and --inputs"
                 )
-        if a.check:
-            p["checks"] = [placed(x, p["risk"]) for x in a.check] + deferred(p)
-        if a.later:
-            p["checks"] = gates(p) + [parse_check(x, later=True) for x in a.later if x]
+        if writes(p) and (fresh := [x for x in clashes(c, a.id) if x not in held]):
+            shared = "; ".join(
+                f"{x} ({', '.join(g for g in c.quests[x]['files'] if overlap(p['files'], [g])) or 'every file'})"
+                for x in fresh
+            )
+            die(
+                f"{a.id}'s files would overlap {shared} (one writer per file set): narrow files, "
+                f"or wait for {'them' if len(fresh) > 1 else 'it'} with needs="
+            )
+        for other in cross_overlaps(c, a.id) if writes(p) else []:
+            if other not in crossed:
+                print(
+                    f"warning: {a.id}'s files may overlap {other}: order them (after={other}) or narrow files",
+                    file=sys.stderr,
+                )
+        dropped = edit_checks(p, a.check, a.later)
+        if a.check or a.later:
             kept = {x["cmd"] for x in deferred(p)}  # a removed deferred check's runs stop counting
             for record in p["landed"]:
                 runs = [load_job(jobs_dir() / j) for j in record.get("later", [])]
@@ -330,6 +354,9 @@ def cmd_set(a: argparse.Namespace) -> int:
                 f"{a.id}: this weakens what it must pass ({'; '.join(weakened)}): --weaken REASON records why "
                 "and voids its review acceptances"
             )
+        local = ci_owned([x for x in gates(p) if x not in before["checks"]], c.repo(p))
+        if local and not a.weaken:
+            die(f"{a.id}: {'; '.join(local)}; --weaken REASON keeps it local")
         after = {k: p[k] for k in before}
         if after != before:
             voided: list[str] = sorted(p.get("accepted", {})) if weakened or p["risk"] != before["risk"] else []
@@ -387,6 +414,8 @@ def cmd_set(a: argparse.Namespace) -> int:
         )
         if any(x == "status=blocked" for x in a.assignments):
             notify(f"Blocked: {a.id}", p.get("reason", ""))
+    if dropped:
+        print(f"dropped: {', '.join(dropped)}")
     print(f"{a.id}: {p['status']}")
     if opened:
         print(opened)

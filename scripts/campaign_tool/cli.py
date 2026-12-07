@@ -140,7 +140,7 @@ def parser() -> argparse.ArgumentParser:
         "set",
         "change a quest's fields",
         "Sets a quest's fields: title, status, risk, reason, until, repo, milestone, needs, after, provides, "
-        "consumes, files, lenses, and with --check or --later its checks. A dropped status needs reason=R; a "
+        "consumes, files, lenses, and with --check or --later its checks by name. A dropped status needs reason=R; a "
         "park, status=blocked, also until=IDS (quests to land, PLAN decision ids, or owner): unmet needs block a "
         "quest without one. "
         "Lowering the risk, removing a lens, or removing, changing, deferring or narrowing the inputs of a check "
@@ -152,15 +152,25 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("id", metavar="ID", help="the quest")
     p.add_argument("--task", metavar="TASK", help="one of the quest's tasks")
     p.add_argument("assignments", nargs="*", metavar="KEY=VALUE", help="the fields to set (lists comma-separated)")
-    p.add_argument("--check", action="append", default=[], metavar=check, help="replace the gate checks")
     p.add_argument(
-        "--later", action="append", default=[], metavar=check, help="replace the deferred checks ('' clears them)"
+        "--check",
+        action="append",
+        default=[],
+        metavar=check,
+        help="add or replace check NAME, keep the others; NAME= removes it",
+    )
+    p.add_argument(
+        "--later",
+        action="append",
+        default=[],
+        metavar=check,
+        help="the same for a deferred check ('' removes them all)",
     )
     p.add_argument("--inputs", action="append", default=[], metavar="NAME=GLOBS", help=INPUTS_HELP)
     p.add_argument(
         "--weaken",
         metavar="REASON",
-        help="needed to lower the risk, remove a lens, or remove, change, defer or narrow a check: recorded, voids acceptances",
+        help="needed to lower the risk, remove a lens, or remove (printed), change, defer or narrow a check: recorded, voids acceptances",
     )
     p.set_defaults(fn=cmd_set)
 
@@ -296,14 +306,19 @@ def parser() -> argparse.ArgumentParser:
         "land",
         "land a quest on main",
         "Lands the quest when nothing `campaign brief` lists is left: dependencies, a merge of main, file set, "
-        "tasks, criteria (from the jobs tagged for them), messages, checks, reviews and CI. It fast-forwards "
+        "tasks, criteria (from the jobs tagged for them; a run that failed at the code keeps its criterion "
+        "unmet unless --waive names it), messages, checks, reviews and CI. It fast-forwards "
         "main (or merges when only campaign files differ), checks that the landed code is the tested code, "
         "records the landing, cleans the quest as `clean` does (--keep keeps it) and refreshes MAP.md. --upto "
         "lands a prefix safe alone; --record records a landing that already happened.",
     )
     p.add_argument("id", metavar="ID", help="the quest")
     p.add_argument("--upto", metavar="REF", help="land the branch up to this commit, as an increment")
-    p.add_argument("--reason", metavar="TEXT", help="why the increment is safe to land alone")
+    p.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="why the increment is safe to land alone, or why each --waive run says nothing of the code",
+    )
     p.add_argument(
         "--push",
         action="store_true",
@@ -311,10 +326,20 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-ci", metavar="REASON", help="land without green CI, saying why (recorded with the landing)")
     p.add_argument(
+        "--waive",
+        metavar="JOB",
+        action="append",
+        default=[],
+        help="land past this failed run at the code (repeatable; with --reason, recorded with the landing): the "
+        "lead's call, for a run that failed for a cause outside the code; a commit that changes the code clears "
+        "a failure with no waiver",
+    )
+    p.add_argument(
         "--merge-main",
         action="store_true",
         help="merge main into the quest's branch first (never a rebase), push it, and land when the evidence "
-        "carries; a conflict or voided evidence refuses with the gap",
+        "carries; a conflict or voided evidence refuses with the gap, and when voided evidence is all the quest "
+        "lacks, its reruns are queued at landing priority, ahead of the queue",
     )
     p.add_argument(
         "--record", metavar="REF", help="record a landing that already happened (with --reason; unchecked gates kept)"
@@ -478,7 +503,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--fails-without",
         action="store_true",
-        help="--for a test run where the fix is missing: the job passes when CMD exits nonzero (not 124, 126, 127)",
+        help="--for a test run where the fix is missing, or --task a probe that must fail: "
+        "the job passes when CMD exits nonzero (not 124, 126, 127)",
     )
     p.add_argument("--repo", metavar="PATH", help="repository (default: this one, or the quest's)")
     p.add_argument("--commit", metavar="REF", help="the commit to run (default: HEAD, or the quest's branch)")

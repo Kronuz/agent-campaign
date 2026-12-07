@@ -43,14 +43,16 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   identical job that is pending or succeeded is returned (`--force` reruns), and a quest job at
   newer code cancels its queued older instances (but one a pending job waits on). A passed job also
   counts wherever every tracked file in its read set holds what it held, and across up to 40
-  first-parent commits, whatever jobs it ran after, each changing only documentation (`docs/**`,
-  `website/**`, `*.md` outside `tests/` and `bench/`, never a build file) its command does not name
-  and no `tested_docs` glob matches, or, for a quest, a merge from main whose changes touch none of
-  the quest's files or own changes nor its `--inputs` (with their build files and named paths); a
-  strict or exclusive job without `--inputs` crosses only main's documentation. The build-test, a
-  gate check without `--inputs`, counts by neither read set nor merges unless `ci=github`, whose
-  run at the exact head tests the merge. Upgrading `campaign` can change keys: run `campaign
-  verify` again. What the key does not see is the submitter's to name:
+  first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
+  `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
+  `tests/` and `bench/`, never a build file or `requirements*.txt`) its command does not name (a
+  path it names names its folder too: a script reads its siblings) and no `tested_docs` glob
+  matches; scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
+  whose changes touch none of the quest's files or own changes nor its `--inputs` (with their build
+  files and named paths); a strict or exclusive job without `--inputs` crosses only main's
+  documentation. The build-test, a gate check without `--inputs`, counts by neither read set nor
+  merges unless `ci=github`, whose run at the exact head tests the merge. Upgrading `campaign` can
+  change keys: run `campaign verify` again. What the key does not see is the submitter's to name:
 
   | Input | How it enters the identity |
   |---|---|
@@ -83,26 +85,58 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   lock (`NAME.lock`, an `flock` the kernel drops when the runner dies). `campaign verify` and every
   `job submit --quest` job use the quest's slot (`<campaign>-<quest>`, `@<repo>` in another
   repository) but for critical quests, `--slot`, `--fresh` and `--keep`: a job waits for it, so it
-  finds the quest's build, and a drain waiting for it blocks no one. Landing removes the quest's slots. A slot's `--ref NAME` checkouts live at `slot/ref-NAME`, one path for every job
+  finds the quest's build, and a drain waiting for it blocks no one. Landing removes the quest's slots. A slot
+  that is not a work tree git knows (its `.git` names an admin dir that is gone, as a killed `git worktree
+  add` leaves it, or that names another tree), or whose reset fails (what a killed add left), is made
+  again under its lock, its stamp with it, and the job's log says why; a registration a killed add left locked at a slot's path is replaced. A slot's `--ref NAME` checkouts live at `slot/ref-NAME`, one path for every job
   there and reset to the ref per job (a build dir configured from `$JOB_REF_NAME` stays valid);
   without a slot they live under the job's own directory. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
-- **Builds for measurements.** `--after` only orders jobs. `--build CMD` runs CMD as a light job (30
+- **A job runs on its own code's build.** Before a job builds or runs in a slot, the runner adds a
+  line to the slot's stamp (`NAME.commit`: `JOB CODE`, CODE being the code tree reuse keys, of its
+  commit and `--ref` commits, so a `.campaign/`-only commit is the same code) and logs the last line
+  it found, so every result traces to the outputs it ran on. A job at a build B's code `--after` B
+  runs only if, since B, nothing ran in the slot but B's same-code dependents and the job's own
+  same-slot builds; else (a `--sync` job, a job with other `--env`, higher-priority work, a slot made
+  again) it ends 125 ("slot moved: built at X by J; K at Y ran since") without running its command,
+  and never counts as a result or a kill. Nothing reruns on its own: the log names the remedy,
+  `campaign job rerun JOB`, which reruns it with every passed same-slot build the slot no longer holds
+  for it, each built afresh in the slot. A slot build's first submission may reuse a copy built in
+  another checkout or slot (one no job there runs after), which holds nothing in this slot and guards
+  nothing: `job submit --force` builds it in the slot. A job at other code `--after` a build (a mutant
+  after its gate) is ordered, not guarded: it runs on whatever the slot holds unless its own command
+  builds. `job rerun` of a job moved to new code reruns its passed slot builds there; it drops a build
+  that failed and keeps one still running at its old code, so after a failed or running build use
+  `job rerun B S`. A job with other `--ref`s than its build is other code. A passed job that ran
+  `--after` a job B in its slot is a result only if no job at other code than B ran in the slot
+  between them, its own prerequisites aside (`raced`: by the stamp while it holds both lines, else
+  by start and end times; B pruned from the store leaves it unknown): a raced job is never reused,
+  never evidence, and stays in the store. Within one priority, the worker tries a slot's
+  same-code dependents of its latest build first; priority and aging come before that.
+- **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
   heavy hold, keeping the slot.
-- **Scheduling.** The worker starts with the first submit or wait and exits when idle. It runs one strict or exclusive job at a time and up to half the CPUs' worth of light
+- **Scheduling.** The worker starts with the first submit or wait and exits when idle while cmux lists no recorded lead, whose to-do it mails. It runs one strict or exclusive job at a time and up to half the CPUs' worth of light
   jobs (a quarter beside it; `CAMPAIGN_LIGHT_JOBS`), in priority order,
   campaigns splitting the light slots, rounded up; within each, the shortest job runs first, and
-  one queued over an hour (`CAMPAIGN_AGE`) goes ahead in submit order, so a batch of hour-long jobs
-  still delays everyone: plan it; `quiet` arbitrates across sessions. An exclusive
-  job drains the machine, blocking new light holds while it waits: it starts in a lull (no runnable
-  light work, the running light jobs ending within 10 minutes) or 20 minutes after the last drain
-  (`CAMPAIGN_DRAIN_WAIT`); light work ending over 4 hours after it falls due waits
-  (`CAMPAIGN_DRAIN_HOLD`). Ready heavy jobs run back to back, up to 6 jobs or 30 minutes
-  (`CAMPAIGN_BATCH_JOBS`, `CAMPAIGN_BATCH_MINUTES`), then light work goes first once. An overdue
-  drain opens an hour's turn (`CAMPAIGN_DRAIN_TURN`) in which queued drains are due and only light
-  work ending before the running ones starts; a priority-1 light job that waited a whole turn ends
-  it after the running drain. `campaign window --minutes N --for TEXT` opens a turn by hand;
+  one queued over an hour (`CAMPAIGN_AGE`) rises to priority 1.5, below gate checks and landings,
+  in submit order, so a batch of hour-long jobs still delays everyone: plan it; `quiet` arbitrates
+  across sessions. An exclusive job, or a strict one where quiet can't split cores, drains the machine, blocking new light holds from its request to its end. The worker claims
+  one at a time in a lull (no runnable light work, the running light jobs ending within 10 minutes);
+  once drains are due, 20 minutes after the last drain (`CAMPAIGN_DRAIN_WAIT`), every due one is
+  claimed, so they run back to back, taking turns by campaign (the one with fewer drains admitted in
+  the turn goes next; within one, submit order). A drain once overdue stays due through the light
+  stretch that ends a turn early. A claimed drain builds, then waits outside quiet (phase `built`)
+  and is admitted to its hold once no light job runs, so light work keeps its slots until then (a
+  build starts beside a built, due drain only when expected to end before the work it waits for); from
+  its admission to its end no new light job starts. Until it is due it holds no one up; light work ending over 4
+  hours after it falls due waits (`CAMPAIGN_DRAIN_HOLD`). A deferred drain (priority below 0) waits
+  while work of higher priority is queued, and falls due 20 minutes after such work last waited.
+  Ready heavy jobs run back to back, up to 6 jobs or 30 minutes (`CAMPAIGN_BATCH_JOBS`,
+  `CAMPAIGN_BATCH_MINUTES`), then light work goes first once. An overdue drain opens an hour's turn
+  (`CAMPAIGN_DRAIN_TURN`) in which queued drains are due and only light work ending before the
+  running work starts; a priority-1 light job that waited a whole turn ends it after the running
+  drain. `campaign window --minutes N --for TEXT` opens a turn by hand;
   `--close` ends it.
   `campaign worker --restart` (after updating the tool) re-executes the worker on the current code
   after its tick; jobs keep
@@ -124,7 +158,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   pins, before the command), so clones hardlink it and work while GitHub is down. A `git` shim on
   `PATH` fills mirrors; `GIT_CONFIG_COUNT` rewrites their URLs for a cached git.
 - **Supervision.** Each attempt has a runner: the leader of its own process session, writing a
-  heartbeat every 15 s. The command runs under `quiet` at the job's level, which stops it at its
+  heartbeat every 15 s, through a slow checkout too (up to 30 minutes of its prepare, from the
+  slot's lock on). The command runs under `quiet` at the job's level, which stops it at its
   deadline; when the command ends, the runner kills every process left in its session, so helpers
   never outlive their job.
 
@@ -152,6 +187,45 @@ It deletes the rest, with their checkouts and identity links, and removes build 
 pending job or quest job of the last 7 days uses. Every deletion and slimming is logged in the job
 store's `prune.log`. The worker runs it with these defaults once a day when its queue empties;
 `CAMPAIGN_AUTO_PRUNE=0` turns that off.
+
+### When evidence runs
+
+A round is one quest head's evidence: commit the code, commit State `ready for review`, submit the
+round, then commit State `waiting on jobs <ids>`. The State is the journal's first `State:` line;
+only these two, at its start and with any detail after them, end a round. It is set at the head
+when a commit at or after the head's code changed it, so a code commit holds again until a later
+commit changes the State. The hold reads it in every status but landed (active, review, blocked,
+planned, dropped); a landed quest holds nothing, and `land` queues what its merge from main voided.
+
+One State decision (`iterating`) reads the committed State at the head and answers the hold, the
+to-do and the hints of `status` and `land` alike: where it holds, the to-do says resume with its
+reason, never finish, and a hint names the hold, not a command it refuses. A job answers to the
+quest whose gate check it is and to every quest it is tagged for (a job two quests share, to both);
+a live task's job to its task's journal, a merged or dropped task's to the quest's. A hint and its
+command ask as the quest the job runs for, the quest whose line `--commit` names, else the job's own
+(`held_by`): its round first, any other holder named, with its campaign when that is another. A quest's gaps rerun
+its own jobs with `campaign job rerun J`, any other quest's or campaign's with `--commit` the
+quest's branch, so the rerun runs at its head; a live task's job is named on the task's line only,
+until the task merges. Each hint is what its command answers (`rerun_hold`, `verify_hold`), so a
+rerun an earlier job answers is named, not held. A `ci:` check's gap names no `verify`: CI runs it.
+
+Every command that queues evidence asks one hold decision (`evidence_hold`). What queues nothing
+passes first, at any State: a result an earlier job answers is handed back, and a passed mutant that
+still holds is still valid. Then the table:
+
+| Journal State | Event | Result |
+|---|---|---|
+| ready for review, or waiting on jobs, set at the head | `job submit --for`, `job rerun` (plain, mutant or gate check, any `--commit`), `verify` | queues |
+| ready for review, or waiting on jobs, set before the head | the same | held: "set State at <head>" |
+| any other State | the same | held: "set State ready for review at <head>" |
+| any, in a tasked quest whose tasks all merged or were dropped | `verify`, `job rerun` of a gate check | queues |
+| any | `land` queueing what its merge from main voided | queues, named once as queued |
+| any | a probe or measurement without `--for` | queues |
+| any | `--force`, on a command that has it | queues |
+| any | `job rerun` of a mutant that still holds, at any `--commit` | queues nothing, says it is still valid |
+
+`CAMPAIGN_EVIDENCE_HOLD=0` turns the hold off; the test harness sets it, and the hold's own tests
+and `test_scenarios` run with the hold on.
 
 ## Disk
 
@@ -183,7 +257,7 @@ main checkouts are never touched.
 
 ```sh
 quiet light NAME MIN "what" -- cmd       # builds, tests, fuzz: a few at once, nice 19
-quiet strict NAME MIN "what" -- cmd      # timing on own cores (Linux, FreeBSD) or beside light work
+quiet strict NAME MIN "what" -- cmd      # timing on own cores (Linux, FreeBSD), else drains light work
 quiet exclusive NAME MIN "what" -- cmd   # timing with the machine to itself
 quiet list | check                       # check: 0 free, 2 light work only, 1 nothing
 ```
@@ -197,8 +271,12 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   (TERM, then KILL 10 s later), so the next measurement starts only after the last one is gone; a
   hold still listed just past its deadline is that grace, not a hang. A light command keeps running
   past its deadline unless `QUIET_KILL=1` (the job runner sets it).
-- Strict and exclusive requests are served in arrival order; an exclusive one blocks new light
-  holds, and a light request waiting 10 minutes (`QUIET_STARVE_MIN`) goes before it.
+- **A throttled CPU measures slow:** a strict or exclusive hold waits up to 15 minutes
+  (`QUIET_THERMAL_WAIT`) for the CPU speed limit to read 100 (macOS `pmset -g therm`, Linux's
+  throttle counters), samples it every 10 s (`QUIET_THERMAL_SAMPLE`), and ends 124 when the run
+  starts throttled or meets a lower limit. Light holds never read it; `quiet check` prints it.
+- Strict and exclusive requests are served in arrival order; an exclusive one, or a strict one
+  where cores can't split, blocks new light holds, and a light request waiting 10 minutes (`QUIET_STARVE_MIN`) goes before it.
 - Light holds run half the CPUs at once at nice 19 and let the scheduler share the machine: a busy
   host makes builds slower, not wrong. None starts below 4 GiB of free memory (`QUIET_MIN_MEM_GB`),
   or above a load of twice the CPUs; a `none` job takes no slot.
@@ -207,9 +285,11 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   `charge`; `--cpus N` declares them. `job submit` warns of undeclared copies (`-j`, `&` loops, `parallel`); `campaign
   status` names who is over.
 - **Heavy disk work is load:** bulk deletes and large copies take a hold or wait.
-- **macOS has no CPU partitioning:** strict runs beside light holds at nice 19, which cost CPU-bound
-  timing 5-10% (`QUIET_PAUSE=1` pauses them with SIGSTOP instead); numbers that decide take
-  `exclusive`. A strict hold prints the light holds beside it; its job records them (`beside`).
+- **macOS has no CPU partitioning:** strict drains as exclusive does (it waits for every light
+  hold and the load to settle, keeps new ones out, and its log says "strict drains: no core split
+  here"); `QUIET_PAUSE=1` stops light holds (SIGSTOP) instead. Only QUIET_STRICT_CPUS changes the
+  host kind, and `campaign config env=` refuses QUIET_* keys. On Linux a strict hold prints the
+  light holds beside it; its job records them (`beside`).
 - **Local VMs** share the host's CPUs: wrap the command that drives one in a hold. On Linux,
   `QUIET_VM=<pid or pattern> quiet strict ...` pins the VM's threads to the strict cores; on macOS
   use `exclusive`.
@@ -237,9 +317,18 @@ contracts; it closes once that quest lands or drops, or yours order `--after NAM
 Messages wait in the home's `.git` (`campaign-mail/<campaign>/`), so any agent can leave one
 without being the campaign's one writer. A new one notifies the owner and wakes the lead's
 `campaign wait`; `campaign brief` lists it for the quest's contributor and the lead. Landing
-moves a quest's answered and closed messages into its state. In cmux, every `campaign` command (but
-`job`) records the lead's surface, and messages from other surfaces go there via `cmux agent
-message`; `check` and `wait` notify the owner of one undelivered over 15 minutes.
+moves a quest's answered and closed messages into its state. In cmux, a `campaign` command (but
+`job`) records its surface as the lead's when none is recorded or cmux no longer lists the recorded
+one, and only that surface names its workspace `<campaign> · lead`. Messages reach the lead
+through `cmux agent message`, but for one the lead's own command printed or sent; a new lead is
+sent every open message; `check` and `wait` notify the owner of one undelivered over 15 minutes.
+The worker mails each campaign's to-do to its lead when cmux lists the lead's surface, looking at
+one campaign at most every 5 minutes (`CAMPAIGN_TODO_MAIL`): one message, critical path first,
+when an item is new or was last sent `CAMPAIGN_TODO_REPEAT` seconds ago, which replaces the one
+before; the "slots" item is never mailed. What was sent and when is in the home's `.git`
+(`campaign-todo-mail.json`). An item undone 2 hours after its first send
+(`CAMPAIGN_TODO_ESCALATE`) notifies the owner once and shows a pill in the lead's workspace until
+no item is that old.
 
 A campaign on another machine is reached as a peer: `campaign config peers=NAME=URL,...`, where
 URL is a repository both machines can push to and fetch from. A message to `NAME:ID` or `NAME:`
@@ -261,6 +350,8 @@ landed journal.
   or desktop). `campaign` and `quiet` keep it current by themselves: every state change and
   `campaign status` update the bar (the current milestone's quests), a `campaign-<name>`
   pill (the whole campaign) and a pill per quest in flight, with 🔥 and a count when jobs failed at
-  its current code and no journal names them, sending only what changed; landings, blocked quests
-  and new messages notify. `quiet` adds a pill per hold, in the workspace that submitted
+  its current code and no journal names them, sending only what changed. Only the recorded lead's
+  session draws them, in its workspace, and its draw clears them from any other (where cmux's one
+  bar per workspace is then redrawn by its own campaign); landings, blocked quests and new messages
+  notify. `quiet` adds a pill per hold, in the workspace that submitted
   the job, and notifies when a hold ran 5 minutes or more.

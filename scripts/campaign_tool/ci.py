@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -157,7 +158,16 @@ def gh_json(repo: Path, args: list[str], kept: Callable[[Any], float]) -> tuple[
 
 def ci_runs(commit: str) -> list[str]:
     """The `gh` arguments listing the CI runs at COMMIT: one query serves every question about them."""
-    return ["run", "list", "--commit", commit, "--json", "databaseId,status,conclusion,name", "--limit", "50"]
+    return [
+        "run",
+        "list",
+        "--commit",
+        commit,
+        "--json",
+        "databaseId,status,conclusion,name,updatedAt,attempt",
+        "--limit",
+        "50",
+    ]
 
 
 def newest(runs: Any) -> list[Json]:
@@ -229,8 +239,17 @@ def ci_warm(repo: Path, commit: str, jobs: bool) -> None:
                 if isinstance(run, dict) and "databaseId" in run:
                     gh_start(repo, run_view(run), view_kept)
 
-    for k in ci_candidates(repo, commit):
+    def suites(asked: Future[tuple[int, Any]], k: str) -> None:
+        with contextlib.suppress(Exception):  # unlisted_ci asks again, and reports what fails
+            if asked.result() == (0, []):
+                gh_start(repo, suites_args(k), lambda _: ci_seconds())
+
+    found = ci_candidates(repo, commit)
+    gone = unpushed(repo, found[:1])
+    for k in found:
         asked = gh_start(repo, ci_runs(k), runs_kept if k == commit else ancestor_kept)
+        if k not in gone:
+            asked.add_done_callback(lambda f, k=k: suites(f, k))
         if jobs:
             asked.add_done_callback(views)
 
@@ -256,16 +275,110 @@ def run_view(run: Json) -> list[str]:
     return ["run", "view", str(run["databaseId"]), "--json", "jobs"]
 
 
+def status_kept(view: Any) -> float:
+    """Seconds a run's status is kept: a completed run can be re-run in place, under its id."""
+    return (5 if isinstance(view, dict) and view.get("status") == "completed" else 1) * ci_seconds()
+
+
+def run_status(repo: Path, run: str) -> str:
+    """A CI run's status by its id, as GitHub says it in REPO ("queued", "in_progress", "completed:
+    CONCLUSION (attempt N)": a rerun in place keeps the id and gains an attempt), "stuck since T" for
+    one queued past QUEUE_LIMIT, "gone" when GitHub has no such run, "no gh" without gh; when gh
+    cannot say (any other failure), what `kept_answer` keeps."""
+    if not shutil.which("gh"):
+        return "no gh"
+    question = f"run {run}"
+    code, view = gh_json(repo, ["run", "view", run, "--json", "status,conclusion,createdAt,attempt"], status_kept)
+    if code != 0:
+        why = str(view)
+        if "could not find" in why.lower() or "404" in why:
+            return kept_answer(repo, question, "gone", True)
+        return kept_answer(repo, question, "", False, first_line(why))
+    if not isinstance(view, dict) or not view.get("status"):
+        return kept_answer(repo, question, "", False, "gh gave no status")
+    status, born = str(view["status"]), str(view.get("createdAt") or "")
+    if status == "completed":
+        said = f"completed: {view.get('conclusion') or 'none'} (attempt {view.get('attempt') or 1})"
+        return kept_answer(repo, question, said, True)
+    stuck = status == "queued" and born and age_of(born) >= QUEUE_LIMIT
+    return kept_answer(repo, question, f"stuck since {born}" if stuck else status, False)
+
+
+def kept_answer(repo: Path, question: str, said: str, final: bool, error: str = "") -> str:
+    """What the to-do reads of QUESTION about REPO (a named run, CI at a head): SAID, gh's answer (FINAL
+    once it can no longer change but by a rerun), kept on the host as its last; when gh cannot say
+    (ERROR), its last answer if final, so a gh error neither ends nor revives a waiter, else its last
+    one, or "unknown: E" with none, until QUEUE_LIMIT has passed since gh first could not say: then
+    "unanswered since T: E", the lead's. Any answer clears that clock. Every read refreshes the
+    record, so the day's prune of answers removes it only a day past its last use."""
+    key = hashlib.sha256(json.dumps([str(repo), question]).encode()).hexdigest()[:32]
+    path = jobs_dir() / ".gh" / f"waiter-{key}"
+    kept: Json = {}
+    with contextlib.suppress(OSError, ValueError):
+        kept = json.loads(path.read_text())
+        os.utime(path)
+    if not error:
+        if kept != {"last": said, "final": final}:
+            keep(path, {"last": said, "final": final})
+        return said
+    last = str(kept.get("last") or "")
+    if last and kept.get("final"):
+        return last
+    if not kept.get("since"):
+        kept["since"] = time.time()
+        keep(path, kept)
+    since = float(kept["since"])
+    if time.time() - since >= QUEUE_LIMIT:
+        return f"unanswered since {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))}: {error}"
+    return last or f"unknown: {error}"
+
+
+def keep(path: Path, record: Json) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record))
+    tmp.replace(path)
+
+
+def waiter_ended(what: str, said: str) -> bool:
+    """Whether a waiter WHAT ("job ID", "CI run N", "CI at its head") ended, by SAID (`waiters`): a
+    job's terminal state, a run completed or gone, the head's CI decided or absent; one gh cannot
+    answer never ended."""
+    if said.startswith(("unknown: ", "unanswered since ", "stuck since ")):
+        return False
+    if what.startswith("CI run "):
+        return said.startswith("completed") or said in ("gone", "no gh")
+    return said not in ("queued", "running")
+
+
+def first_line(text: str) -> str:
+    """The first line of gh's error, at most 120 characters: what a to-do item quotes."""
+    return (text.strip().splitlines() or ["no answer"])[0][:120]
+
+
+def age_of(stamp: str) -> float:
+    """Seconds since GitHub's timestamp STAMP (0 when it is not one: on its way)."""
+    try:
+        return time.time() - datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def ci_state(repo: Path, commit: str, later: list[str]) -> str:
     if not shutil.which("gh"):
         return "gh is not installed"
-    commit = ci_commit(repo, commit)
+    head, commit = commit, ci_commit(repo, commit)
     code, listed = gh_json(repo, ci_runs(commit), runs_kept)
     if code != 0:
         return f"gh failed: {listed}"
     runs = [r for r in newest(listed) if r.get("name") not in later]
     if not runs:
-        return NO_RUNS
+        unlisted = "" if listed else unlisted_ci(repo, head)
+        if unlisted.startswith("gh failed: "):
+            return unlisted
+        if unlisted.startswith("stuck since "):
+            return f"CI queued since {unlisted[len('stuck since ') :]} (stuck?)"
+        return "running: a queued run GitHub does not list yet" if unlisted == "running" else NO_RUNS
     pending = [r["name"] for r in runs if r.get("status") != "completed"]
     if pending:
         return "running: " + ", ".join(pending)
@@ -281,11 +394,56 @@ def ci_state(repo: Path, commit: str, later: list[str]) -> str:
     return "success"
 
 
-def ci_run_ids(repo: Path, commit: str, later: list[str]) -> list[int]:
-    """The ids of the gating CI runs (`ci_state`'s) at COMMIT."""
+QUEUE_LIMIT = 7200  # seconds a github-actions suite with no listed run counts as CI on its way
+
+
+def suites_args(commit: str) -> list[str]:
+    return ["api", f"repos/{{owner}}/{{repo}}/commits/{commit}/check-suites"]
+
+
+def unlisted_ci(repo: Path, commit: str) -> str:
+    """When no candidate of COMMIT (ci_commit's walk) lists a run: GitHub's run list can omit a
+    queued run for 20 minutes and more (detent msg-24), its check suite never. "running" while a
+    github-actions suite at a candidate is queued or in progress and younger than QUEUE_LIMIT,
+    "stuck since T" past it, "gh failed: E" when none is live and an ask failed (it cannot say), ""
+    with none (or runs listed: the run list answers)."""
+    found = ci_candidates(repo, commit)
+    lists = [gh_start(repo, ci_runs(k), runs_kept if k == commit else ancestor_kept) for k in found]
+    if any(code == 0 and listed for code, listed in (x.result() for x in lists)):
+        return ""
+    gone = unpushed(repo, found[:1])  # an unpushed head has no CI: its ancestors' suites still count
+    born: list[str] = []
+    failed: list[str] = []
+    asked = [gh_start(repo, suites_args(k), lambda _: ci_seconds()) for k in found if k not in gone]
+    for code, data in [x.result() for x in asked]:
+        if code != 0:
+            failed.append(str(data))
+        for x in (data.get("check_suites") if code == 0 and isinstance(data, dict) else None) or []:
+            live = isinstance(x, dict) and x.get("status") in ("queued", "in_progress")
+            if live and (x.get("app") or {}).get("slug") == "github-actions":
+                born.append(str(x.get("created_at") or ""))
+    if not born:
+        return f"gh failed: {failed[0]}" if failed else ""
+    since = min(born)
+    return "running" if age_of(since) < QUEUE_LIMIT else f"stuck since {since}"
+
+
+def gating_runs(repo: Path, commit: str, later: list[str]) -> list[Json]:
+    """The gating CI runs (`ci_state`'s) at COMMIT."""
     code, listed = gh_json(repo, ci_runs(ci_commit(repo, commit)), runs_kept)
     runs = newest(listed) if code == 0 else []
-    return [r["databaseId"] for r in runs if r.get("name") not in later and "databaseId" in r]
+    return [r for r in runs if r.get("name") not in later and "databaseId" in r]
+
+
+def ci_run_ids(repo: Path, commit: str, later: list[str]) -> list[int]:
+    """The ids of the gating CI runs (`ci_state`'s) at COMMIT."""
+    return [r["databaseId"] for r in gating_runs(repo, commit, later)]
+
+
+def finished(run: Json) -> tuple[str, int, int]:
+    """When a run last finished, to rank runs by: its latest completion (an in-place rerun keeps its
+    id and gains an attempt and a later `updatedAt`), then its attempt and id."""
+    return str(run.get("updatedAt") or ""), int(run.get("attempt") or 1), int(run.get("databaseId") or 0)
 
 
 class CiGate(NamedTuple):
@@ -339,24 +497,34 @@ def decided(state: str) -> bool:
     return state == "success" or state.startswith("failed:") or state.endswith(" failed")
 
 
+def pending(state: str) -> bool:
+    """Whether a `ci_state` or `ci_job` answer is a run still queued or running."""
+    return state.startswith("running: ") or state.endswith(" is running")
+
+
+QUEUED = "; CI queued at {}, carried when done"  # what a red carried gate adds for a nearer run in flight
+
+
 def ci_gate(c: Campaign, p: Json, target: str, ask: Callable[[str], str] | None = None) -> CiGate:
     """CI's verdict on landing TARGET (ASK's, default `ci_state`): its own runs once finished, else the
-    first finished runs at a commit `ci_carried` finds; the landed main runs CI after
-    (`main_ci_problems`). Undecided, the nearest runs say why."""
+    newest finished runs (the latest completion, `finished`) at a commit `ci_carried` finds; the landed main runs CI
+    after (`main_ci_problems`). A red carried verdict names a nearer run still in flight (QUEUED), whose
+    result replaces it. Undecided, the nearest runs say why."""
     repo = c.repo(p)
     later = c.state.get("ci_later", [])
     question = ask or (lambda k: ci_state(repo, k, later))
     own = CiGate(question(target), ci_commit(repo, target), False)
     if decided(own.state):
         return own
-    waiting = own
-    for k in ci_carried(c, p, target):
-        gate = CiGate(question(k), ci_commit(repo, k), True)
-        if decided(gate.state):
-            return gate
-        if waiting.state.startswith("no CI"):
-            waiting = gate
-    return waiting
+    found = [own, *(CiGate(question(k), ci_commit(repo, k), True) for k in ci_carried(c, p, target))]
+    done = [g for g in found if decided(g.state)]
+    if not done:
+        return next((g for g in found if not g.state.startswith("no CI")), own)
+    gate = max(done, key=lambda g: max(map(finished, gating_runs(repo, g.commit, later)), default=("", 0, 0)))
+    flying = next((g for g in found[: found.index(gate)] if pending(g.state)), None)
+    if flying is None or gate.state == "success":
+        return gate
+    return gate._replace(state=gate.state + QUEUED.format(flying.commit[:12]))
 
 
 def ci_landing(c: Campaign, p: Json, target: str) -> Json:
@@ -470,6 +638,8 @@ def ci_job(repo: Path, commit: str, name: str) -> str:
     if isinstance(jobs, str):
         return jobs
     mine = [j for j in jobs if name.lower() in str(j.get("name", "")).lower()]
+    if not jobs and unlisted_ci(repo, commit) == "running":  # "" while runs are listed
+        return f"CI job {name!r} is running"
     if not mine:
         return f"no CI job named {name!r} at {commit[:12]} (push the branch)"
     if any(j.get("status") != "completed" for j in mine):
@@ -485,19 +655,63 @@ def ci_job(repo: Path, commit: str, name: str) -> str:
     return "success"
 
 
+def ci_gates(c: Campaign, p: Json) -> list[CiGate]:
+    """CI's answers at the quest's head (`ci_gate`'s): the landing's, with ci=github, and each `ci:`
+    check's; none without gh or a branch."""
+    repo = c.repo(p)
+    if not shutil.which("gh") or not p.get("branch") or not has_ref(repo, p["branch"]):
+        return []
+    head = rev(repo, p["branch"])
+    names = [x["cmd"][len(CI_CHECK) :].strip() for x in gates(p) if x["cmd"].startswith(CI_CHECK)]
+    found = [ci_gate(c, p, head)] if c.state.get("ci") == "github" else []
+    return found + [ci_gate(c, p, head, lambda k, n=name: ci_job(repo, k, n)) for name in names]
+
+
+def ci_head(c: Campaign, p: Json) -> list[str]:
+    """What each of `ci_gates` says."""
+    return [g.state for g in ci_gates(c, p)]
+
+
+def ci_running(state: str) -> bool:
+    """Whether a `ci_gate` answer is a run in flight: its own, or a nearer one beside a red carried
+    verdict (QUEUED)."""
+    return pending(state) or QUEUED.partition("{}")[0] in state
+
+
 def ci_waiting(c: Campaign, p: Json) -> bool:
     """Whether CI at the quest's head is queued or running, the landing's or a `ci:` check's: a live
     waiter, which moves the quest without the lead."""
+    return any(ci_running(x) for x in ci_head(c, p))
+
+
+def head_ci(c: Campaign, p: Json) -> str:
+    """CI at the quest's head as a State waiting on it reads it (`kept_answer`): "running" while a gate
+    runs, else each gate's verdict with its runs' attempts (a rerun in place keeps its id), "" with
+    no CI."""
+    found = ci_gates(c, p)
+    if not found:
+        return ""
+    repo = c.repo(p)
+    question = f"CI at {rev(repo, p['branch'])}"
+    if failed := [g.state for g in found if g.state.startswith("gh failed: ")]:
+        return kept_answer(repo, question, "", False, first_line(failed[0][len("gh failed: ") :]))
+    if any(ci_running(g.state) for g in found):
+        return kept_answer(repo, question, "running", False)
+    later = c.state.get("ci_later", [])
+    runs = [[f"{r['databaseId']}#{r.get('attempt') or 1}" for r in gating_runs(repo, g.commit, later)] for g in found]
+    return kept_answer(repo, question, "; ".join(f"{g.state} ({' '.join(x)})" for g, x in zip(found, runs)), True)
+
+
+def ci_stuck(c: Campaign, p: Json) -> str:
+    """Since when a github-actions suite has sat queued at the quest's head with no run listed, past
+    QUEUE_LIMIT ("" otherwise): no waiter moves it, so it is the lead's to look at."""
     repo = c.repo(p)
     if not shutil.which("gh") or not p.get("branch") or not has_ref(repo, p["branch"]):
-        return False
-    head = rev(repo, p["branch"])
-    if c.state.get("ci") == "github" and ci_gate(c, p, head).state.startswith("running: "):
-        return True  # the gate's own read: a clean merge's carried head counts
-    names = [x["cmd"][len(CI_CHECK) :].strip() for x in gates(p) if x["cmd"].startswith(CI_CHECK)]
-    return any(
-        ci_gate(c, p, head, lambda k, n=name: ci_job(repo, k, n)).state.endswith(" is running") for name in names
-    )
+        return ""
+    if c.state.get("ci") != "github" and not any(x["cmd"].startswith(CI_CHECK) for x in gates(p)):
+        return ""
+    unlisted = unlisted_ci(repo, rev(repo, p["branch"]))
+    return unlisted[len("stuck since ") :] if unlisted.startswith("stuck since ") else ""
 
 
 def forget_ci() -> None:

@@ -179,6 +179,7 @@ class CampaignCase(unittest.TestCase):
             QUIET_LIGHT_SLOTS="4",
             CAMPAIGN_LIGHT_JOBS="4",
             CAMPAIGN_AUTO_PRUNE="0",  # a test that wants the worker's daily prune turns it on
+            CAMPAIGN_EVIDENCE_HOLD="0",  # evidence queues at every State; test_evidence_once's Hold holds it
             CAMPAIGN_DISK_WARN_GB="0",
             CAMPAIGN_CI_SECONDS="0",  # a gh stub's new answer counts at once; the CI cache's test sets it
             GIT_AUTHOR_NAME="Test",
@@ -191,12 +192,23 @@ class CampaignCase(unittest.TestCase):
         self.env["CAMPAIGN_CLAUDE_LOGS"] = str(self.root / "claude")
         self.env["PATH"] = f"{self.root / 'bin'}:{self.env['PATH']}"
         (self.root / "bin").mkdir()
+        cmux = self.root / "bin" / "cmux"  # no test reaches the real cmux: this stub refuses unless asked
+        cmux.write_text(
+            "#!/bin/sh\n"
+            '[ -n "$CAMPAIGN_TEST_CMUX" ] && exit 0\n'
+            f'echo "$*" >> "{self.root / "cmux-refused"}"\n'
+            'echo "real cmux reached from a test" >&2\n'
+            "exit 97\n"
+        )
+        cmux.chmod(0o755)
         (self.root / "bin" / "quiet").symlink_to(QUIET)  # this checkout's quiet, not the installed one
         self.home = self.repo("app", {"app.py": "print(1)\n", "lib/util.py": "X = 1\n", "README.md": "app\n"})
         self.ok(self.home, "init", "--name", "demo")
         self.ok(self.home, "config", "suite=python3 app.py")
 
     def tearDown(self) -> None:
+        refused = self.root / "cmux-refused"
+        self.addCleanup(self.assertFalse, refused.exists(), "real cmux reached from a test")
         sids = set()
         for d in (self.root / "jobs").glob("*/state.json"):
             try:
@@ -297,7 +309,10 @@ class CampaignCase(unittest.TestCase):
         return self.ok(cwd, "job", "submit", *args).out.split()[0]
 
     def verified(self, pid: str) -> None:
-        """Queues the quest's checks at its head and waits for them to pass."""
+        """Queues the quest's checks at its head and waits for them to pass. With the hold on, the
+        contributor first ends its round: State ready for review set at the head."""
+        if "CAMPAIGN_EVIDENCE_HOLD" not in self.env:
+            self.round_ended(self.wt(pid), pid)
         self.ok(self.home, "verify", pid)
         self.ok(self.home, "wait", "--quest", pid, "--timeout", "90", timeout=120)
 
@@ -323,6 +338,23 @@ class CampaignCase(unittest.TestCase):
         self.git(self.home, "add", ".campaign/demo/reviews")
         self.git(self.home, "commit", "-q", "-m", f"review {pid} {lens}")
         return commit
+
+    def ready_for_review(self, wt: Path, pid: str) -> str:
+        """Commits State `ready for review` in the quest's journal: the round's end, where verify runs slow checks."""
+        rel = f".campaign/demo/journal/{pid}.md"
+        text = re.sub(r"^State:.*\n", "", (wt / rel).read_text(), flags=re.M)
+        return self.commit(wt, {rel: f"State: ready for review\n{text}"})
+
+    def round_ended(self, wt: Path, pid: str) -> None:
+        """Commits State `ready for review at <code head>` in the quest's journal unless it says so."""
+        rel = f".campaign/demo/journal/{pid}.md"
+        if not (wt / rel).exists():
+            return
+        code = self.git(wt, "log", "-1", "--first-parent", "--format=%h", "--", ".", ":(exclude).campaign")
+        text = (wt / rel).read_text()
+        if f"State: ready for review at {code}\n" not in text:
+            text = re.sub(r"^State:.*\n", "", text, flags=re.M)
+            self.commit(wt, {rel: f"State: ready for review at {code}\n{text}"})
 
     def wait_until(self, predicate: Any, timeout: float = 30) -> None:
         end = time.time() + timeout

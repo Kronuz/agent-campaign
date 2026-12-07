@@ -58,8 +58,92 @@ from .state import (
     starved,
     unstarted_waits,
 )
+from .title import keep_title
 from .todo import todo, todo_lines
 from .worker import cpu_lines, health_lines, queue_health
+
+GUARD_HOURS = 24  # the window the treadmill guard reads
+GUARD_NEVER = 3  # rounds cancelled before any of their jobs started, in the window
+GUARD_UNPROVEN = 4  # rounds that ran in the window, newly met no criterion, and failed or passed nothing
+
+
+def parent(repo: str, commit: str) -> str:
+    return on_commits(
+        ("parent", repo, commit), lambda: git(Path(repo), "rev-parse", "-q", "--verify", f"{commit}^", check=False)
+    )
+
+
+def rounds(jobs: list[Json]) -> dict[str, list[Json]]:
+    """Jobs grouped by the quest head they ran against: a round. A fails-without job counts with the
+    head its mutant was cut from (its parent), else with the round submitted just before it, else
+    (none before it) with its parent's."""
+    out: dict[str, list[Json]] = {}
+    order = sorted(jobs, key=lambda j: float(j["spec"].get("submitted") or 0))
+    for j in order:
+        if not j["spec"].get("fails_without"):
+            out.setdefault(j["spec"].get("commit") or "unversioned", []).append(j)
+    last = ""
+    for j in order:
+        spec = j["spec"]
+        if not spec.get("fails_without"):
+            last = spec.get("commit") or "unversioned"
+            continue
+        commit = spec.get("commit") or ""
+        up = parent(spec["repo"], commit) if commit and spec.get("repo") and commit not in out else commit
+        out.setdefault(up if up in out else last or up or commit, []).append(j)
+    return out
+
+
+def treadmill(c: Campaign, pid: str, jobs: list[Json], now: float) -> str:
+    """Why a quest's last GUARD_HOURS of evidence (jobs tagged `--for`) look queued at every commit,
+    counted in rounds (one per head): at least GUARD_NEVER cancelled before any job started, or
+    GUARD_UNPROVEN that ran and are barren: they newly met no criterion (one a passed plain job, never a
+    mutant, met at the round's head and the round before did not), and a job failed (core.FAILED: failed,
+    timeout, interrupted) or none passed;
+    re-proving with every job passing is not barren. "" otherwise. Names the counts, the job-hours waited, and the lead's step."""
+    since = now - GUARD_HOURS * 3600
+    mine = (c.ident, pid)
+
+    def proves(j: Json) -> list[str]:
+        return [x for t in j.get("tags", []) if (t.get("campaign"), t.get("quest")) == mine for x in t.get("for", [])]
+
+    tagged = [j for j in quest_jobs(jobs, c.ident, pid) if proves(j)]
+    order = sorted(rounds(tagged).values(), key=lambda g: min(float(j["spec"].get("submitted") or 0) for j in g))
+    never = barren = newly = 0
+    waited = 0.0
+    before: set[str] = set()
+    for group in order:
+        ended = [j["state"].get("state") for j in group]
+        met = {
+            x
+            for j in group
+            if j["state"].get("state") == "done" and not j["spec"].get("fails_without")
+            for x in proves(j)
+        }
+        recent = max(float(j["spec"].get("submitted") or 0) for j in group) >= since
+        waited += recent * sum(
+            max(0.0, float(j["state"].get("started") or j["state"].get("ended") or now) - float(j["spec"]["submitted"]))
+            for j in group
+        )
+        if any(j["state"].get("state") in ("queued", "running") for j in group):
+            continue  # undecided until its jobs end
+        if recent:
+            if not any(j["state"].get("started") for j in group):
+                never += any(j["state"].get("state") == "cancelled" for j in group)
+            elif not met - before and (any(x in FAILED for x in ended) or "done" not in ended):
+                barren += 1
+            newly += len(met - before)
+        if any(j["state"].get("started") for j in group):
+            before = met
+    if never < GUARD_NEVER and barren < GUARD_UNPROVEN:
+        return ""
+    heads = sum(1 for g in order if max(float(j["spec"].get("submitted") or 0) for j in g) >= since)
+    return (
+        f"{pid} queued evidence at {heads} heads in the last {GUARD_HOURS} h: {never} "
+        f"{'round was' if never == 1 else 'rounds were'} cancelled before any job started, {barren} ran and "
+        f"newly met no criterion while a job failed or none passed, {newly} {'criterion' if newly == 1 else 'criteria'} newly met; {waited / 3600:.0f} job-hours waiting. Lead: tell its "
+        "contributor to iterate in its worktree under `quiet light` and submit one round per State ready for review"
+    )
 
 
 def problems(c: Campaign) -> list[tuple[str, str]]:
@@ -247,6 +331,10 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
                             f"{pid}: deferred check {jid} is {st} at {at}: fix forward or revert, then `campaign verify {pid} --deferred`",
                         )
                     )
+    now = time.time()
+    for pid, p in c.quests.items():
+        if p["status"] in ("active", "review") and (text := treadmill(c, pid, jobs, now)):
+            out.append(("warning", text))
     if any(j["state"].get("state") == "queued" for j in jobs) and not worker_alive():
         out.append(
             ("warning", "jobs are queued and no worker runs (`campaign worker`, or any submit or wait starts one)")
@@ -359,6 +447,7 @@ def quest_view(c: Campaign, pid: str, jobs: list[Json], brief: bool = False, tab
             "tasks_done": sum(1 for t in tasks if re.match(r"(complete|done|merged)\b", t, re.I)),
             "next": next_step(journal),
         }
+    view["treadmill"] = treadmill(c, pid, jobs, time.time()) if p["status"] in ("active", "review") else ""
     view["replaced"] = replaced_citations(texts, mine)
     view["stray"] = stray_rows(texts, criteria(c, pid)) if brief and texts else []
     ended = ended_at_head(c, pid, mine)
@@ -567,6 +656,7 @@ def brief(c: Campaign, views: list[Json], queue: dict[str, int], scoped: bool) -
         ]
         q["failed"] = [{k: f[k] for k in ("job", "state", "what")} for f in v["bad_at_head"] if not f["noted"]]
         q["replaced"] = v["replaced"]
+        q["treadmill"] = v["treadmill"]
         q["stray"] = v["stray"]
         q["pending"] = {s: k for s, k in v["jobs"].items() if k}
         if "evidence" in v:
@@ -606,6 +696,8 @@ def print_brief(b: Json) -> None:
             print(f"  - {f['job']} {f['state']}, in no journal yet: {f['what']}")
         for note in q["stray"]:
             print(f"  - {note}")
+        if q["treadmill"]:
+            print(f"  - {q['treadmill']}")
         for r in q["replaced"]:
             print(
                 f"  - {r['criteria']} in {r['journal']} cites {r['job']}; {r['by']} replaces it "
@@ -628,6 +720,8 @@ def cmd_status(a: argparse.Namespace) -> int:
 def show_status(a: argparse.Namespace) -> int:
     c = find_campaign(Path.cwd())
     reap()
+    if not a.json and (line := keep_title(c)):
+        print(line)
     if not a.id and (a.brief or not a.json):  # in a quest's worktree, that quest
         a.id = here_quest(c, Path.cwd())
     pids = [a.id] if a.id else list(c.quests)
