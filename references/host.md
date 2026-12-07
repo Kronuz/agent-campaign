@@ -46,8 +46,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   by J", "Q's head moved to C", "quest landed"): every quest that asked for it is done with it (its
   code no longer counts at that quest's head by evidence's rules, or the quest landed after it was
   queued), no Evidence row cites it and no kept pending job runs after it. A running job, a job with
-  no quest and a deferred landing check never are; a run at main's code (a reference) only when its
-  quest lands (docs/v3/superseded-cancel.md). A passed job also
+  no quest, a `--long` job, a deferred landing check, another campaign's job and one whose askers
+  cannot be read never are; a run at main's code (a reference), or one queued behind its quest's head
+  on purpose (an A/B side, a bisect step), only when its quest lands (docs/v3/superseded-cancel.md). A passed job also
   counts wherever every tracked file in its read set holds what it held, and across up to 40
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
