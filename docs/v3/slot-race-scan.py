@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""slot-commit A4: a read-only scan of job stores for passed jobs that may have run on another
-commit's build. A job S that passed in a build slot, queued --after a job B in the same slot, is
-listed when a job X at other code (commit or --ref commits) started in that slot after B ended and
-before S started: X's build outputs were in the slot when S ran (detent msg-164). "Ran on" names
-the code of the last job that built in the slot before S (B, or a job between that rebuilds).
+"""slot-commit A4, raced-twins A4: a read-only scan of job stores for passed jobs that may have run
+on another commit's build. A job S that passed in a build slot, queued --after a job B in the same
+slot, is listed when a job X at other code ran in that slot after B and before S started, S's own
+prerequisites aside: X's build outputs were in the slot when S ran (detent msg-164). The predicate
+is reuse.py's `slot_races`, the one every reader of a passed slot job applies (`raced`): the slot's
+stamp while it holds S's line and B's, else start and end times; code is the slot code (the tree
+without .campaign/). "Ran on" names the code of the last job that built in the slot before S (B,
+or a job between that rebuilds).
 
 The counts are an upper bound: "rebuilds" reads only a job's --build and its command line, so a
 job that builds inside a script it calls, or a job between that built another build directory than
@@ -11,17 +14,22 @@ the one S runs, still counts as raced.
 
   slot-race-scan.py [STORE ...]   (default: ~/.scratch/campaign/jobs)
 
-It reads each job's spec.json, state.json and for.json and writes nothing.
+It reads each job's spec.json, state.json and for.json, and each slot's stamp, and writes nothing.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from campaign_tool.jobs import read_stamp, slot_of
+from campaign_tool.reuse import slot_races
 
 Json = dict[str, Any]
 
@@ -34,18 +42,9 @@ def read(path: Path) -> Json:
     return data if isinstance(data, dict) else {}
 
 
-def slot_of(spec: Json) -> str:
-    return str(spec.get("slot") or "") if spec.get("commit") else ""
-
-
 def code(spec: Json) -> str:
     refs = sorted(f"{n}={r.get('commit', '')}" for n, r in (spec.get("refs") or {}).items())
     return " ".join([str(spec.get("commit") or ""), *refs])
-
-
-def ran(st: Json) -> bool:
-    """Whether a job ran something in its slot: its command began, or its --build started."""
-    return bool(st.get("began") or (st.get("build") or {}).get("started"))
 
 
 def campaign_name(spec: Json) -> str:
@@ -64,42 +63,20 @@ def scan(store: Path) -> list[Json]:
             "state": read(d / "state.json"),
         }
         jobs[d.name]["tags"] = read(d / "for.json").get("tags", [])
-    by_slot: dict[str, list[Json]] = defaultdict(list)
-    for j in jobs.values():
-        if slot_of(j["spec"]) and j["state"].get("started") and ran(j["state"]):
-            by_slot[slot_of(j["spec"])].append(j)
+    os.environ["CAMPAIGN_JOBS"] = str(store)  # read_stamp reads this store's slots
     rows: list[Json] = []
     for s in jobs.values():
-        spec, st = s["spec"], s["state"]
-        slot = slot_of(spec)
-        if not slot or st.get("state") != "done" or not st.get("started"):
+        slot = slot_of(s["spec"])
+        if not slot or s["state"].get("state") != "done":
             continue
-        for bid in spec.get("after") or []:
-            b = jobs.get(bid)
-            if b is None:
-                if bid:
-                    rows.append(
-                        {
-                            "store": str(store),
-                            "job": s,
-                            "build": None,
-                            "build_id": bid,
-                            "between": [],
-                        }
-                    )
+        for bid, runs in slot_races(s, jobs, read_stamp(slot)):
+            if runs is None:
+                rows.append({"store": str(store), "job": s, "build": None, "build_id": bid, "between": []})
                 continue
-            if slot_of(b["spec"]) != slot or not b["state"].get("ended"):
-                continue
-            lo, hi = float(b["state"]["ended"]), float(st["started"])
-            between = [
-                x
-                for x in by_slot[slot]
-                if x["id"] not in (s["id"], b["id"])
-                and lo <= float(x["state"]["started"]) < hi
-                and code(x["spec"]) != code(b["spec"])
-            ]
+            # a job the store lost shows its stamp line's code
+            between = [jobs.get(x) or {"id": x, "spec": {"commit": c}, "state": {}} for x, c in runs]
             builders = [x for x in between if rebuilds(x["spec"])]
-            last = max(builders, key=lambda x: float(x["state"]["started"])) if builders else b
+            b = jobs.get(bid) or {"id": bid, "spec": {}, "state": {}}
             rows.append(
                 {
                     "store": str(store),
@@ -107,7 +84,7 @@ def scan(store: Path) -> list[Json]:
                     "build": b,
                     "build_id": bid,
                     "between": between,
-                    "ran_on": last,
+                    "ran_on": builders[-1] if builders else b,
                 }
             )
     return rows
@@ -131,7 +108,8 @@ def main() -> int:
             per[name]["raced"].append(r)
     print(f"stores: {', '.join(map(str, stores))}")
     print("A passed job (state done) in a build slot that ran --after a job in the same slot; raced: a job at")
-    print("other code started in that slot after the build ended and before the passed job started.")
+    print("other code ran in that slot after the build and before the passed job started, its own")
+    print("prerequisites aside (reuse.py's slot_races: the slot's stamp, else start and end times).")
     print("Rebuilds: the raced job builds before it tests (its --build, or a build tool in its command), so")
     print("it most likely ran its own code; the rest ran on whatever the slot held. Other commit: a job between")
     print("was at another commit, not only at other --ref commits. Ran on: the code of the last job that")
@@ -164,7 +142,7 @@ def main() -> int:
         for r in sorted(per[name]["raced"], key=lambda r: r["job"]["id"]):
             s, b = r["job"], r["build"]
             tags = "; ".join(f"{t.get('quest')} {','.join(t.get('for', []))}" for t in s["tags"]) or "-"
-            xs = sorted(r["between"], key=lambda x: float(x["state"]["started"]))
+            xs = r["between"]
             between = f"{len(xs)}: first {xs[0]['id']} ({short(code(xs[0]['spec']))})"
             between += f", last {xs[-1]['id']} ({short(code(xs[-1]['spec']))})" if len(xs) > 1 else ""
             what = str(s["spec"].get("what") or s["spec"].get("cmd", ""))[:80].replace("|", "/")

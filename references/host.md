@@ -107,7 +107,11 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   after its gate) is ordered, not guarded: it runs on whatever the slot holds unless its own command
   builds. `job rerun` of a job moved to new code reruns its passed slot builds there; it drops a build
   that failed and keeps one still running at its old code, so after a failed or running build use
-  `job rerun B S`. A job with other `--ref`s than its build is other code. Within one priority, the worker tries a slot's
+  `job rerun B S`. A job with other `--ref`s than its build is other code. A passed job that ran
+  `--after` a job B in its slot is a result only if no job at other code than B ran in the slot
+  between them, its own prerequisites aside (`raced`: by the stamp while it holds both lines, else
+  by start and end times; B pruned from the store leaves it unknown): a raced job is never reused,
+  never evidence, and stays in the store. Within one priority, the worker tries a slot's
   same-code dependents of its latest build first; priority and aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its

@@ -53,6 +53,7 @@ from .reuse import (
     docs_note,
     job_at,
     job_for_check,
+    raced,
     shape,
     tested_docs,
 )
@@ -258,7 +259,7 @@ def reused_by(spec: Json, exact: bool = False) -> str:
         old = load_job(jobs_dir() / jid)
         st = old["state"]
         same = sorted(old["spec"].get("after", [])) == after
-        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed"):
+        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed") and not raced(old):
             return str(old["id"])
     twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
     ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
@@ -532,7 +533,8 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
                 twin = job_at(job["spec"], commit, merged=True, files=(quest or {}).get("files"))
                 if twin and twin["state"].get("state") == "done":
                     return ""
-        return f"{jid} ran other code"
+        why = raced(job)
+        return f"{jid} raced: {why}" if why else f"{jid} ran other code"
 
     return problem
 
@@ -897,9 +899,10 @@ def named_check(c: Campaign, p: Json, text: str, commits: list[str]) -> Json | N
 def fails_without_met(j: Json) -> bool:
     """Whether a job tagged --fails-without shows the test failing where the fix is missing, by the
     rule of its own record: a current job's command failed (not as 124, 126 or 127); an older job's
-    self-inverted command exited 0."""
+    self-inverted command exited 0; never a raced slot job (`raced`: its failure may be another
+    commit's build)."""
     st = j["state"]
-    if st.get("state") != "done":
+    if st.get("state") != "done" or raced(j):
         return False
     return j["spec"].get("fails_without", 0) < FAILS_WITHOUT or st.get("exit") not in (0, 124, *NO_RUN)
 
@@ -907,6 +910,8 @@ def fails_without_met(j: Json) -> bool:
 def fails_without_why(j: Json) -> str:
     st, v = j["state"], j["spec"].get("fails_without", 0)
     state = st.get("state")
+    if raced(j):
+        return f"{j['id']} raced: {raced(j)}"
     if state == "failed" and v < FAILS_WITHOUT:
         return f"{j['id']} exited {st.get('exit')}: its command had to exit 0 where the fix is missing"
     if state in ("done", "failed") and v >= FAILS_WITHOUT:
@@ -934,6 +939,8 @@ def tagged_row(
             passed.append(twin["id"] + (f" ({docs_note(twin)})" if docs_note(twin) else ""))
         elif not mine:
             why.append(f"{j['id']} ran in {j['spec'].get('repo')}, not the quest's repository")
+        elif raced(j):
+            why.append(f"{j['id']} raced: {raced(j)}")
         else:
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
     fails = [j["id"] for j in entry["fails"] if fails_without_met(j) and mutant_holds(j, commits, quest)]

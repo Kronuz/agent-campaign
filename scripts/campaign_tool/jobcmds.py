@@ -63,7 +63,7 @@ from .jobs import (
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
-from .reuse import submit, supersede
+from .reuse import raced, submit, supersede
 from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
 from .runner import ensure_worker, reap, spawn
 from .state import campaigns
@@ -357,7 +357,14 @@ def cmd_job_show(a: argparse.Namespace) -> int:
     ad = attempt_dir(j)
     print(
         json.dumps(
-            {"id": j["id"], "spec": j["spec"], "state": j["state"], "log": str(ad / "log"), "out": str(ad / "out")},
+            {
+                "id": j["id"],
+                "spec": j["spec"],
+                "state": j["state"],
+                **({"raced": why} if (why := raced(j)) else {}),
+                "log": str(ad / "log"),
+                "out": str(ad / "out"),
+            },
             indent=2,
             default=str,
         )

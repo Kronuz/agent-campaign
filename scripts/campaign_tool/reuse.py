@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,17 +35,21 @@ from .core import (
 )
 from .jobs import (
     BUILD_FILES,
+    _jobs,
     all_jobs,
     claim,
     finish,
     guards,
     job_key,
+    job_of,
     key_links,
     load_job,
     named_code,
     outsider,
     read_stamp,
     resolve_job,
+    shown,
+    slot_code,
     slot_of,
 )
 from .repo import ancestor, blobs, changed, is_meta, main_branch, merge_base, on_commits, rev, tree_map
@@ -242,13 +246,14 @@ def docs_note(job: Json) -> str:
 
 def job_with_key(spec: Json) -> Json | None:
     """The job with this spec's identity (code, command, toolchain), if one was submitted: alone,
-    or queued after others (filed as KEY-ORDER), the one that passed first."""
+    or queued after others (filed as KEY-ORDER), the one that passed first; never a raced pass."""
     found = []
     for jid in key_links(job_key(spec)):
         d = jobs_dir() / jid
         if (d / "spec.json").exists():
             found.append(load_job(d))
-    return next((j for j in found if j["state"].get("state") == "done"), found[0] if found else None)
+    clean = [j for j in found if not raced(j)]
+    return next((j for j in clean if j["state"].get("state") == "done"), clean[0] if clean else None)
 
 
 def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
@@ -308,11 +313,11 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
 
 
 def reusable(spec: Json, old: Json, build: bool = False) -> bool:
-    """Whether OLD may stand for SPEC's run: never a build its slot no longer holds (`stale_build`), nor a
-    twin that ran on other builds than SPEC's (`other_build`). A slot build (BUILD, or OLD with a
+    """Whether OLD may stand for SPEC's run: never a build its slot no longer holds (`stale_build`), a
+    twin that ran on other builds than SPEC's (`other_build`), nor a raced pass (`raced`). A slot build (BUILD, or OLD with a
     dependent in its slot) stands only for its own slot: a copy built elsewhere never holds this
     slot's outputs."""
-    if stale_build(old) or other_build(spec, old):
+    if stale_build(old) or other_build(spec, old) or raced(old):
         return False
     elsewhere = slot_of(old["spec"]) != slot_of(spec)
     return not (slot_of(spec) and elsewhere and (build or bool(dependents(old))))
@@ -338,6 +343,113 @@ def other_build(spec: Json, twin: Json) -> bool:
     other outputs, whatever files it read (a suite `job rerun` moves to new code with its build)."""
     found = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
     return any(b["id"] not in twin["spec"].get("after", []) for b in guards(spec, found))
+
+
+def raced(job: Json) -> str:
+    """Why passed slot job JOB is no result: a job at other code ran in its slot between a job it ran
+    --after there and its start, or the store lost that job (`slot_races`). "" for a clean pass, and
+    for a job that did not pass."""
+    spec = job["spec"]
+    slot = slot_of(spec)
+    if job["state"].get("state") != "done" or not slot or not spec.get("after"):
+        return ""
+    if job["id"] in _races:
+        return _races[job["id"]]
+    why = race_of(job, slot)
+    if _slots[0][0] > float(job["state"].get("ended") or 0):  # judged after it ended: what ran before is past
+        _races[job["id"]] = why
+    return why
+
+
+_races: dict[str, str] = {}  # a passed job's verdict, judged from a listing taken after it ended
+_slots: list[tuple[float, dict[str, list[Json]]]] = []  # when the store was listed, its jobs by slot
+
+
+def race_of(job: Json, slot: str) -> str:
+    """`raced` for passed job JOB in SLOT, from the store listed once per process (again for a job that
+    ended after that listing), its prerequisites in other slots added. The listing reads the store past
+    a read-only command's snapshot (`frozen`), which may be older than JOB's end."""
+    ended = float(job["state"].get("ended") or 0)
+    if not _slots or _slots[0][0] <= ended:  # listed before JOB ended: it may miss a job that ran first
+        by_slot: dict[str, list[Json]] = {}
+        listed = time.time()
+        for j in all_jobs(_jobs):
+            by_slot.setdefault(slot_of(j["spec"]), []).append(j)
+        _slots[:] = [(listed, by_slot)]
+    known = {j["id"]: j for j in _slots[0][1].get(slot, [])}
+    spec = job["spec"]
+    todo = list(spec["after"])
+    while todo:  # its prerequisites in any slot, so slot_races finds them and theirs
+        jid = todo.pop()
+        found = known.get(jid) or job_of(jid)
+        if found is not None and jid not in known:
+            known[jid] = found
+            todo.extend(found["spec"].get("after", []))
+    for bid, runs in slot_races(job, known, read_stamp(slot)):
+        if runs is None:
+            return f"{bid}, which it ran after, is gone from the store: what ran in slot {slot} before it is unknown"
+        if runs:
+            jid, code = runs[0]
+            more = f" (and {plural(len(runs) - 1, 'more job')})" if len(runs) > 1 else ""
+            return f"{jid} at {shown(jid, code)}{more} ran in slot {slot} after {bid} and before it started"
+    return ""
+
+
+def slot_races(
+    job: Json, jobs: Mapping[str, Json], lines: Sequence[tuple[str, str]]
+) -> list[tuple[str, list[tuple[str, str]] | None]]:
+    """For slot job JOB, each job it runs --after in its slot with the runs (job, code) at other code
+    than that job's the slot saw after it and before JOB started, JOB's prerequisites aside; None for
+    one JOBS lost. The slot's stamp LINES answer while they hold both jobs' lines; else the start and
+    end times in JOBS do (a job that began its command or build). The predicate of every reader that
+    takes a passed slot job as a result (`raced`) and of docs/v3/slot-race-scan.py."""
+    spec, slot = job["spec"], slot_of(job["spec"])
+    ids = [x for x, _ in lines]
+    mine = len(ids) - 1 - ids[::-1].index(job["id"]) if job["id"] in ids else -1
+    prerequisites: set[str] = set()
+    todo = list(spec.get("after", []))
+    while todo:
+        jid = todo.pop()
+        if jid not in prerequisites:
+            prerequisites.add(jid)
+            todo.extend((jobs.get(jid) or {"spec": {}})["spec"].get("after", []))
+    began = slot_start(job["state"]) or 0.0
+    out: list[tuple[str, list[tuple[str, str]] | None]] = []
+    for bid in spec.get("after", []):
+        b = jobs.get(bid)
+        stamped = [i for i in range(max(mine, 0)) if ids[i] == bid]
+        if stamped:
+            code = lines[stamped[-1]][1]
+            between = lines[stamped[-1] + 1 : mine]
+            out.append((bid, [(x, c) for x, c in between if c != code and x not in prerequisites]))
+        elif b is None:
+            out.append((bid, None))
+        elif slot_of(b["spec"]) == slot and b["state"].get("ended"):
+            ended = float(b["state"]["ended"])
+            runs = sorted(
+                (start, x["id"])
+                for x in jobs.values()
+                if slot_of(x["spec"]) == slot and (start := slot_start(x["state"])) and ran(x["state"])
+            )
+            between = [
+                (x, slot_code(jobs[x]["spec"]))
+                for start, x in runs
+                if ended <= start < began and x not in (job["id"], *prerequisites)
+            ]
+            code = slot_code(b["spec"])
+            out.append((bid, [(x, c) for x, c in between if c != code]))
+    return out
+
+
+def slot_start(state: Json) -> float | None:
+    """When a job took its slot: its --build's start, else its command's; None before either."""
+    start = (state.get("build") or {}).get("started") or state.get("started")
+    return float(start) if start else None
+
+
+def ran(state: Json) -> bool:
+    """Whether a job ran something in its slot: its command or its --build began."""
+    return bool(state.get("began") or (state.get("build") or {}).get("started"))
 
 
 def shape(spec: Json) -> str:
@@ -551,7 +663,7 @@ def read_twin(spec: Json, commit: str) -> Json | None:
         if not (d / "spec.json").exists():
             continue
         job = load_job(d)
-        if job["state"].get("state") != "done" or not job["spec"].get("commit"):
+        if job["state"].get("state") != "done" or not job["spec"].get("commit") or raced(job):
             continue
         if on_commits((f"reads:{link.name}", str(repo), commit), lambda d=d: reads_hold(repo, commit, d)):
             return {**job, "at": job["spec"]["commit"], "reads": len((read_json(d / "reads.json") or {})["reads"])}
