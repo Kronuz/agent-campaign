@@ -24,9 +24,13 @@ class Superseded(CampaignCase):
         self.git(self.home, "commit", "-qam", "criteria")
         self.c1 = self.commit(self.fix, {"app.py": "print(2)\n"}, "the fix")
         self.go = self.root / "go"
-        self.addCleanup(self.go.touch)
         self.gate = self.submit(self.fix, "--", f"while [ ! -e {self.go} ]; do sleep 0.1; done")
         self.wait_until(lambda: self.job(self.gate)["state"] == "running")
+
+    def tearDown(self) -> None:
+        for f in (self.go, self.root / "hold"):  # the held jobs end before the harness removes the root
+            f.touch()
+        super().tearDown()
 
     def queued(self, *args: str, cwd: str = "") -> str:
         """A job of quest fix (unless ARGS name another) queued --after the gate."""
@@ -104,7 +108,9 @@ class Superseded(CampaignCase):
         self.git(self.fix, "checkout", "-q", "quest/demo/fix")
         test = ("--for", "A1", "--fails-without", "--", "python3 app.py")
         reverted = self.queued("--commit", mutant, *test)
-        reference = self.queued("--commit", self.base, *test)
+        reference = self.queued(
+            "--commit", self.base, *test[:-1], "python3 app.py --reference"
+        )  # the mutant's tree is main's
         self.commit(self.fix, {"lib/util.py": "X = 2\n"}, "elsewhere")
         self.tick()
         self.assert_queued(reverted, reference)
@@ -128,7 +134,6 @@ class Superseded(CampaignCase):
             "--",
             f"while [ ! -e {hold} ]; do sleep 0.1; done",
         )
-        self.addCleanup(hold.touch)
         self.wait_until(lambda: self.job(busy)["state"] == "running")
         self.commit(self.fix, {"app.py": "print(22)\n"})
         out = self.ok(
@@ -168,7 +173,9 @@ class Superseded(CampaignCase):
         experiment) is never cancelled, nor a quest's job a submit with no quest was handed."""
         free = self.submit(self.fix, "--after", self.gate, "--", "true experiment")
         mine = self.queued("--commit", self.c1, "--", "python3 app.py")
-        self.assertEqual(self.submit(self.fix, "--commit", self.c1, "--after", self.gate, "--", "python3 app.py"), mine)
+        self.assertEqual(
+            self.submit(self.home, "--commit", self.c1, "--after", self.gate, "--", "python3 app.py"), mine
+        )
         self.commit(self.fix, {"app.py": "print(22)\n"})
         self.tick()
         self.assert_queued(free, mine)
@@ -184,7 +191,6 @@ class Landing(CampaignCase):
         self.commit(self.ship, {"lib/util.py": "X = 2\n"})
         self.verified("ship")
         self.go = self.root / "go"
-        self.addCleanup(self.go.touch)
         self.gate = self.submit(self.home, "--", f"while [ ! -e {self.go} ]; do sleep 0.1; done")
         self.wait_until(lambda: self.job(self.gate)["state"] == "running")
 
@@ -196,12 +202,17 @@ class Landing(CampaignCase):
         free = self.submit(self.home, "--after", self.gate, "--", "true experiment")
         r = self.ok(self.home, "land", "ship")
         self.assert_cancelled(leftover, "quest landed")
-        self.assertIn(f"superseded {leftover} (true leftover): cancelled, quest landed", r.err)
+        self.assertIn(f"superseded {leftover} (true leftover at ", r.err)
+        self.assertIn("): cancelled, quest landed\ncampaign: cancelled 1 queued job no quest can use any more", r.err)
         for jid in (soak, free):
             self.assertEqual(self.job(jid)["state"], "queued", f"{jid} was cancelled at landing")
         after = self.submit(self.home, "--quest", "ship", "--after", self.gate, "--", "true after landing")
         self.submit(self.home, "--quest", "ship", "--after", self.gate, "--", "true one more")
         self.assertEqual(self.job(after)["state"], "queued", "a job asked for after landing was cancelled")
+
+    def tearDown(self) -> None:
+        self.go.touch()
+        super().tearDown()
 
     def assert_cancelled(self, jid: str, reason: str) -> None:
         state = self.job(jid)
