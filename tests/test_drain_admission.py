@@ -134,6 +134,18 @@ class Admission(unittest.TestCase):
         self.assertEqual(after, turn)
         self.assertEqual([(j["id"], j["state"].get("phase")) for j in start], [("000003", "run")])
 
+    def test_light_work_its_slots_running_job_holds_never_cuts_the_turn(self) -> None:
+        """A light job queued two hours waits for a running none job in its slot (it takes no hold): it waits
+        for that job, not for the machine, so the next drain is admitted and the turn stays."""
+        drain = self.ended(self.job(1, "strict", "d", NOW - 9000, 180), NOW - 4)
+        holder = self.job(9, "none", "d", NOW - 7300, 9000, commit="c0ffee", slot="s")
+        holder["state"] = {"state": "running", "claimed": NOW - 7200, "started": NOW - 7200}
+        mate = self.mates(10, "d", "s", 1)
+        nxt = self.built(2, "d", NOW - 8000, "t")
+        turn = self.turn(NOW - 600)
+        start, _, after = self.module.plan([drain, holder, *mate, nxt], NOW, turn)
+        self.assertEqual((after, [j["id"] for j in start]), (turn, ["000002"]))
+
     def test_light_work_its_drain_freed_less_than_a_turn_ago_never_cuts_the_turn(self) -> None:
         """A drain ended four seconds ago and freed its slot's light job, queued two hours: that job waited
         for its drain, not for the machine, so the next drain is admitted and the turn stays."""
