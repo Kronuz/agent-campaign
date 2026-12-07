@@ -685,7 +685,7 @@ class CloseLifetime(CampaignCase):
         self.lib_quest("flakes", "waiting on CI run 44989408833")
         self.red_head()
         self.blip(True, "44989408833")
-        self.items("flakes")
+        self.assertEqual(self.items("flakes"), [], "live until the bound")
         self.unanswered_for(7300)
         self.blip(False, "44989408833")
         self.view("44989408833", "in_progress")
@@ -757,6 +757,7 @@ class CloseLifetime(CampaignCase):
         os.utime(wt / ".campaign/demo/journal/busy.md")  # at work: the journal changed just now
         self.assertEqual(self.items("busy"), [], "working")
         self.blip(True)
+        self.assertEqual(self.items("busy"), [], "a 502 made a quest at work the lead's")
         self.unanswered_for(7300)
         self.assertEqual(self.items("busy"), [], "an unanswered head made a quest at work the lead's")
 
@@ -767,7 +768,7 @@ class CloseLifetime(CampaignCase):
         self.set_state("busy", "fixing what CI run 46862980891 found")
         os.utime(wt / ".campaign/demo/journal/busy.md")
         self.blip(True, "46862980891")  # never answered
-        self.assertEqual(self.items("busy"), [], "working")
+        self.assertEqual(self.items("busy"), [], "a 502 made a quest at work the lead's")
         self.unanswered_for(7300)
         self.assertEqual(self.items("busy"), [], "an unanswered run made a quest at work the lead's")
 
