@@ -6,8 +6,11 @@ no quest, deferred landing checks and jobs another quest asked for are never can
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
+import subprocess
+import threading
 import time
 import unittest
 from collections.abc import Callable, Iterator
@@ -47,7 +50,7 @@ class Superseded(CampaignCase):
     @contextlib.contextmanager
     def tool(self) -> Iterator[tuple[Any, Any]]:
         """The campaign tool, in this process, run from the home: (its module, the campaign)."""
-        with mock.patch.dict(os.environ, self.env, clear=True):
+        with mock.patch.dict(os.environ, dict(self.env, CAMPAIGN="demo"), clear=True):
             cwd = os.getcwd()
             os.chdir(self.home)
             try:
@@ -197,17 +200,124 @@ class Superseded(CampaignCase):
         self.assertEqual([jid for jid, _ in done], [alone])
         self.assertFalse((self.root / "jobs" / mine / "claim").exists(), "the kept job is still claimed")
 
-    def test_a_job_being_retired_is_not_handed_to_another_submit(self) -> None:
-        """C2's other side: a submit handed a job `retire` has claimed to cancel queues its own."""
+    def handed_while_retiring(self, verdict: Callable[[Any, dict[str, Any], dict[str, Any]], None]) -> tuple[str, str]:
+        """Quest other submits fix's job while a retire holds its claim to cancel it; VERDICT(tool, job,
+        token) is that retire's, a second later. Returns (fix's job, the id other's submit printed)."""
         self.started("other", files="docs/**")
         mine = self.queued("--commit", self.c1, "--", "python3 app.py")
+        printed: list[str] = []
         with self.tool() as (tool, _):
             job = tool.jobs.load_job(self.root / "jobs" / mine)
             self.assertTrue(tool.jobs.claim(job, retiring=True))
-            theirs = self.queued("--quest", "other", "--commit", self.c1, "--", "python3 app.py", cwd="other")
-            tool.jobs.unclaim(job)  # retire found it wanted after all
+            token = tool.jobs.load_job(job["dir"])["state"]
+            args = ("--quest", "other", "--commit", self.c1, "--", "python3 app.py")
+            other = threading.Thread(target=lambda: printed.append(self.queued(*args, cwd="other")))
+            other.start()
+            time.sleep(1)
+            self.assertTrue(other.is_alive(), "the submit did not wait for the retire's verdict")
+            verdict(tool, job, token)
+            other.join(60)
+        return mine, printed[0]
+
+    def test_a_submit_handed_a_job_being_retired_gets_it_when_retire_keeps_it(self) -> None:
+        """C2's other side, and review R2-4: the submit asks first, then waits for retire's verdict; a
+        kept job is handed, not twinned."""
+        mine, theirs = self.handed_while_retiring(lambda tool, job, token: tool.jobs.unclaim(job, token))
+        self.assertEqual(theirs, mine)
+        self.assert_queued(mine)
+        self.assertIn(
+            ["demo", "other"], [json.loads(f.read_text()) for f in (self.root / "jobs" / mine / "askers").iterdir()]
+        )
+
+    def test_a_submit_handed_a_job_retire_cancels_queues_its_own(self) -> None:
+        def cancel(tool: Any, job: dict[str, Any], token: dict[str, Any]) -> None:
+            self.assertTrue(tool.jobs.claim_holds(job, token))
+            tool.jobs.finish(tool.jobs.load_job(job["dir"]), -1, "cancelled", note="superseded")
+
+        mine, theirs = self.handed_while_retiring(cancel)
         self.assertNotEqual(theirs, mine)
-        self.assert_queued(theirs, mine)
+        self.assert_queued(theirs)
+
+    def test_an_evidence_row_written_while_retire_judges_keeps_the_job(self) -> None:
+        """Review R2-5: the second verdict reads the Evidence section afresh."""
+        mine = self.queued("--commit", self.c1, "--", "true cited")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        journal = self.fix / ".campaign/demo/journal/fix.md"
+        calls: list[str] = []
+
+        def cite(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
+            calls.append(job["id"])
+            if job["id"] == mine and why and calls.count(mine) == 1:
+                journal.write_text(
+                    re.sub(r"^## Evidence\n", f"## Evidence\n\n| A1 | {mine} |\n", journal.read_text(), flags=re.M)
+                )
+
+        self.assertEqual(self.retire(cite), [])
+        self.assert_queued(mine)
+
+    def slow_retire(self, mine: str, *, ask: bool) -> list[tuple[str, str]]:
+        """Review R2a/R2b: fix's retire, whose second verdict on MINE comes only after the reaper took
+        its claim for dead (as it may past the stale limit, a holder it cannot see) and a worker started
+        MINE; with ASK, an asker appeared meanwhile."""
+        calls: list[str] = []
+
+        def dead(_pid: int) -> bool:
+            return False
+
+        def reaped(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
+            calls.append(job["id"])
+            if job["id"] != mine or calls.count(mine) != 2:
+                return
+            beat = self.root / "jobs" / mine / "heartbeat"
+            os.utime(beat, (time.time() - 3600, time.time() - 3600))
+            with mock.patch.object(tool.runner, "alive", dead):
+                tool.runner.reap()
+            self.go.touch()
+            self.wait_until(lambda: bool(self.job(mine).get("runner")), timeout=60)
+            if ask:
+                tool.jobs.ask(mine, c.ident, "other")
+
+        return self.retire(reaped)
+
+    def assert_started_once(self, mine: str) -> None:
+        state = self.job(mine)
+        self.assertEqual((state["state"], state["attempt"]), ("running", 2), state)
+        self.assertTrue((self.root / "jobs" / mine / "claim").exists(), "the running attempt lost its claim")
+        self.wait_until(lambda: self.job(mine)["state"] != "running", timeout=60)
+        self.assertEqual((self.job(mine)["state"], self.job(mine)["attempt"]), ("done", 2), "a second runner ran it")
+
+    def test_a_slow_verdict_never_cancels_a_job_a_worker_started(self) -> None:
+        """Review R2a: the cancel is fenced on retire's own claim."""
+        mine = self.queued("--commit", self.c1, "--", "sleep 5; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        self.assertEqual(self.slow_retire(mine, ask=False), [])
+        self.assert_started_once(mine)
+
+    def test_a_slow_keep_never_requeues_a_job_a_worker_started(self) -> None:
+        """Review R2b: unclaim is fenced on retire's own claim."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "sleep 5; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        self.assertEqual(self.slow_retire(mine, ask=True), [])
+        self.assert_started_once(mine)
+
+    def test_the_reaper_leaves_a_live_retires_claim(self) -> None:
+        """Review R2-2: past the stale limit, a claim to cancel whose holder runs stays; a dead holder's
+        is requeued (R2-3: one unstarted attempt)."""
+        mine = self.queued("--commit", self.c1, "--", "python3 app.py")
+        beat = self.root / "jobs" / mine / "heartbeat"
+        with self.tool() as (tool, _):
+            job = tool.jobs.load_job(self.root / "jobs" / mine)
+            self.assertTrue(tool.jobs.claim(job, retiring=True))
+            os.utime(beat, (time.time() - 3600, time.time() - 3600))
+            tool.runner.reap()
+            self.assertEqual(self.job(mine)["retiring"], os.getpid())
+            gone = subprocess.Popen(["true"])
+            gone.wait()
+            state = self.root / "jobs" / mine / "state.json"
+            state.write_text(json.dumps({**self.job(mine), "retiring": gone.pid}))
+            tool.runner.reap()
+        self.assertEqual((self.job(mine)["state"], self.job(mine)["attempt"]), ("queued", 2))
 
     def shared(self) -> str:
         """Fix's job at c1, handed to quest other's identical submit."""

@@ -47,15 +47,19 @@ only when the quest queues a job or lands: a commit alone cancels nothing.
 | queued, no quest | never looked at | never looked at | (a quest job handed to it is kept for good) | - | - |
 | queued, deferred landing check or `--long` | kept | kept | - | - | - |
 | queued, another campaign's | never looked at | never looked at | - | - | - |
-| retiring (claimed to cancel) | - | - | the submit queues its own job | - | - |
+| retiring (claimed to cancel) | - | - | the submit waits for the verdict: handed the kept job, else queues its own | kept when named by the re-judge | - |
 | running | finishes: its result may serve reuse | finishes | - | - | - |
 | ended | - | - | - | - | - |
 
-Each cancel claims the job with a `retiring` mark (as `job cancel` claims, so a worker cannot start
-it in between), then judges it again: an asker recorded since its first verdict returns it to the
-queue (`unclaim`), and the jobs it runs after stay. A reuse writes its asker first, then reads the
-job's state, and queues its own job when it finds it retiring or cancelled. Each side writes before
-it reads, so one of the two always sees the other: a job a submit was handed is never cancelled
-under it. `land --record` retires after the landing is saved; a failure there is a warning. Each
+Each cancel claims the job with a `retiring` mark holding the retiring process's pid (as `job
+cancel` claims, so a worker cannot start it in between), then judges it again, askers and Evidence
+read afresh: an asker or a row recorded since its first verdict returns it to the queue (`unclaim`),
+and the jobs it runs after stay. Both writes, the cancel and the `unclaim`, happen only while
+`state.json` still holds that claim (`claim_holds`: the same claimed stamp and attempt); the reaper
+leaves a retiring claim whose holder runs, however long it judges, and requeues a dead holder's (one
+unstarted attempt). A reuse writes its asker first, then reads the job's state once any live claim
+to cancel it settles (`settled`, at most 30 s): it is handed the job retire kept, and queues its own
+when retire cancelled it. Each side writes before it reads, so one of the two always sees the
+other: a job a submit was handed is never cancelled under it. `land --record` retires after the landing is saved; a failure there is a warning. Each
 cancel prints `superseded J (what): cancelled, REASON` and the count to the submitter's stderr;
 stdout keeps only the submitted id.

@@ -45,6 +45,7 @@ from .jobs import (
     named_code,
     outsider,
     read_stamp,
+    settled,
     shown,
     slot_code,
     slot_of,
@@ -322,17 +323,17 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
 
 
 def handed(old: Json, spec: Json) -> str:
-    """OLD's id, handed to SPEC's submit, or "" when it is being cancelled. A pending OLD first records
-    SPEC's quest when it is another (`ask`), then is read again: `retire` claims, then reads the
-    askers, so one of the two sees the other."""
+    """OLD's id, handed to SPEC's submit, or "" when it is cancelled. A pending OLD first records
+    SPEC's quest when it is another (`ask`), then is read again, after any claim to cancel it settles
+    (`settled`): `retire` claims, then reads the askers, so one of the two sees the other."""
     asker = (spec.get("campaign") or "", spec.get("quest") or "")
     own = (old["spec"].get("campaign") or "", old["spec"].get("quest") or "")
     if old["state"].get("state") in ("queued", "running"):
         if asker != own:
             ask(old["id"], *asker)
-        now = read_json(old["dir"] / "state.json") or {}
-        if now.get("retiring") or now.get("state") not in ("queued", "running", "done"):
-            return ""
+        now = settled(old["dir"])
+        if now.get("state") not in ("queued", "running", "done") or (now["state"] == "running" and now.get("retiring")):
+            return ""  # cancelled, or a claim to cancel it that outlived the wait
     return str(old["id"])
 
 

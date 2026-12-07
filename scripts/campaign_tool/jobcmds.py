@@ -64,6 +64,7 @@ from .jobs import (
     askers,
     attempt_dir,
     claim,
+    claim_holds,
     finish,
     guards,
     load_job,
@@ -768,8 +769,10 @@ def superseded(job: Json, c: Campaign | None, cited: dict[Asker, set[str]], newe
 def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str] = ()) -> list[tuple[str, str]]:
     """Cancels C's own queued jobs of QUESTS that are `superseded`, NEWER (the jobs just queued) aside,
     each with its reason on its record; one a kept pending job runs --after is kept. Each is judged
-    again once claimed, so an asker recorded meanwhile (`reuse.handed`) keeps it. Prints each and the
-    count, and returns (job, reason) per cancel. Running jobs finish: their result may serve reuse."""
+    again once claimed (askers and Evidence read afresh), so an asker recorded meanwhile
+    (`reuse.handed`) keeps it; both writes need the claim still retire's (`claim_holds`). Prints each
+    and the count, and returns (job, reason) per cancel. Running jobs finish: their result may serve
+    reuse."""
     jobs = all_jobs()
     fresh = [j for j in jobs if j["id"] in newer]
     cited: dict[Asker, set[str]] = {}
@@ -799,10 +802,15 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
             if jid in waited:
                 print(f"kept {jid}: a job kept meanwhile waits on it", file=sys.stderr)
             continue
-        if not superseded({**load_job(j["dir"]), "state": j["state"]}, c, cited, fresh):  # an asker since
-            unclaim(j)
+        token = load_job(j["dir"])["state"]
+        if not superseded({**load_job(j["dir"]), "state": j["state"]}, c, {}, fresh):  # an asker or a row since
             waited.update(j["spec"].get("after", []))
-            print(f"kept {jid}: asked for while it was judged", file=sys.stderr)
+            kept = "kept" if unclaim(j, token) else "left (its claim was taken meanwhile)"
+            print(f"{kept} {jid}: asked for while it was judged", file=sys.stderr)
+            continue
+        if not claim_holds(j, token):  # the reaper took the claim: whoever holds it now decides
+            waited.update(j["spec"].get("after", []))
+            print(f"left {jid}: its claim was taken while it was judged", file=sys.stderr)
             continue
         finish(load_job(j["dir"]), -1, "cancelled", note=why)
         done.append((jid, why))

@@ -21,6 +21,7 @@ from .core import (
     TERMINAL,
     CampaignError,
     Json,
+    alive,
     atomic_write,
     die,
     fingerprint,
@@ -562,27 +563,56 @@ def fails_without_shown(code: int, log: Path | None) -> str:
 
 
 def claim(job: Json, retiring: bool = False) -> bool:
-    """Takes queued JOB, once. RETIRING marks a claim to cancel it, which `unclaim` may undo; a submit
-    handed the job then queues its own (`reuse.handed`)."""
+    """Takes queued JOB, once. RETIRING claims it to cancel it, marked with this process's pid (the
+    reaper leaves it while that runs): `claim_holds` fences the cancel, `unclaim` may undo it, and a submit
+    handed the job waits for the verdict (`settled`)."""
     try:
         (job["dir"] / "claim").mkdir()
     except FileExistsError:
         return False
     (job["dir"] / "heartbeat").touch()
-    mark = {"retiring": True} if retiring else {}
+    mark = {"retiring": os.getpid()} if retiring else {}
     write_json(
         job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST, **mark}
     )
     return True
 
 
-def unclaim(job: Json) -> None:
-    """Returns JOB, claimed RETIRING, to the queued state it was claimed from."""
+def retiring_holder(state: Json) -> int:
+    """The pid of the process holding STATE's claim to cancel it, on this host, else 0."""
+    pid = state.get("retiring")
+    return pid if isinstance(pid, int) and not isinstance(pid, bool) and state.get("host") == HOST else 0
+
+
+def claim_holds(job: Json, token: Json) -> bool:
+    """Whether JOB's state is still TOKEN, the state a claim wrote: no reaper or worker took it since."""
+    return read_json(job["dir"] / "state.json") == token
+
+
+def unclaim(job: Json, token: Json) -> bool:
+    """Returns JOB, claimed retiring (TOKEN, its state then), to the queued state it was claimed from,
+    while that claim still holds; else leaves it alone."""
+    if not claim_holds(job, token):
+        return False
     write_json(job["dir"] / "state.json", job["state"])
     with contextlib.suppress(FileNotFoundError):
         (job["dir"] / "heartbeat").unlink()
     with contextlib.suppress(FileNotFoundError):
         (job["dir"] / "claim").rmdir()
+    return True
+
+
+RETIRE_WAIT = 30.0  # seconds a submit handed a job being retired waits for the verdict
+
+
+def settled(d: Path) -> Json:
+    """Job directory D's state once no live claim to cancel it stands, or as it is after RETIRE_WAIT."""
+    end = time.time() + RETIRE_WAIT
+    state = read_json(d / "state.json") or {}
+    while state.get("state") == "running" and (pid := retiring_holder(state)) and alive(pid) and time.time() < end:
+        time.sleep(0.1)
+        state = read_json(d / "state.json") or {}
+    return state
 
 
 def slot_of(spec: Json) -> str:
