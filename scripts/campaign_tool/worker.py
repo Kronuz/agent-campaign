@@ -670,13 +670,12 @@ def plan(
         """Whether view J is a drain's: its build, or its hold."""
         return drains(j.get("job", j))
 
-    # light work its slot or a queued drain holds back (a built drain's, a soak's) is not waiting for the
-    # machine, nor is a drain's own build
-    wanting = {
-        camp(j)
-        for j in queued
-        if j["spec"].get("level") not in (*HEAVY, "none") and not mine(j) and not held(j) and not outlasts(j)
-    }
+    def waits_for_host(j: Json) -> bool:
+        """Whether light view J waits for the machine: not a drain's build, not held by its slot (a built
+        drain's, a running job's), and not kept back because it would outlast a queued drain (a soak)."""
+        return j["spec"].get("level") not in (*HEAVY, "none") and not mine(j) and not held(j) and not outlasts(j)
+
+    wanting = {camp(j) for j in queued if waits_for_host(j)}
     sharing = max(1, len(wanting | {c for c, n in holds.items() if n}))
     slots = light_slots(heavy)
     share = math.ceil(slots / sharing)  # no slot idles while every campaign has its share
@@ -695,13 +694,27 @@ def plan(
     # an overdue drain also waits for a running strict job, which light work may share
     free_at = max([lights_end, *(ends(r) for r in running if r["spec"].get("level") == "strict")])
     drain_ok = lights_end - now <= drain_slack
+    # when each slot's last job, and each job, ended: the light work behind them waited for them
+    freed: dict[str, float] = {}
+    finished: dict[str, float] = {}
+    for v in jobs:
+        finished[v["id"]] = stop = float(v["state"].get("ended") or 0)
+        if slot := slot_of(v["spec"]):
+            freed[slot] = max(freed.get(slot, 0.0), stop)
+
+    def free_since(j: Json) -> float:
+        """When light view J could first take the machine: its submit, its slot's and its afters' last end."""
+        afters = (finished.get(x, 0.0) for x in j["spec"].get("after", []))
+        return max(float(j["spec"].get("submitted") or now), freed.get(slot_of(j["spec"]), 0.0), *afters)
+
+    # direct-path work that waited a turn for the machine; work its slot, its afters or a queued drain
+    # hold waits for them, and cutting the drains' turn for it would only make it wait longer
     starved = [
         j
         for j in queued
-        if j["spec"].get("level") not in (*HEAVY, "none")
-        and not mine(j)
+        if waits_for_host(j)
         and int(j["spec"].get("priority", 0)) >= 1
-        and now - float(j["spec"].get("submitted") or now) > drain_turn
+        and now - free_since(j) > drain_turn
         and all(states.get(x) == "done" for x in j["spec"].get("after", []))
     ]
     if turn.get("for") == "drain turn" and window_until(turn, now) <= 0:

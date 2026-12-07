@@ -72,15 +72,25 @@ and light work has the host again.
 
 ## The fix
 
-`starved` counts only light work that waits for the machine, the same predicate `wanting` uses:
-not a drain's, not held by its slot, and not held for outlasting a queued drain (a job `outlasts`
-keeps back waits for the drains; cutting their turn makes it wait longer). Both sets read one
-predicate, `waits_for_host`, so the next rule that holds light work back for its own reason is left
-out of both at once.
+`starved` counts only light work that waits for the machine, and counts its wait from when it could
+first take it:
+
+- It reads `waits_for_host`, the predicate `wanting` reads: not a drain's build, not held by its
+  slot (a built drain's, a running job's), and not kept back because it would outlast a queued drain
+  (a soak, whose wait a cut only lengthens).
+- Its wait runs from `free_since`: the latest of its submit, the end of the last job in its slot, and
+  the ends of its `--after` jobs. A light job its drain just freed waited for that drain, not for the
+  turn; counted from its submit it would cut the turn after its drain, one drain per turn again.
 
 Unchanged: the starved rule itself (direct-path work that waited a whole turn for the machine still
-cuts it), DRAIN_WAIT, DRAIN_TURN, DRAIN_HOLD, the batch's light-first yield, and the turn's fair
-share by campaign.
+cuts it, `test_light_work_that_waited_a_turn_for_the_machine_still_cuts_it`), DRAIN_WAIT,
+DRAIN_TURN, DRAIN_HOLD, the batch's light-first yield, and the turn's fair share by campaign.
+
+The effect, in `tests/queue_sim.py --drains` (eight built drains of 4 minutes, two light jobs in
+each one's slot, beside a stream of another campaign's light work): at agent-campaign:41a91d5 the
+drains take one turn each, 28 minutes apart, 186 minutes from the first hold to the last end; with
+the fix all eight run in 40 minutes, back to back except the batch's one light-first yield after the
+sixth (5 minutes).
 
 ## What it leaves open
 

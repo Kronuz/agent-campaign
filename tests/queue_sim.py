@@ -6,6 +6,7 @@ once no light hold runs and no starving light request waits; one heavy hold at a
 
   python3 queue_sim.py BEFORE AFTER              # today's queue shape through two revisions, as a table
   python3 queue_sim.py --incident BEFORE AFTER   # 2026-11-30's queue: when xapiand's drain was admitted
+  python3 queue_sim.py --drains BEFORE AFTER     # 2026-12-07's shape: eight built drains, one turn
 
 BEFORE and AFTER are scripts/campaign_tool (the package) or an older revision's campaign_tool.py.
 
@@ -384,9 +385,42 @@ def incident(paths: list[str]) -> int:
     return 0
 
 
+def built_drains() -> list[dict[str, Any]]:
+    """2026-12-07's shape: eight drains (exclusive, 240 s, a 60 s build) of two campaigns queued 90 minutes
+    before the start, each with two priority-1 light jobs (240 s) queued then in its build slot, beside a
+    stream of a third campaign's priority-1 light work (240 s, one every 60 s for 3 h) from the start."""
+    queue: list[dict[str, Any]] = []
+    for n in range(8):
+        slot: dict[str, Any] = {"slot": f"s{n}", "after": []}
+        queue.append({"id": n, "level": "exclusive", "minutes": 10, "priority": 0, "campaign": n % 2})
+        queue[-1].update(submitted=-5400.0 + n, took=240.0, build=60.0, **slot)
+        for k in range(2):
+            mate = {"id": 100 + 2 * n + k, "level": "light", "minutes": 10, "priority": 1, "campaign": n % 2}
+            queue.append({**mate, "submitted": -5390.0 + n, "took": 240.0, **slot})
+    for k in range(180):
+        queue.append({"id": 200 + k, "level": "light", "minutes": 10, "priority": 1, "campaign": 2})
+        queue[-1].update(submitted=60.0 * k, after=[], took=240.0)
+    return queue
+
+
+def drains(paths: list[str]) -> int:
+    """Each revision's eight built drains (`built_drains`): when each took its hold and ended, in minutes
+    from the start, and the span from the first hold to the last end."""
+    for name, path in zip(("before", "after"), paths):
+        run = simulate(load(Path(path)), built_drains(), known=True)
+        holds = sorted((a - BASE, b - BASE) for _, level, a, b in run["holds"] if level == "exclusive")
+        print(f"{name} ({path}):")
+        print("  holds (min): " + ", ".join(f"{a / 60:.1f}-{b / 60:.1f}" for a, b in holds))
+        span = (holds[-1][1] - holds[0][0]) / 60 if holds else float("nan")
+        print(f"  {len(holds)} drains, first hold to last end {span:.1f} min", flush=True)
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) == 4 and sys.argv[1] == "--incident":
         return incident(sys.argv[2:])
+    if len(sys.argv) == 4 and sys.argv[1] == "--drains":
+        return drains(sys.argv[2:])
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
