@@ -30,7 +30,7 @@ from .core import (
 )
 from .disk import readers_of
 from .evidence import criteria_evidence, unparsed_criteria, waivers
-from .jobcmds import quest_slot
+from .jobcmds import quest_slot, retire
 from .jobs import all_jobs, claim, resolve_job, slot_of
 from .journals import journals_at, land_journals, landing_journals
 from .leads import unlocks
@@ -335,6 +335,7 @@ def cmd_land(a: argparse.Namespace) -> int:
             )
             if final:
                 p["status"] = "landed"
+                retire(c, [(c.ident, a.id)])
             if final and not same_repo(repo, c.home):
                 land_journals(c, a.id)
             kept = clean_quest(c, a.id, keep=True) if final and not a.keep else []
@@ -460,6 +461,7 @@ def cmd_land(a: argparse.Namespace) -> int:
         if final:
             p["status"] = "landed"
             p.setdefault("messages", []).extend({**m, "answered": landed[:12]} for m in filed)
+            warnings += after_landing("cancelling its queued jobs", lambda: retire(c, [(c.ident, a.id)]))
             if deferred(p):
                 try:
                     record["later"] = submit_checks(c, a.id, deferred(p), landed, priority=-1)

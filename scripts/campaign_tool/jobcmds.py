@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import sys
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from style import mark, paint, styled
@@ -19,6 +20,7 @@ from .core import (
     LIGHT_RUN,
     LONG_RUN,
     SHORT_RUN,
+    TERMINAL,
     CampaignError,
     Json,
     csv,
@@ -28,15 +30,23 @@ from .core import (
     jobs_dir,
     plural,
     read_json,
+    section,
     stamp,
+    stamp_time,
     write_json,
 )
 from .evidence import (
+    JOB_ID,
     PATH_TOKEN,
     READY,
+    Asker,
+    campaign_at,
     criteria_for,
     evidence_hold,
     holders_of,
+    main_code,
+    mutant_head,
+    mutant_moved,
     outside_roots,
     own_quest,
     rerun_aim,
@@ -48,6 +58,7 @@ from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
     ancestry,
+    askers,
     attempt_dir,
     claim,
     finish,
@@ -61,12 +72,13 @@ from .jobs import (
     slot_of,
     tag,
 )
+from .journals import journal_text
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
-from .reuse import raced, submit, supersede
+from .reuse import placed_at, raced, replaces, submit
 from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
 from .runner import ensure_worker, reap, spawn
-from .state import campaigns
+from .state import branches, campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
 from .worker import slot_cores
@@ -313,8 +325,8 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         old = lift_queued(jid, int(spec["priority"]))
         said = f"reused {jid}" if old is None else f"reused queued job {jid}, priority {old} -> {spec['priority']}"
         print(said, file=sys.stderr)
-    if not reused:
-        supersede([jid])
+    if spec["quest"]:
+        retire(c, [own_quest(spec, c)], newer=[jid])
     if a.sync:
         job = resolve_job(jid)
         if job["state"].get("state") == "queued" and claim(job):
@@ -641,7 +653,6 @@ def rerun_jobs(
         for x in s.get("after", [])
         if x in specs and slot_of(s) and slot_of(specs[x]) == slot_of(s)
     }
-    queued: list[str] = []
     ids: list[str] = []
     for jid in order:
         spec, ended = aims[jid]
@@ -669,12 +680,107 @@ def rerun_jobs(
             if home and same_repo(Path(r["repo"]), home)
         )
         print(f"{new}" + (" (reused)" if reused else "") + f": {jid} at {spec['commit'][:12]}{moved}")
-        if not reused:
-            queued.append(new)
         ids.append(new)
-    supersede(queued)
+    retire(c, {own_quest(specs[x], c) for x in order if specs[x].get("quest")}, newer=ids)
     ensure_worker()
     return ids
+
+
+# Superseded jobs (docs/v3/superseded-cancel.md): a quest's queued job that no quest asking for it can
+# use any more is cancelled, with its reason, when its quest queues jobs or lands.
+
+DEFERRED_CHECK = re.compile(r"\S+ deferred check \S+ at ")  # `land` and `verify --deferred` queue them
+
+
+def done_with(job: Json, asker: Asker, c: Campaign | None, cited: dict[Asker, set[str]]) -> str:
+    """Why quest ASKER can no longer use queued JOB, or "" while it may, or when nothing tells: no
+    quest, a quest no campaign here holds, or one not started. A landed quest is done with what it
+    queued before its landing; a live one with a job its current Evidence rows do not cite whose
+    result cannot count at its head: by evidence's rule for a fails-without job (`mutant_moved`),
+    else its code, on the head's own line, short of main's code (`main_code`, a reference), and not
+    carried to the head (`placed_at`). CITED caches each quest's cited jobs."""
+    ident, pid = asker
+    h = campaign_at(ident, c) if pid else None
+    if h is None or pid not in h.quests:
+        return ""
+    p, spec = h.quests[pid], job["spec"]
+    with contextlib.suppress(CampaignError, OSError, KeyError, ValueError):
+        if p["status"] == "landed":
+            final = [x.get("recorded") or x["at"] for x in p.get("landed", []) if x.get("final")]
+            return "quest landed" if final and float(spec.get("submitted") or 0) < stamp_time(final[-1]) else ""
+        if p["status"] not in ("active", "review", "blocked") or not spec.get("commit"):
+            return ""
+        if asker not in cited:
+            journals = (journal_text(h, name, branch) for name, branch, _, _ in branches(h, pid))
+            cited[asker] = {x for text in journals for x in JOB_ID.findall(section(text, "Evidence"))}
+        if job["id"] in cited[asker]:
+            return ""
+        own = asker == own_quest(spec, c)
+        head = mutant_head(h, spec if own else {**spec, "quest": pid, "task": ""})
+        repo, commit = Path(spec["repo"]), spec["commit"]
+        if not head:
+            return ""
+        if spec.get("fails_without"):
+            moved = mutant_moved(spec, head, p)
+            return (
+                f"the code its mutation reverts, or its test, changed by {head[:12]} ({', '.join(moved[:4])})"
+                if moved
+                else ""
+            )
+        if commit == head or not ancestor(repo, commit, head) or main_code(repo, commit, head, p):
+            return ""
+        return "" if placed_at(spec, head, merged=True, files=p["files"]) else f"{pid}'s head moved to {head[:12]}"
+    return ""
+
+
+def superseded(job: Json, c: Campaign | None, cited: dict[Asker, set[str]], newer: Sequence[Json] = ()) -> str:
+    """Why queued quest JOB is of no use to anyone, or "": every quest that asked for it (its own,
+    each it is tagged for, each a reuse handed it to) is done with it (`done_with`). A job with no
+    quest, and a deferred landing check, never is. The reason names the job of NEWER that replaces
+    it (`replaces`), when one does."""
+    spec = job["spec"]
+    if job["state"].get("state") != "queued" or not spec.get("quest") or DEFERRED_CHECK.match(spec.get("what", "")):
+        return ""
+    tagged = [(t["campaign"], t["quest"]) for t in job.get("tags", [])]
+    reasons = [done_with(job, a, c, cited) for a in dict.fromkeys([own_quest(spec, c), *tagged, *askers(job)])]
+    if not all(reasons):
+        return ""
+    by = [n["id"] for n in newer if replaces(job, n)]
+    return f"superseded by {by[-1]}" if by and reasons[0] != "quest landed" else reasons[0]
+
+
+def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str] = ()) -> list[tuple[str, str]]:
+    """Cancels the queued jobs of QUESTS that are `superseded`, NEWER (the jobs just queued) aside, each
+    with its reason on its record; one a kept pending job runs --after is kept. Prints each and the
+    count, and returns (job, reason) per cancel. Running jobs finish: their result may serve reuse."""
+    jobs = all_jobs()
+    fresh = [j for j in jobs if j["id"] in newer]
+    cited: dict[Asker, set[str]] = {}
+    found: dict[str, str] = {}
+    for j in jobs:
+        mine = {own_quest(j["spec"], c), *((t["campaign"], t["quest"]) for t in j.get("tags", []))}
+        swept = j["id"] not in newer and j["state"].get("state") == "queued" and mine & set(quests)
+        if swept and (why := superseded(j, c, cited, fresh)):
+            found[j["id"]] = why
+    pending = [j for j in jobs if j["state"].get("state") not in TERMINAL]
+    kept = True
+    while kept:  # a job a kept job waits on is kept, and so on
+        kept = False
+        for w in pending:
+            for x in w["spec"].get("after", []) if w["id"] not in found else []:
+                if found.pop(x, ""):
+                    print(f"kept {x}: {w['id']} waits on it", file=sys.stderr)
+                    kept = True
+    done: list[tuple[str, str]] = []
+    for jid, why in found.items():
+        j = load_job(jobs_dir() / jid)
+        if j["state"].get("state") == "queued" and claim(j):
+            finish(load_job(j["dir"]), -1, "cancelled", note=why)
+            done.append((jid, why))
+            print(f"superseded {jid} ({j['spec'].get('what', '')[:60]}): cancelled, {why}", file=sys.stderr)
+    if done:
+        print(f"campaign: cancelled {plural(len(done), 'queued job')} no quest can use any more", file=sys.stderr)
+    return done
 
 
 def lift_queued(jid: str, priority: int) -> int | None:

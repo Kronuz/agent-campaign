@@ -22,7 +22,6 @@ from typing import Any
 
 from .core import (
     HEAVY,
-    TERMINAL,
     Json,
     die,
     fingerprint,
@@ -37,8 +36,7 @@ from .jobs import (
     BUILD_FILES,
     _jobs,
     all_jobs,
-    claim,
-    finish,
+    ask,
     guards,
     job_key,
     job_of,
@@ -47,7 +45,6 @@ from .jobs import (
     named_code,
     outsider,
     read_stamp,
-    resolve_job,
     shown,
     slot_code,
     slot_of,
@@ -225,6 +222,17 @@ def job_at(
     return (None if exact else read_twin(spec, commit)) or found
 
 
+def placed_at(spec: Json, commit: str, *, merged: bool, files: Sequence[str], key: str = "") -> bool:
+    """Whether SPEC's result counts at COMMIT's code by its code alone, read sets aside: its identity
+    (KEY, else SPEC's own now) at COMMIT or at an ancestor `carried_ancestors` carries there. Where a
+    failed run blocks (`failed_at`), and whether a queued job's result could still count (`superseded`)."""
+    key = key or job_key(spec)
+    if job_key({**spec, "commit": commit}) == key:
+        return True
+    carried = carried_ancestors(Path(spec["repo"]), commit, spec, tested_docs(spec), merged=merged, files=files)
+    return any(job_key({**spec, "commit": x}) == key for x, _, _ in carried)
+
+
 def own_code(repo: Path, main_head: str, commit: str, cmd: str, tested: Sequence[str], *, cwd: str) -> dict[str, str]:
     """The quest's own code at COMMIT: the paths it changes against its merge base with main, with
     their blobs, documentation CMD run in CWD does not name aside."""
@@ -287,13 +295,13 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
             and not state.get("slimmed")
             and reusable(spec, old, build)
         ):
-            return old["id"], True
+            return handed(old, spec), True
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
     if twin is not None and not twin["state"].get("slimmed") and reusable(spec, twin, build):
-        return twin["id"], True
+        return handed(twin, spec), True
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
     d = jd / jid
     d.mkdir()
@@ -310,6 +318,15 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
         tmp.symlink_to(jid)
         os.replace(tmp, link)
     return jid, False
+
+
+def handed(old: Json, spec: Json) -> str:
+    """OLD's id, handed to SPEC's submit; a pending OLD records SPEC's quest when it is another (`ask`)."""
+    asker = (spec.get("campaign") or "", spec.get("quest") or "")
+    own = (old["spec"].get("campaign") or "", old["spec"].get("quest") or "")
+    if old["state"].get("state") in ("queued", "running") and asker != own:
+        ask(old["id"], *asker)
+    return str(old["id"])
 
 
 def reusable(spec: Json, old: Json, build: bool = False) -> bool:
@@ -502,38 +519,17 @@ def same_role(old: Json, new: Json) -> bool:
     )
 
 
-def supersede(ids: list[str]) -> None:
-    """Cancels the queued or running jobs these newly queued quest jobs replace: same shape or same
-    tagged role (same_role), older code (descends), submitted earlier. One a pending job waits on (--after) is kept unless that job is replaced too."""
-    new = [resolve_job(x) for x in dict.fromkeys(ids)]
-    jobs = [j for j in all_jobs() if j["id"] not in ids]
-    replaced: dict[str, str] = {}
-    for n in new:
-        if not n["spec"].get("quest") or not n["spec"].get("commit"):
-            continue
-        for j in jobs:
-            s = j["spec"]
-            if (
-                j["state"].get("state") in ("queued", "running")
-                and (shape(s) == shape(n["spec"]) or same_role(j, n))
-                and code_of(s) != code_of(n["spec"])
-                and s.get("submitted", 0) <= n["spec"].get("submitted", 0)
-                and descends(s, n["spec"])
-            ):
-                replaced.setdefault(j["id"], n["id"])
-    pending = [j for j in all_jobs() if j["state"].get("state") not in TERMINAL and j["id"] not in replaced]
-    for jid, by in replaced.items():
-        waiter = next((p["id"] for p in pending if jid in p["spec"].get("after", [])), "")
-        if waiter:
-            print(f"kept {jid}: {waiter} waits on it")
-            continue
-        j = load_job(jobs_dir() / jid)
-        if j["state"].get("state") == "queued" and claim(j):
-            finish(load_job(j["dir"]), -1, "cancelled", note=f"superseded by {by}")
-            print(f"superseded {jid}: queued at {j['spec']['commit'][:12]}, cancelled for {by}")
-        elif j["state"].get("state") == "running":
-            (j["dir"] / "cancel").touch()
-            print(f"superseded {jid}: running at {j['spec']['commit'][:12]}, stopped for {by}")
+def replaces(old: Json, new: Json) -> bool:
+    """Whether quest job NEW, queued later, replaces OLD: the same shape or tagged role (same_role) at
+    newer code (descends). A sibling (a mutant, a run at the base) is not newer."""
+    s, n = old["spec"], new["spec"]
+    return (
+        bool(n.get("quest"))
+        and (shape(s) == shape(n) or same_role(old, new))
+        and code_of(s) != code_of(n)
+        and s.get("submitted", 0) <= n.get("submitted", 0)
+        and descends(s, n)
+    )
 
 
 STRACE_ARGS = ("-f", "-q", "-y", "-s", "65535", "-e", "trace=%file,%process,fchdir")

@@ -58,15 +58,14 @@ from .repo import (
 )
 from .reuse import (
     build_test,
-    carried_ancestors,
     check_spec,
     descends,
     docs_note,
     job_at,
     job_for_check,
+    placed_at,
     raced,
     shape,
-    tested_docs,
 )
 from .state import branches, gates
 
@@ -787,21 +786,17 @@ def failed_at(
     repo: Path, commits: list[str], runs: list[tuple[Json, bool]], files: Sequence[str]
 ) -> dict[str, dict[str, str]]:
     """Each of COMMITS at whose code one of RUNS failed (`failed_run`), with each failed job's id and
-    why: where the same job's pass would count (`job_at`): its identity at the commit (`job_key`,
-    the code by its tree) or at an ancestor whose evidence `carried_ancestors` carries there, across
-    merges from main when the run's MERGED says so. A later run that passed at that code changes nothing."""
+    why: where the same job's pass would count by its code (`placed_at`), across merges from main when
+    the run's MERGED says so. A later run that passed at that code changes nothing."""
     out: dict[str, dict[str, str]] = {}
     for j, merged in {j["id"]: (j, m) for j, m in runs}.values():
         spec = j["spec"]
         if not spec.get("commit") or not failed_run(j) or not same_repo(Path(spec.get("repo") or "/"), repo):
             continue
-        key = spec.get("key") or job_key(spec)
+        key = spec.get("key") or ""
         for k in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                if job_key({**spec, "commit": k}) == key or any(
-                    job_key({**spec, "commit": x}) == key
-                    for x, _, _ in carried_ancestors(repo, k, spec, tested_docs(spec), merged=merged, files=files)
-                ):
+                if placed_at(spec, k, merged=merged, files=files, key=key):
                     why = f"{j['id']} failed (exit {j['state'].get('exit')}) at the code of {k[:12]}"
                     clear = (
                         f"a commit that changes that code clears it, or the lead's `land --waive {j['id']} --reason R`"

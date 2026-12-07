@@ -216,6 +216,26 @@ def tag(jid: str, campaign: str, quest: str, ids: list[str], fails_without: bool
     _jobs.pop(jid, None)
 
 
+def ask(jid: str, campaign: str, quest: str) -> None:
+    """Records that a submit by QUEST of CAMPAIGN ("" for none) was handed pending job JID, queued for
+    another: a reused job serves every submitter (`askers`). One file per asker, so none is lost."""
+    asker = json.dumps([campaign, quest])
+    path = jobs_dir() / jid / "askers" / hashlib.sha256(asker.encode()).hexdigest()[:16]
+    if not path.exists():
+        atomic_write(path, asker)
+
+
+def askers(job: Json) -> list[tuple[str, str]]:
+    """The (campaign, quest) of each submit `ask` recorded for JOB, beside its own submitter's."""
+    out: list[tuple[str, str]] = []
+    with contextlib.suppress(OSError):
+        for f in sorted((job["dir"] / "askers").iterdir()):
+            with contextlib.suppress(OSError, ValueError):
+                campaign, quest = json.loads(f.read_text())
+                out.append((str(campaign), str(quest)))
+    return out
+
+
 def attempt_dir(job: Json) -> Path:
     return job["dir"] / f"a{int(job['state'].get('attempt', 1))}"
 
