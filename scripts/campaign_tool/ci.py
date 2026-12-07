@@ -281,19 +281,33 @@ def status_kept(view: Any) -> float:
 
 
 def run_status(repo: Path, run: str) -> str:
-    """A CI run's status by its id, as GitHub says it in REPO ("queued", "in_progress", "completed"),
-    "stuck since T" for one queued past QUEUE_LIMIT; "gone" when GitHub has no such run, "unknown"
-    when the call failed, "no gh" without gh."""
+    """A CI run's status by its id, as GitHub says it in REPO ("queued", "in_progress", "completed:
+    CONCLUSION"), "stuck since T" for one queued past QUEUE_LIMIT; "gone" when GitHub has no such
+    run, "unknown: E" when gh cannot say (any other failure), "no gh" without gh."""
     if not shutil.which("gh"):
         return "no gh"
     code, view = gh_json(repo, ["run", "view", run, "--json", "status,conclusion,createdAt"], status_kept)
     if code != 0:
-        return "gone" if "could not find" in str(view).lower() or "404" in str(view) else "unknown"
-    status = str(view.get("status") or "unknown") if isinstance(view, dict) else "unknown"
-    born = str(view.get("createdAt") or "") if isinstance(view, dict) else ""
+        why = str(view)
+        return "gone" if "could not find" in why.lower() or "404" in why else f"unknown: {first_line(why)}"
+    if not isinstance(view, dict) or not view.get("status"):
+        return "unknown: gh gave no status"
+    status, born = str(view["status"]), str(view.get("createdAt") or "")
     if status == "queued" and born and age_of(born) >= QUEUE_LIMIT:
         return f"stuck since {born}"
-    return status
+    return f"completed: {view.get('conclusion') or 'none'}" if status == "completed" else status
+
+
+def run_outcome(status: str) -> str:
+    """A `run_status` answer as a close's stamp keeps it: "live", "stuck", "unknown", or how it ended."""
+    if status.startswith(("stuck since ", "unknown")):
+        return status.split(maxsplit=1)[0].rstrip(":")
+    return status if status.startswith("completed") or status in ("gone", "no gh") else "live"
+
+
+def first_line(text: str) -> str:
+    """The first line of gh's error, at most 120 characters: what a to-do item quotes."""
+    return (text.strip().splitlines() or ["no answer"])[0][:120]
 
 
 def age_of(stamp: str) -> float:
@@ -595,18 +609,41 @@ def ci_job(repo: Path, commit: str, name: str) -> str:
     return "success"
 
 
+def ci_head(c: Campaign, p: Json) -> list[str]:
+    """CI's answers at the quest's head (`ci_gate`'s): the landing's, with ci=github, and each `ci:`
+    check's; none without gh or a branch."""
+    repo = c.repo(p)
+    if not shutil.which("gh") or not p.get("branch") or not has_ref(repo, p["branch"]):
+        return []
+    head = rev(repo, p["branch"])
+    names = [x["cmd"][len(CI_CHECK) :].strip() for x in gates(p) if x["cmd"].startswith(CI_CHECK)]
+    found = [ci_gate(c, p, head).state] if c.state.get("ci") == "github" else []
+    return found + [ci_gate(c, p, head, lambda k, n=name: ci_job(repo, k, n)).state for name in names]
+
+
+def ci_running(state: str) -> bool:
+    """Whether a `ci_gate` answer is a run in flight: its own, or a nearer one beside a red carried
+    verdict (QUEUED)."""
+    return pending(state) or QUEUED.partition("{}")[0] in state
+
+
 def ci_waiting(c: Campaign, p: Json) -> bool:
     """Whether CI at the quest's head is queued or running, the landing's or a `ci:` check's: a live
     waiter, which moves the quest without the lead."""
-    repo = c.repo(p)
-    if not shutil.which("gh") or not p.get("branch") or not has_ref(repo, p["branch"]):
-        return False
-    head = rev(repo, p["branch"])
-    gate = ci_gate(c, p, head).state if c.state.get("ci") == "github" else ""
-    if pending(gate) or QUEUED.partition("{}")[0] in gate:
-        return True  # the gate's own read: a clean merge's carried head, or a nearer run in flight, counts
-    names = [x["cmd"][len(CI_CHECK) :].strip() for x in gates(p) if x["cmd"].startswith(CI_CHECK)]
-    return any(pending(ci_gate(c, p, head, lambda k, n=name: ci_job(repo, k, n)).state) for name in names)
+    return any(ci_running(x) for x in ci_head(c, p))
+
+
+def ci_unanswered(c: Campaign, p: Json) -> str:
+    """gh's error when it cannot say what CI at the quest's head does ("" when it answered): never a
+    waiter that ended, so a State waiting on it is the lead's."""
+    failed = [x for x in ci_head(c, p) if x.startswith("gh failed: ")]
+    return first_line(failed[0][len("gh failed: ") :]) if failed else ""
+
+
+def ci_outcome(c: Campaign, p: Json) -> str:
+    """CI at the quest's head as a close's stamp keeps it: running, unknown, or each verdict."""
+    said = ["running" if ci_running(x) else "unknown" if x.startswith("gh failed: ") else x for x in ci_head(c, p)]
+    return "; ".join(said)
 
 
 def ci_stuck(c: Campaign, p: Json) -> str:

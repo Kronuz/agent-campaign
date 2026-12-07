@@ -4,6 +4,7 @@ mails it to the lead until each item is done (`lead_todo`)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -13,9 +14,20 @@ from pathlib import Path
 
 import report
 
-from .campaign import JOB_WAIT, READY, Campaign, activity, critical_path, duration, hunt_open, overview, park_met
+from .campaign import (
+    JOB_WAIT,
+    READY,
+    Campaign,
+    activity,
+    critical_path,
+    duration,
+    hunt_open,
+    overview,
+    park_met,
+    waiter_outcomes,
+)
 from .ci import forget_ci
-from .core import CampaignError, Json, atomic_write, plural, section
+from .core import FLIGHT, CampaignError, Json, atomic_write, plural, section
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
 from .jobs import quest_jobs
 from .journals import journal_text, state_of
@@ -139,8 +151,8 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots"))
-    shut = closed(c)
-    closing = [x["key"] for x in items if x["key"] in shut]
+    shut = closed(c, jobs)
+    closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
     order = critical_path(c)
     items.sort(key=lambda x: (*order(x["quest"]), KINDS.index(x["kind"])) if x["quest"] else (1 << 30, 0, 0, 0))
@@ -149,17 +161,19 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     return {"items": items, "flight": flight, "closed": closing}
 
 
-def stamp(c: Campaign, pid: str) -> str:
-    """Where quest PID stands: its status and its branches' heads (its own and its tasks', in its
-    repository and in the home, where its journal is); "" before it starts. A closed item stays
-    closed while it holds."""
+def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
+    """Where quest PID stands: its status, its branches' heads (its own and its tasks', in its
+    repository and in the home, where its journal is) and a digest of what became of its waiters
+    (`waiter_outcomes`); "" before it starts. A closed item stays closed while it holds: until the
+    quest moves or a waiter ends."""
     p = c.quests.get(pid)
     if p is None or not branches(c, pid):  # a quest not started has no branch to move: nothing stays closed
         return ""
     heads = [p["status"]]
     for _, branch, _, _ in branches(c, pid):
         heads += [rev(r, branch) if has_ref(r, branch) else "-" for r in (c.repo(p), c.home)]
-    return " ".join(heads)
+    waiters = hashlib.sha1("\n".join(waiter_outcomes(c, pid, jobs)).encode()).hexdigest()[:12]
+    return " ".join([*heads, waiters])
 
 
 def closed_mail(c: Campaign) -> set[str]:
@@ -172,19 +186,21 @@ def closed_mail(c: Campaign) -> set[str]:
     }
 
 
-def closed(c: Campaign) -> set[str]:
+def closed(c: Campaign, jobs: list[Json]) -> set[str]:
     """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
     while their quest stands where it stood then (`stamp`)."""
     tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
-    return {
-        str(k)
-        for k, v in sent.items()
-        if isinstance(v, dict)
-        and v.get("token") in tokens
-        and v.get("stamp")
-        and v["stamp"] == stamp(c, str(v.get("quest")))
-    }
+    stamps: dict[str, str] = {}
+    out: set[str] = set()
+    for k, v in sent.items():
+        if isinstance(v, dict) and v.get("token") in tokens and v.get("stamp"):
+            pid = str(v.get("quest"))
+            if pid not in stamps:
+                stamps[pid] = stamp(c, pid, jobs)
+            if v["stamp"] == stamps[pid]:
+                out.add(str(k))
+    return out
 
 
 def idle_slots(jobs: list[Json]) -> tuple[int, int] | None:
@@ -211,8 +227,8 @@ def todo_lines(t: Json, shown: int | None = SHOWN) -> list[str]:
     counts = [f"{len(f['working'])} worked on", f"{len(f['waiting'])} waiting on jobs, CI or a landing"]
     counts.append(f"{len(f['lead'])} needing the lead")
     head = f"in flight: {', '.join(counts)}"
-    if t.get("closed"):
-        head += f"; {plural(len(t['closed']), 'item')} closed until the quest moves"
+    if shut := [str(x["key"]) for x in t.get("closed") or []]:
+        head += f"; {plural(len(shut), 'item')} closed until the quest moves ({', '.join(shut)})"
     if not t["items"]:
         return [f"{head}; the lead has nothing to do: wait again after this"]
     lines = [f"to do, critical path first ({head}):"]
@@ -293,6 +309,14 @@ def said(x: Json) -> str:
     return f"{AGE.sub('# ', str(x['text']))}: `{x['cmd']}`"
 
 
+def lasts(c: Campaign, record: Json, tokens: set[str]) -> bool:
+    """Whether a mailed item's RECORD is kept while its item is absent from the list: the lead closed
+    its mail (TOKENS) and its quest is still in flight, so its stamp alone says when the close ends,
+    whenever the worker looks."""
+    p = c.quests.get(str(record.get("quest")))
+    return bool(record.get("stamp")) and record.get("token") in tokens and p is not None and p["status"] in FLIGHT
+
+
 def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool:
     """One look at C's to-do for its live lead, whose cmux workspace is WORKSPACE: when an item is new
     or was last sent `repeat_seconds` ago, or the list differs from the one last sent (an item came
@@ -307,9 +331,10 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
     with frozen():
         listed = todo(c, jobs)
         items = [x for x in listed["items"] if x["kind"] != "slots"]  # advice, not work a quest waits on
-        kept = {x["key"] for x in items} | set(listed["closed"])  # a closed item's record keeps it closed
-        seen = {str(k): dict(v) for k, v in dict(rec.get("items") or {}).items() if k in kept}
-        reopened = closed_mail(c) if seen else set()
+        shut: list[Json] = listed["closed"]
+        reopened = closed_mail(c)
+        kept = {x["key"] for x in items}
+        seen = {str(k): dict(v) for k, v in dict(rec.get("items") or {}).items() if k in kept or lasts(c, v, reopened)}
         for x in items:  # back after the lead closed it: its quest moved (`closed`), so it is new
             if seen.get(x["key"], {}).get("stamp") and seen[x["key"]].get("token") in reopened:
                 seen[x["key"]] = {"first": now}
@@ -321,14 +346,14 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
         if items and (due or asks != rec.get("sent")):
             for x in items:  # what the lead closes, with the message, is the quest as it stood when sent
                 seen.setdefault(x["key"], {"first": now}).update(sent=now, token=token, quest=x["quest"])
-                seen[x["key"]]["stamp"] = stamp(c, x["quest"])
+                seen[x["key"]]["stamp"] = stamp(c, x["quest"], jobs)
             lines = [mail_line(c, x, jobs, now - float(seen[x["key"]]["first"]), now) for x in items]
             text = "to do, critical path first:\n" + "\n".join(lines)
     if text or not items:  # recorded before the message: its own token must not settle it
         rec["token"] = token if text else ""
         rec["sent"] = asks
     rec.update(looked=now, items=seen)
-    late = [x for x in items if now - float(seen[x["key"]]["first"]) >= escalate_after()]
+    late = [x for x in [*items, *shut] if now - float(seen[x["key"]]["first"]) >= escalate_after()]
     if fresh := [x for x in late if not seen[x["key"]].get("escalated")]:
         for x in fresh:
             seen[x["key"]]["escalated"] = True
@@ -336,7 +361,7 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
         body = f"{c.name}: {plural(len(late), 'item')} untouched {duration(escalate_after())}+: {heads}"
         report.notify(f"campaign: {c.name}'s lead leaves its to-do undone", body, workspace=workspace)
     oldest = max((now - float(seen[x["key"]]["first"]) for x in late), default=0.0)
-    want = f"🚨 {len(items)} to do, oldest {duration(oldest)}" if late else ""
+    want = f"🚨 {len(items) + len(shut)} to do, oldest {duration(oldest)}" if late else ""
     drawn: Json = dict(rec.get("pill") or {})
     if drawn and (not want or drawn.get("workspace") != workspace):
         report.unstatus(pill_key(c), str(drawn["workspace"]))

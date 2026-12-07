@@ -390,6 +390,242 @@ class OneRule(CampaignCase):
         self.assertRegex(again[-1]["text"], r"todo: resume slow \(nothing moved it[^;]*: working; new\)")
 
 
+class CloseLifetime(CampaignCase):
+    """A close lasts while the quest's stamp holds: until the quest moves or a waiter ends, whenever
+    the worker looks (the closed row of docs/v3/todo-lifecycle.md). A waiter gh cannot answer is the
+    lead's. A close silences the mail, never the escalation."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env.update(CAMPAIGN_IDLE="0", CAMPAIGN_TODO_TICK="0")
+        self.lib = self.repo("lib", {"lib.py": "X = 1\n"})
+        self.ok(self.home, "config", "ci=github")
+        r = self.root
+        (r / "gh-runs").write_text("[]\n")
+        (r / "gh-suites").write_text('{"check_suites": []}\n')
+        (r / "gh-view").write_text('{"status": "queued", "conclusion": null, "jobs": []}\n')
+        gh = r / "bin" / "gh"
+        gh.write_text(
+            f'#!/bin/sh\ncase "$1 $2" in "run view") [ -f {r}/view-fails-$3 ] && {{ cat {r}/view-fails-$3 >&2; exit 1; }}\n'
+            f"  cat {r}/gh-view-$3 2>/dev/null || cat {r}/gh-view;;\n"
+            f"run*) [ -f {r}/runs-fail ] && {{ cat {r}/runs-fail >&2; exit 1; }}; cat {r}/gh-runs;;\n"
+            f"api*) cat {r}/gh-suites;;\n"
+            f'*) echo "{{}}";; esac\n'
+        )
+        gh.chmod(0o755)
+        self.calls = r / "cmux-calls"
+        tree = {"windows": [{"workspaces": [{"id": "ws-lead", "panes": [{"surfaces": [{"id": "surface-lead"}]}]}]}]}
+        cmux = r / "bin" / "cmux"
+        cmux.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\037' \"$CMUX_WORKSPACE_ID\" \"$@\" >> {self.calls}; printf '\\036' >> {self.calls}\n"
+            f"case \"$*\" in *tree*) echo '{json.dumps(tree)}';; esac\n"
+        )
+        cmux.chmod(0o755)
+        (r / "leads").mkdir(exist_ok=True)
+        (r / "leads" / "demo").write_text(json.dumps({"surface": "surface-lead"}) + "\n")
+        self.tool: Any = None
+        self.t0 = time.time() + 600  # past any look a CLI wait records (mail_every)
+
+    def forget(self) -> None:
+        for f in (self.root / "jobs" / ".gh").glob("*.json"):  # GitHub's answers kept on the host
+            f.unlink()
+
+    def set_state(self, pid: str, state: str) -> None:
+        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"
+        path.write_text(re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M))
+        self.git(self.wt(pid), "commit", "-qam", f"State: {state}")
+
+    def lib_quest(self, pid: str, state: str) -> None:
+        self.ok(self.home, "new", pid, "--title", pid, "--risk", "low", "--repo", "../lib", "--check", "unit=true")
+        self.ok(self.home, "start", pid)
+        self.commit(self.root / "lib-wt" / "demo" / pid, {"lib.py": "X = 2\n"})
+        self.verified(pid)
+        self.set_state(pid, state)
+
+    def view(self, run: str, status: str, conclusion: str = "") -> None:
+        found: dict[str, Any] = {
+            "status": status,
+            "conclusion": conclusion or None,
+            "createdAt": "2026-01-01T00:00:00Z",
+        }
+        (self.root / f"gh-view-{run}").write_text(json.dumps(found) + "\n")
+        self.forget()
+
+    def red_head(self) -> None:
+        run = {"databaseId": 7, "name": "CI", "status": "completed", "conclusion": "failure"}
+        (self.root / "gh-runs").write_text(json.dumps([run]) + "\n")
+        self.forget()
+
+    def status(self) -> str:
+        return self.ok(self.home, "status").out
+
+    def items(self, pid: str, out: str = "") -> list[str]:
+        lines = (out or self.status()).splitlines()
+        heads = [i for i, x in enumerate(lines) if x.startswith("to do, critical path first")]
+        found = [x for x in lines[heads[-1] + 1 :] if x.startswith("todo: ")] if heads else []
+        return [x for x in found if re.match(rf"todo: \w+ {pid}\b", x)]
+
+    def look(self, at: float) -> None:
+        """One worker tick AT seconds after the first (the fake clock)."""
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            if self.tool is None:
+                self.tool = campaign_module()
+            self.tool.todo._scanned[0] = {"at": float("-inf"), "pending": False}
+            self.tool.todo.lead_todo(self.tool.all_jobs(), self.t0 + at)
+
+    def mails(self, pid: str) -> list[dict[str, Any]]:
+        folder = self.home / ".git" / "campaign-mail" / "demo" / "@"
+        found = [json.loads(f.read_text()) for f in folder.glob("msg-*.json")] if folder.is_dir() else []
+        closed = [m for m in self.state().get("messages", []) if "text" in m]
+        every = {m["id"]: m for m in [*closed, *found]}.values()
+        return sorted(
+            (m for m in every if m["by"] == "campaign" and f" {pid} " in m["text"]),
+            key=lambda m: int(m["id"].partition("-")[2]),
+        )
+
+    def close_first(self, pid: str) -> None:
+        (first,) = self.mails(pid)
+        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "the lead's answer")
+
+    def cmux(self, what: str) -> list[list[str]]:
+        calls = self.calls.read_text().split("\036")[:-1] if self.calls.exists() else []
+        rows = [x.split("\037")[:-1] for x in calls]
+        return [r for r in rows if r[1:2] == what.split()[:1]]
+
+    # the last waiter ends: S1 (a named run) and S2 (the lead's rerun of a job)
+
+    def stuck_then_closed(self) -> None:
+        self.lib_quest("flakes", "waiting on CI run 44989408833")
+        self.view("44989408833", "queued")  # queued since 2026-01-01: stuck, the lead's
+        self.assertIn("queued since", self.items("flakes")[0])
+        self.look(0)
+        self.close_first("flakes")
+        self.assertEqual(self.items("flakes"), [], "closed")
+
+    def test_a_closed_stuck_run_that_ends_red_reopens(self) -> None:
+        self.stuck_then_closed()
+        self.view("44989408833", "completed", "failure")
+        self.red_head()
+        self.assertEqual(
+            self.items("flakes"),
+            ["todo: resume flakes: its jobs ended: waiting on CI run 44989408833: `campaign status flakes`"],
+        )
+        self.look(4000)
+        self.assertRegex(self.mails("flakes")[-1]["text"], r"todo: resume flakes \(its jobs ended[^;]*; new\)")
+
+    def test_a_named_run_live_at_a_look_then_red_reopens(self) -> None:
+        """S1b: the same history with a look while the run is live: the same outcome."""
+        self.stuck_then_closed()
+        self.view("44989408833", "in_progress")
+        self.look(400)  # held: the item is absent at this look
+        self.assertEqual(len(self.mails("flakes")), 1)
+        self.view("44989408833", "completed", "failure")
+        self.red_head()
+        self.assertTrue(self.items("flakes"), "silent")
+
+    def failed_then_closed(self) -> Path:
+        wt = self.started("slow", files="slow.py", check="unit=true")
+        self.commit(wt, {"slow.py": "x = 1\n"})
+        jid = self.submit(wt, "--quest", "slow", "--", "false")
+        self.run_cli(self.home, "wait", jid, "--timeout", "60")  # it fails: wait exits 1
+        self.set_state("slow", f"waiting on jobs {jid}")
+        self.assertTrue(self.items("slow"))
+        self.look(0)
+        self.close_first("slow")
+        self.assertEqual(self.items("slow"), [], "closed")
+        return wt
+
+    def test_a_closed_resume_whose_rerun_fails_reopens(self) -> None:
+        wt = self.failed_then_closed()
+        again = self.submit(wt, "--quest", "slow", "--force", "--", "false")
+        self.run_cli(self.home, "wait", again, "--timeout", "60")
+        self.assertTrue(self.items("slow"), "the rerun's failure is silent")
+        self.look(4000)
+        self.assertEqual(len(self.mails("slow")), 2)
+
+    def test_a_rerun_live_at_a_look_then_failed_reopens(self) -> None:
+        """S2b: the same history with a look while the rerun is queued: the same outcome."""
+        wt = self.failed_then_closed()
+        blocker = self.submit(self.home, "--", "sleep", "60")
+        again = self.submit(wt, "--quest", "slow", "--force", "--after", blocker, "--", "false")
+        self.look(400)  # the rerun is queued: the item is absent at this look
+        self.ok(self.home, "job", "cancel", blocker)
+        self.run_cli(self.home, "wait", again, "--timeout", "60")
+        self.assertTrue(self.items("slow"), "silent")
+
+    # the record outlives a look where the item is absent and the stamp holds
+
+    def test_a_closed_record_outlives_a_look_where_its_item_is_absent(self) -> None:
+        self.env["CAMPAIGN_IDLE"] = "3600"
+        self.started("idle", files="idle.py")
+        journal = self.wt("idle") / ".campaign/demo/journal/idle.md"
+        then = time.time() - 7200
+        os.utime(journal, (then, then))  # untouched for 2 h: nothing moves it
+        self.assertTrue(self.items("idle"))
+        self.look(0)
+        self.close_first("idle")
+        os.utime(journal)  # the journal file touched, nothing committed: worked on, the item absent
+        self.look(400)
+        os.utime(journal, (then, then))
+        out = self.status()
+        self.assertEqual(self.items("idle", out), [], "the close lapsed with no move")
+        self.look(800)
+        self.assertEqual(len(self.mails("idle")), 1)
+
+    # State re-dated: a journal commit is a move
+
+    def test_a_re_dated_state_reopens_a_closed_item(self) -> None:
+        self.stuck_then_closed()
+        self.set_state("flakes", "waiting on CI run 44989408833 (re-dated)")
+        self.assertEqual(len(self.items("flakes")), 1)
+
+    # a look: named on the head line; the close silences the mail, never the escalation (S3, N1)
+
+    def test_a_closed_item_is_named_and_still_escalates(self) -> None:
+        self.started("dead", files="dead.py")  # its contributor never comes back
+        self.look(0)
+        self.started("other", files="other.py")
+        self.look(400)  # one mail with both items
+        last = self.mails("other")[-1]
+        self.assertIn(" dead ", last["text"])
+        self.ok(self.home, "message", ":", "--close", last["id"], "--reason", "other: contributor launched")
+        self.commit(self.wt("other"), {"other.py": "1\n"})  # other moves; dead never does
+        out = self.status()
+        self.assertEqual(self.items("dead", out), [])
+        self.assertIn("1 item closed until the quest moves (resume dead)", out, "other moved: its close lapsed")
+        for at in (2400, 6000):
+            self.look(at)
+        self.assertEqual(self.cmux("notify"), [])
+        self.look(7300)  # dead's first send, 2 h ago
+        (told,) = self.cmux("notify")
+        self.assertIn("resume dead", told[-1])
+        self.assertTrue([x for x in self.cmux("set-status") if x[-1].startswith("🚨 ")], self.cmux("set-status"))
+        self.assertNotIn(" dead ", self.mails("other")[-1]["text"], "a closed item rode in a mail")
+
+    # C2: a waiter gh cannot answer is the lead's, a named run's and the head's alike (S4, S4b)
+
+    def test_a_named_run_gh_cannot_answer_is_the_leads(self) -> None:
+        self.lib_quest("flakes", "waiting on CI run 44989408833")
+        self.red_head()  # nothing of the head waits
+        (self.root / "view-fails-44989408833").write_text("HTTP 502: Bad Gateway\n")
+        self.assertEqual(
+            self.items("flakes"),
+            [
+                "todo: resume flakes: CI run 44989408833: gh cannot say (HTTP 502: Bad Gateway): `campaign status flakes`"
+            ],
+        )
+
+    def test_the_heads_ci_gh_cannot_answer_is_the_leads(self) -> None:
+        self.lib_quest("flakes", "waiting on CI")
+        (self.root / "runs-fail").write_text("HTTP 502: Bad Gateway\n")
+        self.forget()
+        self.assertEqual(
+            self.items("flakes"),
+            ["todo: resume flakes: CI at its head: gh cannot say (HTTP 502: Bad Gateway): `campaign status flakes`"],
+        )
+
+
 class Notes(CampaignCase):
     """What an item says: a measurement whose build failed never ran; idle slots read drains()."""
 
