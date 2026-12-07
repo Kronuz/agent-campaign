@@ -63,13 +63,19 @@ class Raced(CampaignCase):
         self.addCleanup(patch.stop)
         return campaign_module()
 
-    def record(self, jid: str, commit: str, started: float, ended: float) -> None:
-        """A job's record written as the store keeps it: one that built in slot s from STARTED to ENDED."""
+    def record(
+        self, jid: str, commit: str, started: float, ended: float, after: tuple[str, ...] = (), **spec: Any
+    ) -> None:
+        """A job's record written as the store keeps it: one that ran in slot s from STARTED to ENDED,
+        --after AFTER, by default a build that passed."""
         d = self.root / "jobs" / jid
         d.mkdir()
-        spec: dict[str, Any] = {"repo": str(self.home), "commit": commit, "slot": "s", "cmd": self.BUILD, "cwd": ""}
-        state = {"state": "done", "exit": 0, "started": started, "began": started, "ended": ended}
-        (d / "spec.json").write_text(json.dumps({**spec, "refs": {}, "env": {}, "level": "light", "after": []}))
+        exit_code = spec.pop("exit", 0)
+        spec = {"repo": str(self.home), "commit": commit, "slot": "s", "cmd": self.BUILD, "cwd": "", **spec}
+        state = {"state": "done", "exit": exit_code, "started": started, "began": started, "ended": ended}
+        (d / "spec.json").write_text(
+            json.dumps({"refs": {}, "env": {}, "level": "light", **spec, "after": list(after)})
+        )
         (d / "state.json").write_text(json.dumps(state))
 
     def edit_state(self, jid: str, **fields: Any) -> None:
@@ -175,12 +181,55 @@ class Evidence(Raced):
         self.assertEqual((row["met"], row["evidence"], row["why"]), (False, "none passed", [why]))
 
     def test_r6_a_clean_job_at_other_code_still_ran_other_code(self) -> None:
-        """R6's other half: a clean J cited at a commit of other code is "ran other code", not raced."""
-        check = self.shape(between=False)[1]
+        """R6's other half: a clean J cited at a commit of other code is "ran other code", not raced. J
+        reads app.py, which that commit changes: so where the runner records reads (Linux), too."""
+        build = self.run_in(self.c0, self.BUILD, "--sync")
+        check = self.run_in(self.c, f"cat app.py > /dev/null && {self.CHECK}", "--after", build, "--sync")
+        self.assertEqual(self.job(check)["state"], "done")
+        self.stamp.unlink()
         self.git(self.home, "checkout", "-q", "--detach")  # off main: a commit on main is main's change
-        lib = self.commit(self.home, {"lib/util.py": "X = 2\n"}, "other code")
+        app = self.commit(self.home, {"app.py": "print(4)\n"}, "other code")
         self.git(self.home, "checkout", "-q", "main")
-        self.assertEqual(self.tool().job_problem(self.home, [lib])(check), f"{check} ran other code")
+        tool = self.tool()
+        self.assertEqual(tool.raced(tool.load_job(self.root / "jobs" / check)), "")
+        self.assertEqual(tool.job_problem(self.home, [app])(check), f"{check} ran other code")
+
+    def test_r11_a_raced_fails_without_job_shows_nothing(self) -> None:
+        """R11: a --fails-without job at C --after B that failed is no evidence once a job at other code
+        ran between them, and its gap names it as raced; with nothing between it counts."""
+        build = self.run_in(self.c0, self.BUILD, "--sync")
+        ended = self.job(build)["ended"]
+        fails = {"cmd": self.CHECK, "fails_without": 2, "exit": 1}
+        self.record("261101-000001-cccccc", self.c, ended + 3, ended + 4, (build,), **fails)
+        self.stamp.unlink()
+        tool = self.tool()
+        self.assertTrue(tool.fails_without_met(tool.load_job(self.root / "jobs" / "261101-000001-cccccc")))
+        self.record("261101-000000-aaaaaa", self.x, ended + 1, ended + 2)
+        self.record("261101-000002-dddddd", self.c, ended + 3, ended + 4, (build,), **fails)
+        tool = self.tool()
+        job = tool.load_job(self.root / "jobs" / "261101-000002-dddddd")
+        self.assertFalse(tool.fails_without_met(job))
+        why = f"261101-000002-dddddd raced: 261101-000000-aaaaaa at {self.x[:12]} ran in slot s after {build}"
+        self.assertTrue(tool.job_problem(self.home, [self.c])(job["id"]).startswith(why))
+
+    def test_f1_a_race_after_a_frozen_reads_snapshot_is_seen(self) -> None:
+        """Review F1 (P7): a read-only command lists the store once (`frozen`); X at other code and J
+        --after B both run after that listing. J is raced inside the block, after it in the same
+        process, and in a fresh one."""
+        build = self.run_in(self.c0, self.BUILD, "--sync")
+        self.stamp.unlink()
+        ended = self.job(build)["ended"]
+        tool = self.tool()
+        jid = "261101-000001-bbbbbb"
+        with tool.frozen():
+            tool.all_jobs()  # the read's one listing, as status takes it first
+            self.record("261101-000000-aaaaaa", self.x, ended + 1, ended + 2)
+            self.record(jid, self.c, ended + 3, ended + 4, (build,), cmd=self.CHECK)
+            inside = tool.raced(tool.load_job(self.root / "jobs" / jid))
+        after = tool.raced(tool.load_job(self.root / "jobs" / jid))
+        fresh = json.loads(self.ok(self.home, "job", "show", jid).out).get("raced", "")
+        why = f"261101-000000-aaaaaa at {self.x[:12]} ran in slot s after {build} and before it started"
+        self.assertEqual((inside, after, fresh), (why, why, why))
 
     def test_r9_the_hold_hint_never_names_a_raced_job(self) -> None:
         """R9: `reused_by`, the evidence hold's hint of what `submit` hands back, names J while it is

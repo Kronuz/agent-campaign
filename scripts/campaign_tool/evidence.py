@@ -899,9 +899,10 @@ def named_check(c: Campaign, p: Json, text: str, commits: list[str]) -> Json | N
 def fails_without_met(j: Json) -> bool:
     """Whether a job tagged --fails-without shows the test failing where the fix is missing, by the
     rule of its own record: a current job's command failed (not as 124, 126 or 127); an older job's
-    self-inverted command exited 0."""
+    self-inverted command exited 0; never a raced slot job (`raced`: its failure may be another
+    commit's build)."""
     st = j["state"]
-    if st.get("state") != "done":
+    if st.get("state") != "done" or raced(j):
         return False
     return j["spec"].get("fails_without", 0) < FAILS_WITHOUT or st.get("exit") not in (0, 124, *NO_RUN)
 
@@ -909,6 +910,8 @@ def fails_without_met(j: Json) -> bool:
 def fails_without_why(j: Json) -> str:
     st, v = j["state"], j["spec"].get("fails_without", 0)
     state = st.get("state")
+    if raced(j):
+        return f"{j['id']} raced: {raced(j)}"
     if state == "failed" and v < FAILS_WITHOUT:
         return f"{j['id']} exited {st.get('exit')}: its command had to exit 0 where the fix is missing"
     if state in ("done", "failed") and v >= FAILS_WITHOUT:

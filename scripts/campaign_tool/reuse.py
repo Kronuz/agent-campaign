@@ -35,6 +35,7 @@ from .core import (
 )
 from .jobs import (
     BUILD_FILES,
+    _jobs,
     all_jobs,
     claim,
     finish,
@@ -352,23 +353,27 @@ def raced(job: Json) -> str:
     slot = slot_of(spec)
     if job["state"].get("state") != "done" or not slot or not spec.get("after"):
         return ""
-    if job["id"] not in _races:
-        _races[job["id"]] = race_of(job, slot)
-    return _races[job["id"]]
+    if job["id"] in _races:
+        return _races[job["id"]]
+    why = race_of(job, slot)
+    if _slots[0][0] > float(job["state"].get("ended") or 0):  # judged after it ended: what ran before is past
+        _races[job["id"]] = why
+    return why
 
 
-_races: dict[str, str] = {}  # a passed job's verdict: what ran before its start is past
+_races: dict[str, str] = {}  # a passed job's verdict, judged from a listing taken after it ended
 _slots: list[tuple[float, dict[str, list[Json]]]] = []  # when the store was listed, its jobs by slot
 
 
 def race_of(job: Json, slot: str) -> str:
     """`raced` for passed job JOB in SLOT, from the store listed once per process (again for a job that
-    ended after that listing), its prerequisites in other slots added."""
+    ended after that listing), its prerequisites in other slots added. The listing reads the store past
+    a read-only command's snapshot (`frozen`), which may be older than JOB's end."""
     ended = float(job["state"].get("ended") or 0)
     if not _slots or _slots[0][0] <= ended:  # listed before JOB ended: it may miss a job that ran first
         by_slot: dict[str, list[Json]] = {}
         listed = time.time()
-        for j in all_jobs():
+        for j in all_jobs(_jobs):
             by_slot.setdefault(slot_of(j["spec"]), []).append(j)
         _slots[:] = [(listed, by_slot)]
     known = {j["id"]: j for j in _slots[0][1].get(slot, [])}
