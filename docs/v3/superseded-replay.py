@@ -164,6 +164,17 @@ def main() -> int:
         commit = quests.head(h.ident, pid, now[0])
         return git(quests.repo(h.ident, pid), "show", f"{commit}:.campaign/{Path(h.ident).name}/journal/{name}.md")
 
+    judge = jobcmds.done_with
+    verdicts: dict[tuple[Any, ...], str] = {}
+
+    def done_with(job: Json, who: tuple[str, str], c: Any, cited: dict[Any, set[str]]) -> str:
+        """`done_with`, once per job, asker, head and landed state: nothing else it reads moves."""
+        q = quests.quest(*who) if who[1] else None
+        key = (job["id"], who, quests.head(*who, now[0]) if q else "", q and quests.landed_at(q) <= now[0])
+        if key not in verdicts:
+            verdicts[key] = judge(job, who, c, cited)
+        return verdicts[key]
+
     def campaign(ident: str, c: Any) -> Any:
         if ident not in idents:
             return None
@@ -177,8 +188,15 @@ def main() -> int:
         mock.patch.object(jobcmds, "campaign_at", campaign),
         mock.patch.object(jobcmds, "branches", lambda h, pid: [(pid, "", "", "")]),
         mock.patch.object(jobcmds, "askers", lambda job: []),
+        mock.patch.object(jobcmds, "done_with", done_with),
     ):
-        for t, _kind, ident, pid, jid in events:
+        for n, (t, _kind, ident, pid, jid) in enumerate(events):
+            if n % 100 == 0:
+                print(
+                    f"event {n} of {len(events)}: {len(verdicts)} verdicts, {len(cancelled)} cancels",
+                    file=sys.stderr,
+                    flush=True,
+                )
             now[0] = t
             sliced.clear()
             newer = [{**jobs[jid], "state": {"state": "queued"}}] if jid else []
