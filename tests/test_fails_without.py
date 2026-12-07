@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -239,6 +240,45 @@ class Shapes(unittest.TestCase):
             (2, "mutant: expect FAIL from t\nusage: t [opts]\n"),
         ]
         self.assertEqual(self.verdicts(cases), [False] * len(cases))
+
+    def test_a_build_tools_failure_is_never_a_failed_test(self) -> None:
+        """F19, F20: ninja's output that did not build (1.12+'s `[code=N]` too, and a real ninja's when one
+        is on PATH), go test's package that did not build, Ant's and Bazel's failed build; a harness's
+        `FAIL: <test>` beside them still counts."""
+        cases = [
+            (1, "[1/3] Building CXX object CMakeFiles/t.dir/t.cc.o\nFAILED: [code=1] CMakeFiles/t.dir/t.cc.o\n"),
+            (1, "FAILED: [code=2] t\nninja: build stopped: subcommand failed.\n"),
+            (1, "# x\n./x.go:3:2: undefined: y\nFAIL\tgithub.com/a/x [build failed]\n"),
+            (1, "FAIL\tgithub.com/a/x [setup failed]\n"),
+            (1, "BUILD FAILED\n/x/build.xml:12: Compile failed\n"),
+            (1, "ERROR: /x/BUILD:3:10: Compiling t.cc failed\nFAILED: Build did NOT complete successfully\n"),
+        ]
+        if ninja := shutil.which("ninja"):
+            with tempfile.TemporaryDirectory(dir=scratch()) as tmp:
+                Path(tmp, "build.ninja").write_text(
+                    'rule cc\n  command = sh -c "echo t.cc:3:5: error: x; exit 1"\nbuild CMakeFiles/t.dir/t.cc.o: cc\n'
+                )
+                run = subprocess.run([ninja], cwd=tmp, capture_output=True, text=True, timeout=60)
+                self.assertIn("FAILED: ", run.stdout)
+                cases.append((run.returncode, run.stdout + run.stderr))
+        self.assertEqual(self.verdicts(cases), [False] * len(cases))
+        self.assertEqual(self.verdicts([(1, "FAIL: t1\nFAILED: [code=1] CMakeFiles/check\n")]), [True])
+
+    def test_a_summary_of_none_or_a_macro_call_is_no_failure(self) -> None:
+        """F21, F22: `FAIL: 0`, `failed: none`, `  failed:  0` and a `FAIL()` macro's source line show no
+        failed test; a check that compares 0 does."""
+        none = [
+            (1, "PASS: 12\nFAIL: 0\nerror: upload refused\n"),
+            (1, "FAILED: 0\n"),
+            (1, "failed: none\n"),
+            (1, "  passed: 12\n  failed:  0\n"),
+            (1, 'diff --git a/t.cc b/t.cc\n     FAIL() << "unreachable";\n'),
+            (1, "t.cc:7:5: error: no matching function\n    FAIL() << foo(1);\n    ^~~~\n"),
+            (1, '  if (x) {\n    FAIL() << "x";\n  }\n'),
+        ]
+        self.assertEqual(self.verdicts(none), [False] * len(none))
+        some = [(1, "FAIL: 0 != 1\n"), (1, "failed: 0.5 s over the bound\n"), (1, "FAIL: 3\n")]
+        self.assertEqual(self.verdicts(some), [True] * len(some))
 
     def test_colored_doctest_and_runner_shapes_count(self) -> None:
         """F14: a FAIL line and a sanitizer report in color, doctest, a bare `FAILED: <what>`, and the

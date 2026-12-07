@@ -383,8 +383,8 @@ FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one 
         (
             # FAIL or FAILED where a harness writes it, first on its line: run.py's and unittest's `FAIL: <test>`,
             # `  FAIL file:line: CHECK(...)`, pytest's and detent's `FAILED <what>`; never mid-line (a patch's
-            # "Hunk #1 FAILED", an xtrace's `+ grep FAIL`, an echoed script), nor ninja's `FAILED: <output>`
-            rb"^\s*(?:FAIL\b|FAILED\b(?!: \S*(?:/|\.(?:o|obj|a|so|dylib|dll|lib|exe|pch|gch)\b))).*",
+            # "Hunk #1 FAILED", an xtrace's `+ grep FAIL`, an echoed script), nor a `FAIL(` macro's source line
+            rb"^\s*FAIL(?:ED)?\b(?!\().*",
             rb"^\s*\[\s*FAILED\s*\].*",  # gtest
             rb"^--- FAIL: .*",  # go test
             rb"^\S.* \.\.\. (?:FAIL|FAILED|ERROR)$",  # unittest -v, cargo test
@@ -410,6 +410,17 @@ FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one 
         )
     ),
     re.M,
+)
+NOT_A_TEST = re.compile(  # a line that reads like a failed test and never is one
+    rb"|".join(
+        (
+            # a build tool's failure: ninja's output that did not build (1.12+ adds `[code=N]`), go test's
+            # package, Ant's and Bazel's build
+            rb"^\s*FAILED: (?:\[code=\d+\] \S|\S*(?:/|\.(?:o|obj|a|so|dylib|dll|lib|exe|pch|gch)\b))",
+            rb"\[(?:build|setup) failed\]\s*$|^\s*BUILD FAILED\b|^\s*FAILED: Build did NOT complete",
+            rb"^\s*(?:FAIL|FAILED|failed): +(?:0|none)\b(?!\s*[!=<>]|\.\d)",  # a summary of no failure
+        )
+    )
 )
 SGR = re.compile(rb"\x1b\[[\d;]*m")  # a terminal color code: a line is matched without them
 NO_RESULT_LINES = (  # a runner's line saying a test it was asked to run gave no result: it voids the log
@@ -446,13 +457,14 @@ def _log_lines(log: str, stat: tuple[int, int]) -> tuple[str, str, str]:
 
 
 def _failed_test(data: bytes) -> re.Match[bytes] | None:
-    """DATA's first `FAILED_TEST` line, matched one cued line at a time without its color codes: linear in
-    the log's size."""
+    """DATA's first `FAILED_TEST` line that is not `NOT_A_TEST`, matched one cued line at a time without
+    its color codes: linear in the log's size."""
     pos = 0
     while cue := CUE.search(data, pos):
         start, end = data.rfind(b"\n", 0, cue.start()) + 1, data.find(b"\n", cue.end())
         end = len(data) if end < 0 else end
-        if found := FAILED_TEST.search(SGR.sub(b"", data[start:end])):
+        line = SGR.sub(b"", data[start:end])
+        if not NOT_A_TEST.search(line) and (found := FAILED_TEST.search(line)):
             return found
         pos = end + 1
     return None
