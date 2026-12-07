@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -26,6 +27,7 @@ from .core import (
     git,
     jobs_dir,
     read_json,
+    stamp,
     write_json,
 )
 from .repo import _heads, _listed, code_tree, is_meta, on_commits
@@ -356,6 +358,9 @@ def job_summary(job: Json) -> Json:
     }
 
 
+RETRIED = ("failed", "timeout")  # a --retries job runs again after these; a cancel is never retried
+
+
 def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> bool:
     """Records an attempt's result; with fence (the runner's pid), only if it still owns the attempt."""
     d, st = job["dir"], dict(job["state"])
@@ -363,6 +368,13 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
         current = load_job(d)["state"]
         if current.get("attempt") != st.get("attempt") or current.get("runner") != fence:
             return False
+    spec, attempt = job["spec"], int(st.get("attempt", 1))
+    if state in RETRIED and spec.get("retry_failed") and attempt <= int(spec.get("retries", 0)):
+        shutil.rmtree(d / "claim", ignore_errors=True)  # the worker claims the next attempt anew
+        shutil.rmtree(d / "admitted", ignore_errors=True)
+        note = f"requeued at {stamp()}: attempt {attempt} {state}" + (f" (exit {code})" if state == "failed" else "")
+        write_json(d / "state.json", {"state": "queued", "attempt": attempt + 1, "note": note})
+        return True
     began = attempt_dir(job) / "began"
     st.update(state=state, exit=code, ended=time.time())
     if began.exists():

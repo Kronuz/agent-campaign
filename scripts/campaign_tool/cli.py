@@ -553,7 +553,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--slot", metavar="NAME", help="reuse a named checkout (default for a --quest job: its quest's)")
     p.add_argument("--fresh", action="store_true", help="a fresh checkout instead of the quest's build slot")
     p.add_argument("--keep", action="store_true", help="keep the source checkout")
-    p.add_argument("--retries", type=int, default=0, metavar="N", help="requeues after a lost runner")
+    p.add_argument(
+        "--retries",
+        type=int,
+        default=0,
+        metavar="N",
+        help="run again, at the same commit, up to N times after a failure, timeout or lost runner (never after a cancel)",
+    )
     p.add_argument("--what", metavar="TEXT", help="what it is for, as status shows it")
     p.add_argument("--unversioned", action="store_true", help="run in --cwd as it is (probes; never evidence)")
     p.add_argument("--force", action="store_true", help="run even if an identical job succeeded")
@@ -570,6 +576,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--quest", metavar="ID", help="only this quest's")
     p.add_argument("--state", help="queued, running, done, failed, timeout, interrupted, cancelled or skipped")
     p.add_argument("--all", action="store_true", help="every campaign's jobs on this machine")
+    p.add_argument("--failed", action="store_true", help="the --retries jobs that gave up: tries and log command")
     p.set_defaults(fn=cmd_job_list)
     p = job_command(
         "show", "a job's spec and state", "Prints a job's spec and state, and where its log and output are, as JSON."

@@ -197,6 +197,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         **({"long": a.long} if a.long else {}),
         "after": csv(a.after),
         "retries": a.retries,
+        **({"retry_failed": True} if a.retries else {}),
         "keep": a.keep,
         "slot": a.slot or "",
         **({"build": a.build} if a.build else {}),
@@ -323,6 +324,11 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
     return 0
 
 
+def given_up(job: Json) -> bool:
+    """Whether a --retries job ended failed, timed out or interrupted: it used its tries and stays so."""
+    return int(job["spec"].get("retries", 0)) > 0 and job["state"].get("state") in ("failed", "timeout", "interrupted")
+
+
 def cmd_job_list(a: argparse.Namespace) -> int:
     reap()
     ident = ""
@@ -334,6 +340,8 @@ def cmd_job_list(a: argparse.Namespace) -> int:
         s, st = j["spec"], j["state"]
         if (a.quest and s.get("quest") != a.quest) or (a.state and st.get("state") != a.state):
             continue
+        if a.failed and not given_up(j):
+            continue
         if ident and s.get("campaign") != ident:
             continue
         if not shown:
@@ -342,6 +350,8 @@ def cmd_job_list(a: argparse.Namespace) -> int:
             )
         shown += 1
         exit_code = "" if st.get("exit") is None else f" exit {st['exit']}"
+        if a.failed:
+            exit_code += f", {st.get('attempt', 1)} tries; campaign job log {j['id']}"
         state = st.get("state", "?")
         color, emoji = JOB_MARKS.get(state, ("dim", "❔"))
         print(

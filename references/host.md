@@ -230,6 +230,22 @@ still holds is still valid. Then the table:
 `CAMPAIGN_EVIDENCE_HOLD=0` turns the hold off; the test harness sets it, and the hold's own tests
 and `test_scenarios` run with the hold on.
 
+## Retries and the wind-down backlog
+
+`job submit --retries N` (default 0) runs the job again at the same commit, up to N more times, after
+a failure, a timeout or a lost runner (an interruption, a reboot included). The count is the attempt
+in the job's `state.json` and `retries` in its `spec.json`, so a worker restart or a reboot loses
+nothing: a requeued job waits in the queue as `queued`, attempt N+1, its logs in `aN/`. A cancelled
+job is never retried and a passing one runs once. A job that used its tries stays `failed`,
+`timeout` or `interrupted`; `job list --failed` lists each (this campaign's, `--all` every one's) with
+its tries and the `campaign job log ID` command that shows why.
+
+`.campaign/<name>/backlog.sh` holds the lead's standing list of machine work that costs no quota
+(exclusive jobs, long benchmarks, experiments), one `campaign job submit --retries 2 --priority -1
+--what "what it decides" ...` line each, kept all week. A wind-down runs it once; an identical job
+that is queued or passed is reused, so running it again queues nothing twice. The lead notes the run
+in PLAN and, at the restart, reads `job list --failed`.
+
 ## Disk
 
 Every disk rule acts on the repositories the machine's campaigns use (their homes and quest

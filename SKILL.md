@@ -325,6 +325,15 @@ that is safe, else marked `interrupted`: resubmit it when its command is safe to
 tests and measurements are), else check what it changed first. Never invent a missing decision:
 write it under "Blocked on" and ask.
 
+## Wind-down
+
+When the owner says "wind down" (quota low, a night away): running agents finish their round;
+nothing queued is cancelled; each lead runs its `.campaign/<name>/backlog.sh` once and records in
+PLAN that it did. The backlog is plain `campaign job submit --retries 2 --priority -1 --what ...`
+lines, kept all week, whose `--what` says what each job decides. The shared worker runs them
+without agents; `campaign job list --failed` names the jobs that gave up. Details:
+`references/host.md`.
+
 ## Cost
 
 - Quota is a hint, never a constraint: launch all ready work by impact. Idle light slots take
