@@ -36,7 +36,7 @@ from .leads import tell_dependents, tell_peers, unlocks
 from .mail import notify
 from .repo import has_ref, main_branch, main_checkout, merge_base, rev, same_repo, toplevel
 from .reuse import own_blobs
-from .reviews import blob_id, confirmations, deferrals, drift, live_task, own_diffs, read_review, review_path
+from .reviews import blob_id, confirmations, drift, live_task, own_diffs, read_review, review_path
 from .state import (
     campaigns,
     campaigns_in,
@@ -539,7 +539,6 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"{rel}: CHANGES but lists no findings table")
         if r["verdict"] == "APPROVE" and a.confirm:
             die("an APPROVE needs no --confirm")
-        deferred = deferrals(c, a.id, r["findings"], a.deferred) if a.deferred else {}
         seen: dict[str, str] = {}
         docs = c.state.get("tested_docs", [])
         if a.lens != "design":  # a design is reviewed before the code exists
@@ -553,9 +552,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
                     f"the review approved {reviewed[:12]}; {commit[:12]} changes {', '.join(since[:8])} since: "
                     f"have the reviewer review them, or accept --commit {reviewed[:12]}"
                 )
-            defects = [
-                f["id"] for f in r["findings"] if f["blocking"] and f["kind"] == "defect" and f["id"] not in deferred
-            ]
+            defects = [f["id"] for f in r["findings"] if f["blocking"] and f["kind"] == "defect"]
             if r["verdict"] == "CHANGES" and not since and defects:
                 die(
                     f"{', '.join(defects)}: blocking defects, and {commit[:12]} has the code the review saw: fix "
@@ -571,7 +568,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
                     )
                 fix_scope = {"paths": unseen, "reason": a.fix_scope}
         if r["verdict"] == "CHANGES":
-            findings = confirmations(repo, commit, reviewed, table=r["findings"], given=a.confirm, deferred=deferred)
+            findings = confirmations(repo, commit, reviewed, table=r["findings"], given=a.confirm)
         p.setdefault("accepted", {})[a.lens] = {
             "commit": commit,
             "base": merge_base(repo, main_head, commit),
@@ -593,7 +590,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
         # the review is committed with its acceptance, so git holds exactly what was accepted
         c.save(f"campaign: accept {a.id} {a.lens} at {commit[:12]}", (str(rel),))
     for fid, f in findings.items():
-        if f["kind"] == "defect" and not f["reproduced"] and "deferred" not in f:
+        if f["kind"] == "defect" and not f["reproduced"]:
             print(f"note: {fid} is a defect and no job shows its probe failing at the reviewed {reviewed[:12]}")
     print(f"{a.id}: {a.lens} accepted at {commit[:12]} ({len(p['accepted'][a.lens]['blobs'])} paths)")
     return 0

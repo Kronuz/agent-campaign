@@ -24,12 +24,7 @@ def acceptance(acc: Json, now: str) -> str:
     by an earlier tool, which `land` refuses), with the review's verdict now."""
     if "review" not in acc:
         return f"{now}; its acceptance names no review content, so it is void: accept again"
-    later = [
-        f"{fid} deferred by {f['deferred']['decision']} to {', '.join(f['deferred']['carrier'])}"
-        for fid, f in acc.get("findings", {}).items()
-        if "deferred" in f
-    ]
-    return "; ".join([f"accepted at {acc['commit'][:12]}", *later])
+    return f"accepted at {acc['commit'][:12]}"
 
 
 def first_paragraph(text: str, limit: int = 400) -> str:
