@@ -671,17 +671,19 @@ class Evidence(CampaignCase):
     def test_a_fails_without_record_is_read_by_the_rule_it_was_submitted_under(self) -> None:
         campaign = campaign_module()
 
-        def job(version: int, state: str, exit_code: int) -> dict[str, object]:
+        def job(version: int, state: str, exit_code: int, log: str = "FAIL: the test\n") -> dict[str, object]:
             spec: dict[str, object] = {"fails_without": version} if version else {}
-            return failed_job(self.root, spec, {"state": state, "exit": exit_code})  # its log: a failed test
+            return failed_job(self.root, spec, {"state": state, "exit": exit_code}, log)
 
         met, why = campaign.fails_without_met, campaign.fails_without_why
         self.assertTrue(met(job(0, "done", 0)))  # an older, self-inverted command that exited 0
         self.assertFalse(met(job(0, "failed", 1)))
         self.assertIn("had to exit 0", why(job(0, "failed", 1)))
         self.assertTrue(met(job(campaign.FAILS_WITHOUT, "done", 1)))  # the flag's own inversion
-        for code in (0, 124, 126, 127):
+        for code in (0, 124):  # passed, or past its deadline: whatever its log shows
             self.assertFalse(met(job(campaign.FAILS_WITHOUT, "done", code)), code)
+        for code in (126, 127):  # not runnable, not found: no test ran
+            self.assertFalse(met(job(campaign.FAILS_WITHOUT, "done", code, "sh: t: not found\n")), code)
         self.assertFalse(met(job(campaign.FAILS_WITHOUT, "timeout", 124)))
         spec = {"fails_without": campaign.FAILS_WITHOUT}
         self.assertEqual(campaign.outcome(spec, 124)[0], "timeout")

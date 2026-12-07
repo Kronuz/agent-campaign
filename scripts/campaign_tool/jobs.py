@@ -422,7 +422,8 @@ TIMED_OUT_LINES = (  # a runner's line saying its test ran past its bound: no mo
 NO_RESULT = re.compile(b"|".join(NO_RESULT_LINES), re.M)
 TIMED_OUT = re.compile(b"|".join(TIMED_OUT_LINES), re.M)
 CUE = re.compile(  # a word every `FAILED_TEST` line holds: only lines holding one are matched in full
-    rb"FAIL|failed|failure|Assertion|CHECK|REQUIRE|ASSERT|EXPECT|Sanitizer|runtime error|Test +#|: line \d"
+    rb"FAIL|[Ff]ailed|failure|ERROR: test|Test +#|SEGFAULT|aborted|ILLEGAL|BUS_ERROR|NUMERICAL|OTHER_FAULT|Exception"
+    rb"|Assertion|CHECK|REQUIRE|ASSERT|EXPECT|Sanitizer|runtime error|: line \d"
 )
 CRASHES = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV"}
 
