@@ -704,7 +704,9 @@ class RunnerNamesFailures(unittest.TestCase):
         )
         (root / "test_slow.py").write_text(
             "import os, time, unittest\n\nclass Slow(unittest.TestCase):\n    def test_waits(self):\n"
-            f"        open({str(pid)!r}, 'w').write(str(os.getpid()))\n        time.sleep(300)\n"
+            f"        open({str(pid)!r} + '.tmp', 'w').write(str(os.getpid()))\n"
+            f"        os.replace({str(pid)!r} + '.tmp', {str(pid)!r})  # the pid file exists only when written\n"
+            "        time.sleep(300)\n"
         )
         out = root / "out"
         with out.open("w") as fh:
