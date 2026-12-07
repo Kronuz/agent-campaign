@@ -522,8 +522,9 @@ class Evidence(CampaignCase):
         self.ok(self.home, "land", "b")
 
     def test_a_tagged_job_at_new_code_cancels_its_queued_older_role(self) -> None:
-        """A resubmit with the same label and criterion replaces the older queued or running job even
-        when its command or environment changed; another label for the criterion is kept."""
+        """A resubmit with the same label and criterion replaces the older queued job even when its
+        command or environment changed; another label for the criterion is not replaced, but the head
+        moved past its code; a running job finishes."""
         wt = self.started("fix", files="app.py")
         brief = self.home / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
@@ -536,13 +537,13 @@ class Evidence(CampaignCase):
         tagged = ("--quest", "fix", "--for", "A1", "--after", gate)
         old = self.submit(wt, *tagged, "--what", "A1 probe", "--env", "X=1", "--", "python3 app.py")
         other = self.submit(wt, *tagged, "--what", "A1 oracle", "--", "true oracle")
-        self.commit(wt, {"app.py": "print(2)\n"})
+        head = self.commit(wt, {"app.py": "print(2)\n"})
         r = self.ok(wt, "job", "submit", *tagged, "--what", "A1 probe", "--", "python3 app.py | cat")
-        self.assertIn(f"superseded {old}", r.out)
-        self.assertEqual(self.job(other)["state"], "queued", "another role for A1 was cancelled")
+        self.assertIn(f"superseded {old} (A1 probe): cancelled, superseded by {r.out.split()[0]}", r.err)
+        self.assertEqual(self.job(other).get("note"), f"fix's head moved to {head[:12]}")
         r = self.ok(wt, "job", "submit", "--quest", "fix", "--for", "A1", "--what", "A1 soak", "--", hold + " ")
-        self.assertIn(f"superseded {busy}: running", r.out)
-        self.wait_until(lambda: self.job(busy)["state"] != "running")
+        self.assertNotIn(busy, r.text)
+        self.assertEqual(self.job(busy)["state"], "running")
         go.touch()
         self.ok(self.home, "wait", "--quest", "fix", "--timeout", "60")
 

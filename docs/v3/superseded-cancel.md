@@ -1,0 +1,48 @@
+# Superseded jobs: when a queued job is cancelled
+
+A quest's queued job that no quest asking for it can use any more is cancelled, with its reason on
+its record (`state.json`'s `note`). Detent's owner, 2026-11-25 (detent msg-110): "superseded jobs
+should automatically be canceled; we never want to waste resources". The code is `retire`,
+`superseded` and `done_with` in `scripts/campaign_tool/jobcmds.py`; the A4 replay over the job
+store of 2026-11-24/25 is `docs/v3/superseded-replay.py`.
+
+## Who asks for a job
+
+A job's askers are the quest that queued it (its spec's campaign and quest), each quest it is
+tagged for (`--for`), and each submit `submit` handed it to while it was pending (`askers/`, one
+file per asker, written by `reuse.handed`). A submit with no quest is an asker too.
+
+## What a lookup answers
+
+`done_with(job, asker)` is why one asker can no longer use a queued job, or "" while it may:
+
+| Asker | Answer |
+|---|---|
+| no quest, or a quest no campaign on the host holds, or one planned or dropped | "" (never done) |
+| landed quest | "quest landed" for a job queued before its final landing; "" for one queued after |
+| live quest (active, review, blocked) whose journals' Evidence sections name the job | "" |
+| live quest, fails-without job | evidence's own rule at the quest's head (`mutant_moved`): done once the code its mutation reverts, or its test, changed |
+| live quest, other job at the head, off the head's line (a sibling, a mutant probe) or at main's code (`main_code`, a reference) | "" |
+| live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "Q's head moved to C" |
+
+A git error, a missing branch or an unreadable state answers "" (keep). `superseded(job)` is the
+reason when every asker is done, else "": "superseded by J" when a job just queued replaces it
+(`replaces`: the same shape or tagged role at newer code), else its own quest's answer. A job with
+no quest and a deferred landing check (`<quest> deferred check <name> at <commit>`) never are.
+
+## States and events
+
+A job's states as this mechanism sees them, and what each event does. The head's moving is seen
+only when the quest queues a job or lands: a commit alone cancels nothing.
+
+| State \ event | its quest queues a job (`job submit`, `job rerun`) | its quest lands (`land`, `land --record`) | another quest is handed it (reuse) | an Evidence row names it | a pending job runs after it |
+|---|---|---|---|---|---|
+| queued, a quest's | cancelled when `superseded` (the jobs just queued aside) | cancelled when `superseded` ("quest landed") | records the asker: kept while that quest may use it | kept while named | kept while that job is kept |
+| queued, no quest | never looked at | never looked at | (a quest job handed to it is kept for good) | - | - |
+| queued, deferred landing check | kept | kept | - | - | - |
+| running | finishes: its result may serve reuse | finishes | - | - | - |
+| ended | - | - | - | - | - |
+
+Each cancel claims the job (as `job cancel` does), so a worker cannot start it in between, and
+prints `superseded J (what): cancelled, REASON` and the count to the submitter's stderr; stdout
+keeps only the submitted id.

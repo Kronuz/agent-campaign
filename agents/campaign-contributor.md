@@ -28,6 +28,8 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
   probes and measurements without `--for` queue any time. An [artifact], [decision] or [manual]
   criterion gets its journal row. Follow the skill's `references/review.md` for what proves a claim
   and `references/measurement.md` for timing.
+- Cancel what you supersede before queuing its replacement: `campaign job cancel <id>` on your
+  own quest's jobs. The tool cancels only those whose result can no longer count at your head.
 - Never wait on a machine beyond your own iteration under `quiet light`. When only jobs remain,
   wait at most once per turn (`campaign wait <ids> --timeout 600`), record the ids, and end your
   turn; the lead resumes you when they finish.

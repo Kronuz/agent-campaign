@@ -295,7 +295,10 @@ Declare the `--minutes` a job needs: drains and the shortest-first order plan by
 has run once. `campaign job rerun J... [--commit REF] [--minutes N]` resubmits jobs at the quest's
 head, keeping their command, level, directory, `--env`, tags and other repositories; `--minutes`
 gives a timed-out job the time it needs. Every process a job starts dies with it; long local work is a job, never a
-loose background process, stopped with `campaign job cancel ID`. The worker starts by itself and prunes
+loose background process, stopped with `campaign job cancel ID`. Cancel what you supersede before
+queuing its replacement (`campaign job cancel` on your own quest's jobs); the tool itself cancels a
+quest's queued jobs whose result can no longer count, when the quest queues jobs or lands
+(`references/host.md`), never a running job or one with no quest. The worker starts by itself and prunes
 daily (`campaign job prune`); `campaign sweep` removes merged worktrees. Mechanics: `references/host.md`.
 
 ## Integration
