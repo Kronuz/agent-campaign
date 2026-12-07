@@ -15,7 +15,7 @@ from pathlib import Path
 
 import report
 
-from .ci import ci_waiting
+from .ci import ci_stuck, ci_waiting, head_ci, run_status, waiter_ended
 from .core import (
     FAILED,
     FLIGHT,
@@ -33,6 +33,7 @@ from .core import (
     table_cells,
     write_json,
 )
+from .evidence import JOB_ID
 from .jobs import all_jobs, quest_jobs
 from .journals import decisions, journal_place, journal_text, milestone_groups, state_of
 from .mail import recorded_lead, settle_mail
@@ -136,15 +137,17 @@ def unattended(c: Campaign, jobs: list[Json]) -> list[str]:
 
 
 def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
-    """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "working" (its
-    journal or a task's changed within CAMPAIGN_IDLE seconds, an hour, or a file left changed in its
-    worktrees within RECENT, or a commit since its last job ended: a contributor at work),
-    "waiting" (only a live waiter moves it: a job of its queued or running, or CI running at its
-    head; or it says ready and only a dependency not yet landed holds it, since `after` orders the
-    landing, never the work) or "lead" (nothing moves it unless the lead does: a journal that says
-    it waits on the lead, whatever runs; else, with no waiter, one that waits on the owner (the lead
-    parks it), one that says it waits on jobs (they ended, and nothing changed since) or one
-    untouched), each with why."""
+    """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "held" (its
+    State waits on jobs or CI, and a waiter it has is live (`waiters`, `waiting`): no item until each
+    ends), "working" (its journal or a task's changed within CAMPAIGN_IDLE
+    seconds, an hour, or a file left changed in its worktrees within RECENT, or a commit since its
+    last job ended: a contributor at work), "waiting" (only a live waiter moves it: a job of its, or
+    one its State names, queued or running, or CI running at its head; or it says ready and only a
+    dependency not yet landed holds it, since `after` orders the landing, never the work) or "lead"
+    (nothing moves it unless the lead does: a journal that says it waits on the lead, whatever runs;
+    else, with no waiter, one that waits on the owner (the lead parks it), one that says it waits on
+    jobs or CI (they ended, or one is queued or unanswered past QUEUE_LIMIT, and nothing changed
+    since) or one untouched), each with why."""
     live = [
         j for j in jobs if j["spec"].get("campaign") == c.ident and j["state"].get("state") in ("queued", "running")
     ]
@@ -161,13 +164,21 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
                 out[name] = ("lead", f"its journal waits on the lead: {state}")
                 continue
             age = min(journal_age(c, x) for x in (names if name == k else [name]))  # a task at work moves its quest
-            moving = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
-            if moving or (name == k and ci_waiting(c, p)):
+            own = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
+            ci = name == k and ci_waiting(c, p)
+            waits, stuck = waiting(waiters(c, p, name, state, jobs))
+            if JOB_WAIT.match(state) and waits:
+                out[name] = ("held", f"its State waits on {', '.join(waits)}")
+            elif own or waits or ci:
                 out[name] = ("working" if age < quiet_for else "waiting", state)
             elif OWNER_WAIT.search(state):
                 out[name] = ("lead", f"its journal waits on the owner: {state}")
             elif touched(c, name, branch, jobs, quiet_for):
                 out[name] = ("working", state)
+            elif JOB_WAIT.match(state) and stuck:
+                out[name] = ("lead", ", ".join(stuck))
+            elif name == k and (since := ci_stuck(c, p)):
+                out[name] = ("lead", f"CI queued since {since} (stuck?)")
             elif JOB_WAIT.match(state):
                 out[name] = ("lead", f"its jobs ended: {state}")
             elif age < quiet_for:
@@ -177,6 +188,80 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
             else:
                 out[name] = ("lead", f"nothing moved it for {duration(age)}: {state}")
     return out
+
+
+SHORT_ID = re.compile(r"(?<![\w-])\d{6}-[0-9a-f]{6}(?![\w-])")  # a job id without its day: 023744-aa9d79
+CI_RUNS = re.compile(r"\b(?:CI(?: runs?)?|runs?)((?:[\s,]+(?:and\s+)?#?\d{8,}(?:\s*\([^)]*\))?)+)", re.I)
+HEAD_CI = re.compile(r"\bCI\b")
+
+
+def named_waiters(state: str) -> tuple[list[str], list[str], list[str]]:
+    """The whole job ids, the job ids without their day and the CI run ids a journal STATE names."""
+    runs = (r for m in CI_RUNS.finditer(state) for r in re.findall(r"\d{8,}", m.group(1)))
+    return (
+        list(dict.fromkeys(JOB_ID.findall(state))),
+        list(dict.fromkeys(SHORT_ID.findall(state))),
+        list(dict.fromkeys(runs)),
+    )
+
+
+def waiters(c: Campaign, p: Json, name: str, state: str, jobs: list[Json]) -> dict[str, str]:
+    """The waiters of NAME's (a quest's, or QUEST--TASK's) journal STATE, each with what the job store
+    or GitHub says of it: each job it names, of any quest, task or campaign, whole or without its day
+    (a job whose id ends so), and each rerun of one (a job with its `key`), "gone" once the store has
+    none; each CI run it names (`CI run N`, `run N`, `CI N, M`, `run_status`); CI at the quest's head
+    (`head_ci`) when it names CI with no run id; and, for a State that waits on jobs or CI and names
+    none, the jobs tagged for NAME and CI at the head. The hold (`waiting`) and a close's stamp
+    (`waiter_outcomes`) read this one list."""
+    pid, _, task = name.partition("--")
+    found = {j["id"]: j for j in jobs}
+    whole, short, runs = named_waiters(state)
+    ids = whole + [j for x in short for j in found if j.endswith(f"-{x}")]
+    keys = {found[x]["spec"].get("key") for x in ids if x in found} - {None, ""}
+    ids += [j["id"] for j in jobs if j["spec"].get("key") in keys]
+    fallback = JOB_WAIT.match(state) and not (whole or short or runs or HEAD_CI.search(state))
+    if fallback:
+        ids += [
+            j["id"]
+            for j in jobs
+            if j["spec"].get("campaign") == c.ident
+            and j["spec"].get("quest") == pid
+            and (not task or (j["spec"].get("task") or "") == task)
+        ]
+    out = {f"job {x}": str(found[x]["state"].get("state")) if x in found else "gone" for x in dict.fromkeys(ids)}
+    out.update({f"CI run {run}": run_status(c.repo(p), run) for run in runs})
+    if not task and (fallback or (HEAD_CI.search(state) and not runs)):
+        out["CI at its head"] = head_ci(c, p)
+    return out
+
+
+def waiting(found: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The live waiters among FOUND (`waiters`) and those no clock moves, the lead's (a run queued past
+    QUEUE_LIMIT, one gh cannot answer past it), each described."""
+    live: list[str] = []
+    lead: list[str] = []
+    for what, said in found.items():
+        if said.startswith("stuck since "):
+            lead.append(f"{what} queued since {said[len('stuck since ') :]} (stuck?)")
+        elif said.startswith("unanswered since "):
+            since, _, why = said[len("unanswered since ") :].partition(": ")
+            lead.append(f"{what}: gh cannot say ({why}) since {since}")
+        elif said.startswith("unknown: "):
+            live.append(f"{what} (gh cannot say yet: {said[len('unknown: ') :]})")
+        elif not waiter_ended(what, said):
+            live.append(f"{what} ({said})")
+    return live, lead
+
+
+def waiter_outcomes(c: Campaign, pid: str, jobs: list[Json]) -> list[str]:
+    """What became of each waiter quest PID's and its tasks' States have (`waiters`), as a close's
+    stamp keeps it: "live", or how it ended (a run's and the head CI's with their attempts)."""
+    p = c.quests[pid]
+    out: list[str] = []
+    for name, branch, _, _ in branches(c, pid):
+        found = waiters(c, p, name, state_of(journal_text(c, name, branch)), jobs)
+        out += [f"{what} {said if waiter_ended(what, said) else 'live'}" for what, said in found.items()]
+    return sorted(set(out))
 
 
 RECENT = 900.0  # seconds a file left changed in a worktree marks a contributor at work
