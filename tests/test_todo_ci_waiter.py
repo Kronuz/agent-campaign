@@ -644,8 +644,9 @@ class CloseLifetime(CampaignCase):
             self.look(at)
         self.assertEqual(self.cmux("notify"), [])
         self.look(7300)  # dead's first send, 2 h ago
-        (told,) = self.cmux("notify")
-        self.assertIn("resume dead", told[-1])
+        told = self.cmux("notify")
+        self.assertEqual(len(told), 1, "the closed item never escalated")
+        self.assertIn("resume dead", told[0][-1])
         self.assertTrue([x for x in self.cmux("set-status") if x[-1].startswith("🚨 ")], self.cmux("set-status"))
         self.assertNotIn(" dead ", self.mails("other")[-1]["text"], "a closed item rode in a mail")
 
