@@ -17,8 +17,10 @@ from git and its campaign's state.json, the inputs `done_with` reads, swapped in
   superseded-replay.py [--from YYMMDD] [--to YYMMDD] [STORE]   (default: 261124 to 261125,
                                                                 ~/.scratch/campaign/jobs)
 
-"Hand" is a cancel with no note (`job cancel`) on the window's last day or the day after; "served"
-is a job id that a landing record or a journal's Evidence section on its campaign's main names.
+"Hand" is a cancel with no note (`job cancel`) on the window's last day or the day after. "Cited
+later" is a job id that a landing record or a journal's Evidence section on its campaign's main
+names; "counts at its landing" is a passed one of those that today's rules count at the commit its
+quest landed (`mutant_holds`, `placed_at`): what a landing today would take as evidence.
 """
 
 from __future__ import annotations
@@ -38,8 +40,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from campaign_tool import jobcmds
-from campaign_tool.core import stamp_time
+from campaign_tool.core import CampaignError, stamp_time
+from campaign_tool.evidence import mutant_holds
 from campaign_tool.jobs import read_job
+from campaign_tool.reuse import placed_at
 
 Json = dict[str, Any]
 JOB_ID = re.compile(r"\b\d{6}-\d{6}-[0-9a-f]{6}\b")
@@ -116,6 +120,23 @@ def served(quests: Quests, idents: set[str]) -> set[str]:
             evidence = re.search(r"^## Evidence\n(.*?)(?=^## |\Z)", text, re.S | re.M)
             out |= set(JOB_ID.findall(evidence[1])) if evidence else set()
     return out
+
+
+def counts_at_landing(quests: Quests, job: Json) -> bool:
+    """Whether a passed JOB counts, by today's rules, at the commit its quest landed: a fails-without
+    job whose mutation holds there (`mutant_holds`), else one whose code is carried there (`placed_at`)."""
+    spec = job["spec"]
+    q = quests.quest(spec.get("campaign") or "", spec["quest"]) or {}
+    final = [x for x in q.get("landed", []) if x.get("final")]
+    if job["state"].get("state") != "done" or not final or not spec.get("commit"):
+        return False
+    at = final[-1].get("tested") or final[-1]["commit"]
+    try:
+        if spec.get("fails_without"):
+            return mutant_holds(job, [at], q)
+        return spec["commit"] == at or placed_at(spec, at, merged=True, files=q.get("files", []))
+    except (CampaignError, KeyError, OSError):  # an unreadable commit: not counted
+        return False
 
 
 def main() -> int:
@@ -221,13 +242,14 @@ def main() -> int:
         and end - 86400 <= float(j["state"].get("ended") or 0) < end + 86400
     }
     evidence = served(quests, idents)
+    counted = {jid for jid in cancelled if jid in evidence and counts_at_landing(quests, jobs[jid])}
     print(
         f"store: {store}; window {a.start} to {a.end}; {dict(Counter(e[1] for e in events))} events, {len(cancelled)} replayed cancels\n"
     )
     print(
-        "| Campaign | Quest | Replay cancels | By hand | Both | Hand only | Replay only | Replay only, ran | Replay, served evidence |"
+        "| Campaign | Quest | Replay cancels | By hand | Both | Hand only | Replay only | Replay only, ran | Replay, cited later | Replay, counts at its landing |"
     )
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     per: dict[tuple[str, str], Json] = defaultdict(lambda: {"replay": set(), "hand": set()})
     for jid in cancelled:
         s = jobs[jid]["spec"]
@@ -238,7 +260,7 @@ def main() -> int:
     for (name, pid), x in sorted(per.items()):
         r, h = x["replay"], x["hand"]
         ran = {y for y in r - h if jobs[y]["state"].get("state") != "cancelled"}
-        row = [len(r), len(h), len(r & h), len(h - r), len(r - h), len(ran), len(r & evidence)]
+        row = [len(r), len(h), len(r & h), len(h - r), len(r - h), len(ran), len(r & evidence), len(r & counted)]
         print(f"| {name} | {pid} | " + " | ".join(map(str, row)) + " |")
     print(
         "\nWhy, replayed cancels:",
@@ -246,8 +268,8 @@ def main() -> int:
             Counter(re.sub(r"\b[0-9a-f]{12}\b|\d{6}-\d{6}-[0-9a-f]{6}|\(.*\)", "X", w) for _, w in cancelled.values())
         ),
     )
-    print("\n| Job | Quest | State | Hand | Served | Replayed at | Reason | What |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("\n| Job | Quest | State | Hand | Cited later | Counts at its landing | Replayed at | Reason | What |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for jid in sorted(set(cancelled) | hand):
         j = jobs[jid]
         t, why = cancelled.get(jid, (0.0, "-"))
@@ -258,6 +280,7 @@ def main() -> int:
             j["state"].get("state"),
             "yes" if jid in hand else "",
             "yes" if jid in evidence else "",
+            "yes" if jid in counted else "",
             at,
             why,
             j["spec"].get("what", "")[:60],
