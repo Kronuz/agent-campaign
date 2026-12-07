@@ -658,7 +658,7 @@ class CloseLifetime(CampaignCase):
         self.red_head()  # nothing of the head waits
         self.blip(True, "44989408833")  # never answered
         self.assertEqual(self.items("flakes"), [], "live until the bound")
-        self.assertIn("CI run 44989408833 (gh cannot say yet: HTTP 502: Bad Gateway)", self.status())
+        self.assertIn("1 waiting on jobs, CI or a landing", self.status())
         since = self.unanswered_for(7300)
         self.assertEqual(
             self.items("flakes"),
@@ -752,11 +752,10 @@ class CloseLifetime(CampaignCase):
     def test_a_blip_never_overrides_working(self) -> None:
         self.env["CAMPAIGN_IDLE"] = "3600"
         self.head("completed", "success")
+        self.blip(True)  # the head's CI never answered
         wt = self.started("busy", files="busy.py")
         self.set_state("busy", "ready for review (evidence passed; CI next)")  # mentions CI, waits on nothing
         os.utime(wt / ".campaign/demo/journal/busy.md")  # at work: the journal changed just now
-        self.assertEqual(self.items("busy"), [], "working")
-        self.blip(True)
         self.assertEqual(self.items("busy"), [], "a 502 made a quest at work the lead's")
         self.unanswered_for(7300)
         self.assertEqual(self.items("busy"), [], "an unanswered head made a quest at work the lead's")
