@@ -309,12 +309,14 @@ def kept_answer(repo: Path, question: str, said: str, final: bool, error: str = 
     once it can no longer change but by a rerun), kept on the host as its last; when gh cannot say
     (ERROR), its last answer if final, so a gh error neither ends nor revives a waiter, else its last
     one, or "unknown: E" with none, until QUEUE_LIMIT has passed since gh first could not say: then
-    "unanswered since T: E", the lead's. Any answer clears that clock."""
+    "unanswered since T: E", the lead's. Any answer clears that clock. Every read refreshes the
+    record, so the day's prune of answers removes it only a day past its last use."""
     key = hashlib.sha256(json.dumps([str(repo), question]).encode()).hexdigest()[:32]
     path = jobs_dir() / ".gh" / f"waiter-{key}"
     kept: Json = {}
     with contextlib.suppress(OSError, ValueError):
         kept = json.loads(path.read_text())
+        os.utime(path)
     if not error:
         if kept != {"last": said, "final": final}:
             keep(path, {"last": said, "final": final})
@@ -325,9 +327,6 @@ def kept_answer(repo: Path, question: str, said: str, final: bool, error: str = 
     if not kept.get("since"):
         kept["since"] = time.time()
         keep(path, kept)
-    else:
-        with contextlib.suppress(OSError):
-            os.utime(path)  # asked while unanswered: the day's prune of answers leaves it
     since = float(kept["since"])
     if time.time() - since >= QUEUE_LIMIT:
         return f"unanswered since {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))}: {error}"

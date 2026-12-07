@@ -88,7 +88,7 @@ Each cell of the closed row, and each gh cell, has its test in tests/test_todo_c
 | closed: branch or journal commit | `OneRule.test_a_closed_item_stays_closed_until_the_quest_moves` |
 | closed: lead closes the mail | `test_a_closed_item_is_named_and_still_escalates` (no later mail carries it) |
 | closed: mail look, wait return | `test_a_closed_record_outlives_a_look_where_its_item_is_absent`, `test_a_closed_item_is_named_and_still_escalates` |
-| closed: gh cannot answer a waiter | `test_a_head_ci_blip_keeps_a_close`, `test_a_blip_of_a_named_run_keeps_a_close`, `test_a_blip_of_the_heads_ci_keeps_a_close` |
+| closed: gh cannot answer a waiter | `test_a_head_ci_blip_keeps_a_close`, `test_a_blip_of_a_named_run_keeps_a_close`, `test_a_blip_of_the_heads_ci_keeps_a_close`, `test_a_head_ci_blip_a_day_on_keeps_a_close`, `test_a_named_run_blip_a_day_on_keeps_a_close`, `test_an_ended_run_stays_ended_a_day_on` |
 | closed: a job the State does not name ends | `test_an_unnamed_probe_job_keeps_a_close` |
 | held: a named job's rerun live | `test_a_named_jobs_rerun_holds_it` |
 | held: gh cannot answer, under the bound | `test_one_blip_of_a_named_run_sends_no_mail`, `test_one_blip_of_the_heads_ci_sends_no_mail` |

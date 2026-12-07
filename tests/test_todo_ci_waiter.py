@@ -772,6 +772,66 @@ class CloseLifetime(CampaignCase):
         self.unanswered_for(7300)
         self.assertEqual(self.items("busy"), [], "an unanswered run made a quest at work the lead's")
 
+    # a day of reads: each read refreshes the kept answer, so the day's prune of answers leaves it and
+    # a later blip still reads it (E1: P1, P1b, P2)
+
+    def closed_review(self, pid: str, state: str) -> None:
+        """PID (high risk: a correctness lens), State STATE at its head and its gate check passed
+        since: a `review PID` item, which no hold or working check hides; mailed and closed."""
+        self.head("completed", "success")
+        self.view("44989408833", "completed", "success")
+        self.started(pid, files=f"{pid}.py", risk="high", check="unit=true")
+        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief.write_text(brief.read_text().replace("None in this test.", f"- A1 {pid}: a test"))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.commit(self.wt(pid), {f"{pid}.py": "x = 1\n"})
+        self.set_state(pid, state)
+        self.ok(self.home, "verify", pid)
+        self.ok(self.home, "wait", "--quest", pid, "--timeout", "90", timeout=120)
+        self.assertTrue(self.items(pid)[0].startswith(f"todo: review {pid}"))
+        self.look(0)
+        self.close_first(pid)
+        self.assertEqual(self.items(pid), [], "closed")
+
+    def a_day_of_reads(self) -> None:
+        """Ages every kept answer to 23 h, reads them once (status), then lets 2 more hours pass: a
+        record read since is 2 h old for the next prune, one never refreshed 25 h."""
+        found = list((self.root / "jobs" / ".gh").glob("waiter-*"))
+        self.assertTrue(found, "no kept answer")
+        for f in found:
+            os.utime(f, (time.time() - 23 * 3600,) * 2)
+        self.status()
+        for f in found:
+            then = f.stat().st_mtime - 2 * 3600
+            os.utime(f, (then, then))
+
+    def blip_keeps(self, pid: str, run: str = "") -> None:
+        self.blip(True, run)
+        self.assertEqual(self.items(pid), [], "a gh error a day on reopened the lead's close")
+        self.look(300)
+        self.blip(False, run)
+        self.assertEqual(self.items(pid), [], "the close was lost after the blip")
+        self.look(600)
+        self.assertEqual(len(self.mails(pid)), 1)
+
+    def test_a_head_ci_blip_a_day_on_keeps_a_close(self) -> None:
+        self.closed_review("rev", "ready for review (evidence passed; CI next)")
+        self.a_day_of_reads()
+        self.blip_keeps("rev")
+
+    def test_a_named_run_blip_a_day_on_keeps_a_close(self) -> None:
+        self.closed_review("rev", "ready for review (CI run 44989408833 green)")
+        self.a_day_of_reads()
+        self.blip_keeps("rev", "44989408833")
+
+    def test_an_ended_run_stays_ended_a_day_on(self) -> None:
+        self.closed_on("waiting on CI run 44989408833")
+        self.a_day_of_reads()
+        self.blip(True, "44989408833")
+        self.assertIn("1 item closed until the quest moves (resume flakes)", self.status(), "held as live")
+        self.look(300)
+        self.assertEqual(len(self.mails("flakes")), 1)
+
     # a rerun in place keeps the run's id and gains an attempt (R4, R4b)
 
     def test_a_named_run_rerun_in_place_that_fails_again_reopens(self) -> None:
