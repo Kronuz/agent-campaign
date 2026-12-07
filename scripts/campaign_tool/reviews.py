@@ -228,9 +228,9 @@ def review_path(c: Campaign, pid: str, lens: str) -> Path:
 def review_rounds(text: str) -> list[str]:
     """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
     carries `(Commit: X)`; a `Commit:` line right under such a heading is that round's own. `Round N`
-    headings must ascend, else the file is refused: the form is never guessed."""
+    headings must not descend (a repeat is allowed), else the file is refused: the form is never guessed."""
     heads = [int(n) for n in ROUND.findall(text)]
-    if heads != sorted(set(heads)):
+    if heads != sorted(heads):
         die(
             "review rounds are out of order: `## Round N` headings must ascend, each round after the older "
             f"one (found {', '.join(map(str, heads))}); move the rounds into file order, newest last"

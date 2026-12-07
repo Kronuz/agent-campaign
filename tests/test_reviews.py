@@ -489,6 +489,10 @@ class RoundOrder(CampaignCase):
         text = "## Round 1\nCommit: aaaaaaa\nVerdict: CHANGES\n\n## Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n"
         self.assertEqual(self.read(text)["commit"], "bbbbbbb")
 
+    def test_a_repeated_round_number_is_not_out_of_order(self) -> None:
+        text = "## Round 2\nCommit: aaaaaaa\nVerdict: CHANGES\n\n### Round 2, at the fix\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        self.assertEqual(self.read(text)["commit"], "bbbbbbb")
+
     def test_a_body_naming_an_older_round_never_changes_the_newest(self) -> None:
         text = (
             "## Round 1\nCommit: aaaaaaa\nVerdict: CHANGES\n\n"
