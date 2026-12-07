@@ -5,10 +5,18 @@ no quest, deferred landing checks and jobs another quest asked for are never can
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import time
+import unittest
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase
+from harness import CampaignCase, campaign_module
 
 
 class Superseded(CampaignCase):
@@ -31,6 +39,35 @@ class Superseded(CampaignCase):
         for f in (self.go, self.root / "hold"):  # the held jobs end before the harness removes the root
             f.touch()
         super().tearDown()
+
+    def commit(self, repo: Path, files: dict[str, str], message: str = "change") -> str:
+        time.sleep(1 - time.time() % 1)  # a second after the jobs queued before it: `ran_at` tells them apart
+        return super().commit(repo, files, message)
+
+    @contextlib.contextmanager
+    def tool(self) -> Iterator[tuple[Any, Any]]:
+        """The campaign tool, in this process, run from the home: (its module, the campaign)."""
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            cwd = os.getcwd()
+            os.chdir(self.home)
+            try:
+                tool = campaign_module()
+                yield tool, tool.campaign.find_campaign(self.home)
+            finally:
+                os.chdir(cwd)
+
+    def retire(self, hook: Callable[[Any, Any, dict[str, Any], str], None]) -> list[tuple[str, str]]:
+        """Fix's `retire`, run here, HOOK called after each `superseded` verdict."""
+        with self.tool() as (tool, c):
+            real = tool.jobcmds.superseded
+
+            def judged(job: dict[str, Any], *a: Any, **k: Any) -> str:
+                why = str(real(job, *a, **k))
+                hook(tool, c, job, why)
+                return why
+
+            with mock.patch.object(tool.jobcmds, "superseded", judged):
+                return list(tool.jobcmds.retire(c, [(c.ident, "fix")]))
 
     def queued(self, *args: str, cwd: str = "") -> str:
         """A job of quest fix (unless ARGS name another) queued --after the gate."""
@@ -119,7 +156,139 @@ class Superseded(CampaignCase):
         self.assert_cancelled(reverted, f"the code its mutation reverts, or its test, changed by {c3[:12]} (app.py)")
         self.assert_queued(reference)
 
+    def test_a_job_queued_behind_the_head_on_purpose_is_kept(self) -> None:
+        """Review C1: the head did not move after this job was queued at round 1's commit (an A/B side,
+        a bisect step, a reviewer's run at the reviewed commit); the next submit keeps it."""
+        c2 = self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        side = self.queued("--commit", self.c1, "--what", "A/B: round 1 side", "--", "python3 app.py")
+        scratch = self.queued("--commit", self.c1, "--", "true scratch")  # queued before the next move
+        self.queued("--what", "A/B: round 2 side", "--", "python3 app.py --b")
+        self.assert_queued(side, scratch)
+        c3 = self.commit(self.fix, {"app.py": "print(3)\n"}, "round 3")
+        self.tick()
+        self.assert_queued(side, scratch)  # still behind c2, where it was asked for
+        self.assertNotEqual(c2, c3)
+
+    def test_a_job_queued_at_the_head_goes_once_the_head_moves(self) -> None:
+        """C1's other side: a job asked for at the head is judged from there."""
+        c2 = self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        at_head = self.queued("--", "true at the head")
+        c3 = self.commit(self.fix, {"app.py": "print(3)\n"}, "round 3")
+        self.tick()
+        self.assert_cancelled(at_head, f"fix's head moved to {c3[:12]}")
+        self.assertNotEqual(c2, c3)
+
     # A2
+
+    def test_an_asker_recorded_while_retire_judges_keeps_the_job(self) -> None:
+        """Review C2: quest other's submit is handed fix's job after `retire` judged it superseded and
+        before it claimed it; retire reads the askers again once claimed and keeps it."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "python3 app.py")
+        alone = self.queued("--commit", self.c1, "--", "true alone")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+
+        def hand(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
+            if job["id"] == mine and why:
+                tool.jobs.ask(mine, c.ident, "other")
+
+        done = self.retire(hand)
+        self.assert_queued(mine)
+        self.assertEqual([jid for jid, _ in done], [alone])
+        self.assertFalse((self.root / "jobs" / mine / "claim").exists(), "the kept job is still claimed")
+
+    def test_a_job_being_retired_is_not_handed_to_another_submit(self) -> None:
+        """C2's other side: a submit handed a job `retire` has claimed to cancel queues its own."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "python3 app.py")
+        with self.tool() as (tool, _):
+            job = tool.jobs.load_job(self.root / "jobs" / mine)
+            self.assertTrue(tool.jobs.claim(job, retiring=True))
+            theirs = self.queued("--quest", "other", "--commit", self.c1, "--", "python3 app.py", cwd="other")
+            tool.jobs.unclaim(job)  # retire found it wanted after all
+        self.assertNotEqual(theirs, mine)
+        self.assert_queued(theirs, mine)
+
+    def shared(self) -> str:
+        """Fix's job at c1, handed to quest other's identical submit."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "python3 app.py")
+        self.assertEqual(
+            self.queued("--quest", "other", "--commit", self.c1, "--", "python3 app.py", cwd="other"), mine
+        )
+        return mine
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory of mode 000")
+    def test_an_unreadable_askers_record_keeps_the_job(self) -> None:
+        """Review C3: when the tool cannot tell who asked, it keeps the job."""
+        mine = self.shared()
+        folder = self.root / "jobs" / mine / "askers"
+        folder.chmod(0)
+        try:
+            self.commit(self.fix, {"app.py": "print(22)\n"})
+            self.tick()
+            self.assert_queued(mine)
+        finally:
+            folder.chmod(0o755)
+
+    def test_a_corrupt_askers_file_keeps_the_job(self) -> None:
+        mine = self.shared()
+        files = list((self.root / "jobs" / mine / "askers").iterdir())
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        for n, text in enumerate(['["', '{"campaign": "demo"}', '["demo", "other", "extra"]']):
+            for f in files:
+                f.write_text(text)
+            self.tick("--what", f"tick {n}")  # never raises out of the submit
+            self.assert_queued(mine)
+
+    def test_a_long_job_is_never_cancelled(self) -> None:
+        """The lead's ruling on review N2: a --long job is deferred, like a deferred landing check."""
+        soak = self.queued("--long", "an overnight soak", "--minutes", "90", "--", "true soak")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        self.tick()
+        self.assert_queued(soak)
+
+    def test_retire_touches_only_its_own_campaigns_jobs(self) -> None:
+        """The lead's ruling on review N1: campaign two's job, tagged for fix, is never demo's to cancel,
+        whatever its askers say."""
+        self.ok(self.home, "init", "--name", "two")
+        demo = self.env
+        self.env = dict(demo, CAMPAIGN="two")
+        self.ok(self.home, "new", "qb", "--title", "qb", "--risk", "low", "--check", "unit=python3 app.py")
+        self.ok(self.home, "start", "qb")
+        theirs = self.submit(
+            self.root / "app-wt" / "two" / "qb",
+            "--quest",
+            "qb",
+            "--commit",
+            self.c1,
+            "--after",
+            self.gate,
+            "--",
+            "python3 app.py",
+        )
+        self.env = demo
+        self.assertEqual(self.queued("--for", "A1", "--commit", self.c1, "--", "python3 app.py"), theirs)
+        mine = self.queued("--", "true mine")
+
+        def gone(*_a: Any, **_k: Any) -> str:
+            return "gone"
+
+        with self.tool() as (tool, c), mock.patch.object(tool.jobcmds, "superseded", gone):
+            done = tool.jobcmds.retire(c, [(c.ident, "fix")])
+        self.assertEqual(done, [(mine, "gone")])
+        self.assert_queued(theirs)
+
+    def test_a_head_git_cannot_read_keeps_the_job(self) -> None:
+        """The lead's ruling on review N4: a git error reading the head keeps the job."""
+        mine = self.queued("--", "true mine")
+        c2 = self.commit(self.fix, {"app.py": "print(22)\n"})
+        tree = self.git(self.fix, "rev-parse", f"{c2}^{{tree}}")
+        objects = Path(self.git(self.fix, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "objects"
+        (objects / tree[:2] / tree[2:]).unlink()
+        with self.tool() as (tool, c):
+            job = tool.jobs.load_job(self.root / "jobs" / mine)
+            self.assertEqual(tool.jobcmds.done_with(job, (c.ident, "fix"), c, {(c.ident, "fix"): set()}), "")
 
     def test_a_running_job_is_never_cancelled(self) -> None:
         hold = self.root / "hold"
@@ -210,6 +379,15 @@ class Landing(CampaignCase):
         after = self.submit(self.home, *landed, "--", "true after landing")
         self.submit(self.home, *landed, "--", "true one more")
         self.assertEqual(self.job(after)["state"], "queued", "a job asked for after landing was cancelled")
+
+    def test_a_recorded_landing_cancels_the_quests_queued_jobs(self) -> None:
+        """The lead's ruling on review N3: `land --record` retires after the landing is saved."""
+        leftover = self.submit(self.ship, "--quest", "ship", "--after", self.gate, "--", "true leftover")
+        head = self.git(self.ship, "rev-parse", "HEAD")
+        self.git(self.home, "merge", "-q", "--no-ff", "-m", "by hand", head)
+        r = self.ok(self.home, "land", "ship", "--record", head, "--reason", "merged by hand")
+        self.assert_cancelled(leftover, "quest landed")
+        self.assertIn(f"ship: recorded {head[:12]}", r.out)
 
     def tearDown(self) -> None:
         self.go.touch()

@@ -294,8 +294,9 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
             state.get("state") in ("queued", "running", "done")
             and not state.get("slimmed")
             and reusable(spec, old, build)
+            and (jid := handed(old, spec))
         ):
-            return handed(old, spec), True
+            return jid, True
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
@@ -321,11 +322,17 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
 
 
 def handed(old: Json, spec: Json) -> str:
-    """OLD's id, handed to SPEC's submit; a pending OLD records SPEC's quest when it is another (`ask`)."""
+    """OLD's id, handed to SPEC's submit, or "" when it is being cancelled. A pending OLD first records
+    SPEC's quest when it is another (`ask`), then is read again: `retire` claims, then reads the
+    askers, so one of the two sees the other."""
     asker = (spec.get("campaign") or "", spec.get("quest") or "")
     own = (old["spec"].get("campaign") or "", old["spec"].get("quest") or "")
-    if old["state"].get("state") in ("queued", "running") and asker != own:
-        ask(old["id"], *asker)
+    if old["state"].get("state") in ("queued", "running"):
+        if asker != own:
+            ask(old["id"], *asker)
+        now = read_json(old["dir"] / "state.json") or {}
+        if now.get("retiring") or now.get("state") not in ("queued", "running", "done"):
+            return ""
     return str(old["id"])
 
 

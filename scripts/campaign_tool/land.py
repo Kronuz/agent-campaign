@@ -335,7 +335,6 @@ def cmd_land(a: argparse.Namespace) -> int:
             )
             if final:
                 p["status"] = "landed"
-                retire(c, [(c.ident, a.id)])
             if final and not same_repo(repo, c.home):
                 land_journals(c, a.id)
             kept = clean_quest(c, a.id, keep=True) if final and not a.keep else []
@@ -350,6 +349,10 @@ def cmd_land(a: argparse.Namespace) -> int:
             )
             for item in kept:
                 print(f"kept {item} (`campaign clean {a.id}` once resolved)")
+            for warning in (
+                after_landing("cancelling its queued jobs", lambda: retire(c, [(c.ident, a.id)])) if final else []
+            ):
+                print(f"campaign: warning: {a.id} recorded, but {warning}", file=sys.stderr)
             if opened:
                 print(opened)
             return 0

@@ -225,14 +225,24 @@ def ask(jid: str, campaign: str, quest: str) -> None:
         atomic_write(path, asker)
 
 
-def askers(job: Json) -> list[tuple[str, str]]:
-    """The (campaign, quest) of each submit `ask` recorded for JOB, beside its own submitter's."""
+def askers(job: Json) -> list[tuple[str, str]] | None:
+    """The (campaign, quest) of each submit `ask` recorded for JOB, beside its own submitter's; None
+    when a record cannot be read (no askers/ is none)."""
     out: list[tuple[str, str]] = []
-    with contextlib.suppress(OSError):
-        for f in sorted((job["dir"] / "askers").iterdir()):
-            with contextlib.suppress(OSError, ValueError):
-                campaign, quest = json.loads(f.read_text())
-                out.append((str(campaign), str(quest)))
+    try:
+        names = sorted(x for x in (job["dir"] / "askers").iterdir() if not x.name.startswith("."))  # .tmp: in flight
+    except FileNotFoundError:
+        return out
+    except OSError:
+        return None
+    for f in names:
+        try:
+            pair = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return None
+        if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
+            return None
+        out.append((pair[0], pair[1]))
     return out
 
 
@@ -551,14 +561,28 @@ def fails_without_shown(code: int, log: Path | None) -> str:
     return log_lines(log)[2] or f"the test crashed: {crash(code)}"
 
 
-def claim(job: Json) -> bool:
+def claim(job: Json, retiring: bool = False) -> bool:
+    """Takes queued JOB, once. RETIRING marks a claim to cancel it, which `unclaim` may undo; a submit
+    handed the job then queues its own (`reuse.handed`)."""
     try:
         (job["dir"] / "claim").mkdir()
     except FileExistsError:
         return False
     (job["dir"] / "heartbeat").touch()
-    write_json(job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST})
+    mark = {"retiring": True} if retiring else {}
+    write_json(
+        job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST, **mark}
+    )
     return True
+
+
+def unclaim(job: Json) -> None:
+    """Returns JOB, claimed RETIRING, to the queued state it was claimed from."""
+    write_json(job["dir"] / "state.json", job["state"])
+    with contextlib.suppress(FileNotFoundError):
+        (job["dir"] / "heartbeat").unlink()
+    with contextlib.suppress(FileNotFoundError):
+        (job["dir"] / "claim").rmdir()
 
 
 def slot_of(spec: Json) -> str:

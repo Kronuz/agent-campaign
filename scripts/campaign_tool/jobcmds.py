@@ -49,7 +49,9 @@ from .evidence import (
     mutant_head,
     mutant_moved,
     outside_roots,
+    own_line,
     own_quest,
+    ran_at,
     rerun_aim,
     rerun_asker,
     rerun_line,
@@ -72,10 +74,11 @@ from .jobs import (
     slot_code,
     slot_of,
     tag,
+    unclaim,
 )
 from .journals import journal_text
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
-from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
+from .repo import ancestor, changed, code_tree, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
 from .reuse import placed_at, raced, replaces, submit
 from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
 from .runner import ensure_worker, reap, spawn
@@ -730,20 +733,32 @@ def done_with(job: Json, asker: Asker, c: Campaign | None, cited: dict[Asker, se
             )
         if commit == head or not ancestor(repo, commit, head) or main_code(repo, commit, head, p):
             return ""
-        return "" if placed_at(spec, head, merged=True, files=p["files"]) else f"{pid}'s head moved to {head[:12]}"
+        then = ran_at(repo, own_line(repo, spec, p, head) if own else head, int(float(spec.get("submitted") or 0)))
+        if then and then != commit and ancestor(repo, commit, then) and not placed(spec, then, p):
+            return ""  # queued behind the head on purpose: an A/B side, a bisect step, a reviewed commit
+        return "" if placed(spec, head, p) else f"{pid}'s head moved to {head[:12]}"
     return ""
+
+
+def placed(spec: Json, commit: str, quest: Json) -> bool:
+    """`placed_at` for a queued job; a code tree git cannot read raises, so the job is kept."""
+    code_tree(Path(spec["repo"]), commit)
+    return placed_at(spec, commit, merged=True, files=quest["files"])
 
 
 def superseded(job: Json, c: Campaign | None, cited: dict[Asker, set[str]], newer: Sequence[Json] = ()) -> str:
     """Why queued quest JOB is of no use to anyone, or "": every quest that asked for it (its own,
     each it is tagged for, each a reuse handed it to) is done with it (`done_with`). A job with no
-    quest, and a deferred landing check, never is. The reason names the job of NEWER that replaces
-    it (`replaces`), when one does."""
-    spec = job["spec"]
-    if job["state"].get("state") != "queued" or not spec.get("quest") or DEFERRED_CHECK.match(spec.get("what", "")):
+    quest, a --long job and a deferred landing check never are. The reason names the job of NEWER that replaces
+    it (`replaces`), when one does. A --long job is deferred like a landing check; a job whose askers
+    cannot be read is kept."""
+    spec, others = job["spec"], askers(job)
+    if job["state"].get("state") != "queued" or not spec.get("quest") or others is None:
+        return ""
+    if spec.get("long") or DEFERRED_CHECK.match(spec.get("what", "")):
         return ""
     tagged = [(t["campaign"], t["quest"]) for t in job.get("tags", [])]
-    reasons = [done_with(job, a, c, cited) for a in dict.fromkeys([own_quest(spec, c), *tagged, *askers(job)])]
+    reasons = [done_with(job, a, c, cited) for a in dict.fromkeys([own_quest(spec, c), *tagged, *others])]
     if not all(reasons):
         return ""
     by = [n["id"] for n in newer if replaces(job, n)]
@@ -751,16 +766,19 @@ def superseded(job: Json, c: Campaign | None, cited: dict[Asker, set[str]], newe
 
 
 def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str] = ()) -> list[tuple[str, str]]:
-    """Cancels the queued jobs of QUESTS that are `superseded`, NEWER (the jobs just queued) aside, each
-    with its reason on its record; one a kept pending job runs --after is kept. Prints each and the
+    """Cancels C's own queued jobs of QUESTS that are `superseded`, NEWER (the jobs just queued) aside,
+    each with its reason on its record; one a kept pending job runs --after is kept. Each is judged
+    again once claimed, so an asker recorded meanwhile (`reuse.handed`) keeps it. Prints each and the
     count, and returns (job, reason) per cancel. Running jobs finish: their result may serve reuse."""
     jobs = all_jobs()
     fresh = [j for j in jobs if j["id"] in newer]
     cited: dict[Asker, set[str]] = {}
     found: dict[str, str] = {}
+    ident = c.ident if c is not None else ""
     for j in jobs:
         mine = {own_quest(j["spec"], c), *((t["campaign"], t["quest"]) for t in j.get("tags", []))}
-        swept = j["id"] not in newer and j["state"].get("state") == "queued" and mine & set(quests)
+        swept = ident and j["spec"].get("campaign") == ident and j["id"] not in newer
+        swept = swept and j["state"].get("state") == "queued" and mine & set(quests)
         if swept and (why := superseded(j, c, cited, fresh)):
             found[j["id"]] = why
     pending = [j for j in jobs if j["state"].get("state") not in TERMINAL]
@@ -773,12 +791,22 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
                     print(f"kept {x}: {w['id']} waits on it", file=sys.stderr)
                     kept = True
     done: list[tuple[str, str]] = []
-    for jid, why in found.items():
-        j = load_job(jobs_dir() / jid)
-        if j["state"].get("state") == "queued" and claim(j):
-            finish(load_job(j["dir"]), -1, "cancelled", note=why)
-            done.append((jid, why))
-            print(f"superseded {jid} ({j['spec'].get('what', '')[:60]}): cancelled, {why}", file=sys.stderr)
+    waited: set[str] = set()  # what a job kept below waits on
+    for jid in sorted(found, reverse=True):  # a waiter, queued later, before the jobs it waits on
+        why, j = found[jid], load_job(jobs_dir() / jid)
+        if jid in waited or j["state"].get("state") != "queued" or not claim(j, retiring=True):
+            waited.update(j["spec"].get("after", []))
+            if jid in waited:
+                print(f"kept {jid}: a job kept meanwhile waits on it", file=sys.stderr)
+            continue
+        if not superseded({**load_job(j["dir"]), "state": j["state"]}, c, cited, fresh):  # an asker since
+            unclaim(j)
+            waited.update(j["spec"].get("after", []))
+            print(f"kept {jid}: asked for while it was judged", file=sys.stderr)
+            continue
+        finish(load_job(j["dir"]), -1, "cancelled", note=why)
+        done.append((jid, why))
+        print(f"superseded {jid} ({j['spec'].get('what', '')[:60]}): cancelled, {why}", file=sys.stderr)
     if done:
         print(f"campaign: cancelled {plural(len(done), 'queued job')} no quest can use any more", file=sys.stderr)
     return done
