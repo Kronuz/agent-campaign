@@ -265,8 +265,8 @@ class Shapes(unittest.TestCase):
         self.assertEqual(self.verdicts([(1, "FAIL: t1\nFAILED: [code=1] CMakeFiles/check\n")]), [True])
 
     def test_a_summary_of_none_or_a_macro_call_is_no_failure(self) -> None:
-        """F21, F22: `FAIL: 0`, `failed: none`, `  failed:  0` and a `FAIL()` macro's source line show no
-        failed test; a check that compares 0 does."""
+        """F21, F22, F26: `FAIL: 0`, `failed: none`, `  failed:  0` and a `FAIL()` macro's source line show
+        no failed test; a FAIL line that goes on to say what failed does."""
         none = [
             (1, "PASS: 12\nFAIL: 0\nerror: upload refused\n"),
             (1, "FAILED: 0\n"),
@@ -277,7 +277,14 @@ class Shapes(unittest.TestCase):
             (1, '  if (x) {\n    FAIL() << "x";\n  }\n'),
         ]
         self.assertEqual(self.verdicts(none), [False] * len(none))
-        some = [(1, "FAIL: 0 != 1\n"), (1, "failed: 0.5 s over the bound\n"), (1, "FAIL: 3\n")]
+        some = [
+            (1, "FAIL: 0 != 1\n"),
+            (1, "failed: 0.5 s over the bound\n"),
+            (1, "FAIL: 3\n"),
+            (1, "FAIL: none of the 3 replicas answered\n"),  # F26: a FAIL line saying what failed
+            (1, "FAIL: 0 bytes read back\n"),
+            (1, "FAILED: 0 of 3 replicas agree\n"),
+        ]
         self.assertEqual(self.verdicts(some), [True] * len(some))
 
     def test_colored_doctest_and_runner_shapes_count(self) -> None:

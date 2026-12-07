@@ -418,7 +418,7 @@ NOT_A_TEST = re.compile(  # a line that reads like a failed test and never is on
             # package, Ant's and Bazel's build
             rb"^\s*FAILED: (?:\[code=\d+\] \S|\S*(?:/|\.(?:o|obj|a|so|dylib|dll|lib|exe|pch|gch)\b))",
             rb"\[(?:build|setup) failed\]\s*$|^\s*BUILD FAILED\b|^\s*FAILED: Build did NOT complete",
-            rb"^\s*(?:FAIL|FAILED|failed): +(?:0|none)\b(?!\s*[!=<>]|\.\d)",  # a summary of no failure
+            rb"^\s*(?:FAIL|FAILED|failed): +(?:0|none)\s*$",  # a summary of no failure: nothing follows it
         )
     )
 )
