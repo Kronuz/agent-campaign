@@ -266,7 +266,7 @@ class Batches(unittest.TestCase):
             if j["spec"]["level"] != "exclusive":
                 continue
             st, afters = j["state"], (float(by[x]["state"]["ended"]) for x in j["spec"]["after"] if x in by)
-            due = max(float(j["spec"]["submitted"]), *afters) + 2 * self.module.SHORT_RUN * 60
+            due = max([float(j["spec"]["submitted"]), *afters]) + 2 * self.module.SHORT_RUN * 60
             ceiling = max([due, float(st.get("build", {}).get("ended", 0)), *(b for a, b in runs if a <= due < b)])
             s = float(st["started"])
             others = sum(max(0.0, min(b, s) - max(a, ceiling)) for a, b in holds if a != s)
