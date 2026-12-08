@@ -85,7 +85,10 @@ def parser() -> argparse.ArgumentParser:
         "ci_later=WORKFLOW,... workflows. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
         "directory name), its build plus tests, gate a quest `new` gives no check. peers=NAME=URL,... names "
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
-        "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100).",
+        "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
+        "release=MILESTONE,... names the release: `status` leads with it, a quest in flight with commits when it is "
+        "set finishes, and `start` refuses any other quest outside the release milestones without --off-release "
+        "REASON (release= clears it).",
     )
     p.add_argument("assignments", nargs="*", metavar="KEY[=VALUE]", help="settings to read or set")
     p.set_defaults(fn=cmd_config)
@@ -172,6 +175,11 @@ def parser() -> argparse.ArgumentParser:
         metavar="REASON",
         help="needed to lower the risk, remove a lens, or remove (printed), change, defer or narrow a check: recorded, voids acceptances",
     )
+    p.add_argument(
+        "--off-release",
+        metavar="REASON",
+        help="with a release set, resume an after-release quest anyway (status=active or review on a parked one): recorded",
+    )
     p.set_defaults(fn=cmd_set)
 
     p = command(
@@ -184,6 +192,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--task", metavar="TASK", help="a parallel writer inside the quest, branched from it")
     p.add_argument("--files", metavar="GLOBS", help="the task's files (default: the quest's)")
     p.add_argument("--force", metavar="REASON", help="start before its needs landed, or over an overlapping file set")
+    p.add_argument(
+        "--off-release",
+        metavar="REASON",
+        help="with a release set, start an after-release quest anyway: the reason is recorded with the quest",
+    )
     p.set_defaults(fn=cmd_start)
 
     p = command(

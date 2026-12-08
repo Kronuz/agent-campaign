@@ -31,7 +31,7 @@ from .core import (
 from .disk import DISK_WARN_GB
 from .evidence import unparsed_criteria
 from .jobs import load_job
-from .journals import journal_worktree
+from .journals import journal_worktree, plan_milestones
 from .leads import tell_dependents, tell_peers, unlocks
 from .mail import notify
 from .repo import has_ref, main_branch, main_checkout, merge_base, rev, same_repo, toplevel
@@ -51,9 +51,11 @@ from .state import (
     follow,
     gates,
     lens_floor,
+    off_release,
     overlap,
     parse_check,
     placed,
+    record_scopes,
     refuse_dead,
     register,
     starved,
@@ -89,6 +91,7 @@ def cmd_init(a: argparse.Namespace) -> int:
 
 
 CONFIG = ("ci", "ci_later", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
+READABLE = (*CONFIG, "release")  # release shows in the listing only while one is set
 
 
 def cmd_config(a: argparse.Namespace) -> int:
@@ -96,9 +99,9 @@ def cmd_config(a: argparse.Namespace) -> int:
     keys = [x for x in a.assignments if "=" not in x]
     if keys and len(keys) < len(a.assignments):
         die("give either KEYs to read or KEY=VALUE assignments")
-    unknown = [k for k in keys if k not in CONFIG and not k.startswith("suite.")]
+    unknown = [k for k in keys if k not in READABLE and not k.startswith("suite.")]
     if unknown:
-        die(f"no setting {', '.join(unknown)}; the settings are {', '.join(CONFIG)}")
+        die(f"no setting {', '.join(unknown)}; the settings are {', '.join(READABLE)}")
     if not a.assignments or keys:
         c = find_campaign(Path.cwd())
     else:
@@ -116,6 +119,17 @@ def cmd_config(a: argparse.Namespace) -> int:
                 elif key.startswith("suite.") and NAME_RE.fullmatch(key[6:]) and sep:
                     c.state.setdefault("suites", {})[key[6:]] = value
                     c.state["suites"] = {k: v for k, v in c.state["suites"].items() if v}
+                elif key == "release" and sep:
+                    release = csv(value)
+                    known = {m["name"] for m in plan_milestones(c)} | {
+                        q.get("milestone", "") for q in c.quests.values()
+                    }
+                    if missing := [m for m in release if m not in known]:
+                        die(f"release={','.join(missing)}: no such milestone in PLAN.md or any quest's milestone")
+                    c.state.pop("release", None)
+                    if release:
+                        c.state["release"] = release
+                    record_scopes(c)  # the quests in flight now finish; the rest wait for the release
                 elif key == "tested_docs" and sep:
                     c.state["tested_docs"] = csv(value)
                 elif key == "env" and sep and all(re.fullmatch(r"[A-Za-z_]\w*=\S*", x) for x in csv(value)):
@@ -132,11 +146,12 @@ def cmd_config(a: argparse.Namespace) -> int:
                 else:
                     die(
                         "campaign config takes ci=github|'', ci_later=WORKFLOW,..., suite[.REPO]=CMD, peers=NAME=URL,..., "
-                        f"outbox=REMOTE, disk_warn=GIB|'', tested_docs=GLOB,..., pin_check=CMD and env=NAME=VALUE,..., not {item!r}"
+                        f"outbox=REMOTE, disk_warn=GIB|'', tested_docs=GLOB,..., pin_check=CMD, env=NAME=VALUE,... and "
+                        f"release=MILESTONE,..., not {item!r}"
                     )
             c.save("campaign: config " + " ".join(a.assignments))
     suites = {f"suite.{k}": v for k, v in c.state.get("suites", {}).items()}
-    for key in keys or [*CONFIG, *suites]:
+    for key in keys or [*CONFIG, *suites, *(["release"] if c.state.get("release") else [])]:
         value = suites.get(key) or c.state.get(key, DISK_WARN_GB if key == "disk_warn" else "") or ""
         text = ",".join(value) if isinstance(value, list) else f"{value:g}" if isinstance(value, float) else str(value)
         print(text if keys else f"{key}={text}")
@@ -294,6 +309,7 @@ def cmd_set(a: argparse.Namespace) -> int:
         if "status=dropped" not in a.assignments and (why := unparsed_criteria(c, a.id, filled=False)):
             die(why)
         waited, was, waiting = blockers(c), p["status"], dependents(c, a.id)
+        resumed = False
         held, crossed = clashes(c, a.id), cross_overlaps(c, a.id)  # overlaps it had: narrowing never refuses
         before = {k: json.loads(json.dumps(p[k])) for k in ("risk", "lenses", "checks")}
         for item in a.assignments:
@@ -303,6 +319,9 @@ def cmd_set(a: argparse.Namespace) -> int:
             if key == "status":
                 if value not in SET_STATUS.get(p["status"], ()):
                     die(f"{a.id}: {p['status']} cannot become {value} by set (start and land do that)")
+                if was == "blocked" and value in ("active", "review"):
+                    off_release(c, a.id, a.off_release)
+                    resumed = True
                 p["status"] = value
             elif key in ("needs", "after", "provides", "consumes", "files", "lenses", "until"):
                 p[key] = csv(value)
@@ -373,6 +392,8 @@ def cmd_set(a: argparse.Namespace) -> int:
             )
         elif a.weaken:
             die("--weaken: nothing here weakens the quest")
+        if a.off_release and not resumed:
+            die("--off-release: nothing here resumes a quest (status=active or status=review on a parked one)")
         if p.get("into") and p["status"] != "dropped":
             die("into= names the quest a drop folds into: set it with status=dropped")
         if p.get("into", "none") != "none" and follow(c, p["into"])[1] is None:
@@ -442,6 +463,7 @@ def cmd_start(a: argparse.Namespace) -> int:
         else:
             if p["status"] not in ("planned", "blocked"):
                 die(f"{a.id} is {p['status']}")
+            off_release(c, a.id, a.off_release)
             if why := unparsed_criteria(c, a.id):
                 die(why)
             unmet = [d for d in p["needs"] if not c.met(d)]

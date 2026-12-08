@@ -16,7 +16,7 @@ from .jobs import all_jobs, job_summary
 from .journals import MAP_RANK, journal_text, journals_at, milestone_groups, next_step
 from .repo import frozen, has_ref, main_branch, on_commits, rev, warm_repos
 from .reviews import verdict
-from .state import branches
+from .state import branches, scope_of
 
 
 def acceptance(acc: Json, now: str) -> str:
@@ -95,6 +95,7 @@ def quest_map(c: Campaign, pid: str, jobs: list[Json]) -> Json:
         "status": p["status"],
         "reason": p.get("reason", ""),
         "milestone": p.get("milestone", ""),
+        **({"scope": scope, "off_release": p.get("off_release", "")} if (scope := scope_of(c, p)) else {}),
         "needs": [d for d in p["needs"] if not c.met(d)],
         "landed": {
             "at": final[-1]["at"],
@@ -243,6 +244,8 @@ def map_text(c: Campaign, only: str = "", color: bool = False) -> str:
 
         if q["outcome"]:
             note("Outcome", q["outcome"])
+        if q.get("scope"):
+            note("Scope", q["scope"] + (f" (started anyway: {q['off_release']})" if q["off_release"] else ""))
         if done or q["result"]:
             result = q["result"] if full else first_paragraph(q["result"])
             note("Result", result.replace("\n", "\n    ") if result else "not written")
