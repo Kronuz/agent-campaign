@@ -188,7 +188,7 @@ class Admission(unittest.TestCase):
                 old = self.ended(self.job(3, "strict", "d", NOW - 9000, 180, commit="c0ffee", slot="s"), NOW - 3700)
                 waited = self.job(10, "light", "d", NOW - 7200, 300, priority=1, **spec)
                 before = self.built(2, "d", NOW - 8000, "t")
-                after = self.built(4, "e", NOW - 3000, "u")
+                after = self.built(4, "d", NOW - 3000, "u")  # of its campaign: the turn's count orders by submit
                 turn = self.turn(NOW - 600)
                 seen, turns = self.run_plan([drain, old, waited, before, after], turn, until=NOW + 1800)
                 self.assertEqual({t.get("for") for t in turns}, {"drain turn"})

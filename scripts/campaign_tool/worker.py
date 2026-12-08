@@ -545,7 +545,9 @@ def plan(
     whatever its length, and the drain waits for it; work ready after R starts only if expected to end by
     max(D, E), E the expected end of the work running (from D, by E). So a drain takes its hold by
     max(D, the end of the work ready before it), after the due drains ahead of it in drain order, plus what
-    work overruns its expectation by; and a light job waits at most for the drains ready before it."""
+    work overruns its expectation by, plus the batch cap: after BATCH_JOBS drains back to back, the light
+    work one tick starts goes first whatever its readiness; and a light job waits at most for the drains
+    ready before it."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
     pending = [  # the drains not yet admitted to their hold
         j
