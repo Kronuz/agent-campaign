@@ -20,6 +20,24 @@ import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
 from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
 
+# the staged replay at agent-campaign:2f50e15 (job 261208-032903-56bfc9), by tick (s): makespan, total
+# light wait, and the longest a due exclusive drain waited past its ceiling (minutes)
+BASE_REPLAY = {
+    2: (812.6, 39667, 135.7),
+    3: (820.2, 41408, 135.7),
+    5: (845.9, 40481, 171.6),
+    8: (844.9, 41617, 169.8),
+    10: (845.8, 41612, 184.9),
+    15: (863.0, 49676, 182.9),
+    20: (860.7, 51837, 159.0),
+    25: (875.8, 53046, 183.1),
+    30: (874.5, 52723, 179.2),
+    40: (903.3, 66288, 194.3),
+    50: (927.5, 76150, 187.6),
+    60: (913.0, 72100, 177.8),
+}
+BASE_HEAVY = 297.2  # heavy hold minutes, the same at every tick
+
 
 class Batches(unittest.TestCase):
     """One drain of light work serves the ready heavy jobs back to back, up to BATCH_JOBS jobs or
@@ -159,19 +177,24 @@ class Batches(unittest.TestCase):
 
     def test_builds_leave_the_heavy_slot_in_a_replayed_queue(self) -> None:
         """The same queue with its 18 heavy jobs' builds (94 of 391 heavy minutes) as light work: heavy
-        holds shrink by exactly the builds and light work keeps its full slots meanwhile, so light jobs
-        wait less (p50 91.6 to 71.5 minutes) and use more (44.8% to 48.7%), at 28 drains in the 12 hours
-        against 26: a drain admitted only once no light job runs leaves less for staging to win here, and a
-        due drain's build claimed after the batch before it counts as light work between drains. At this
-        one tick (30 s) the bounds are a tripwire for a gross change, not a measure: across twelve ticks
-        from 2 to 60 s staging adds 1.9 drains on average, and all four bounds hold at 7 of the 12 (5 of
-        12 before this quest), as measured at agent-campaign:cf4a503 (jobs 261130-230841-e6cdf7 and
-        261130-230843-e0425b)."""
+        holds shrink by exactly the builds."""
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
-        self.assertLess(after["light_wait"], 0.8 * before["light_wait"])
-        self.assertGreater(after["light_use"], before["light_use"])
-        self.assertLessEqual(round(12 * (after["drains"] - before["drains"])), 2)  # drains an hour, 12 hours
+
+    def test_a_replayed_queue_keeps_the_admission_bounds_across_ticks(self) -> None:
+        """The staged replay at twelve ticks (2-60 s) keeps what plan's admission promises, against the plan
+        before the readiness order (BASE_REPLAY): the queue ends no later, heavy slots are held no longer,
+        light work waits at most 1.25x as long in total, and a due exclusive drain waits past its ceiling
+        (its due, the end of the work running then, its build's end), less the other heavy holds in that
+        wait, no longer than at base. What remains of that wait is the batch cap's yield and work that
+        overruns its expectation, which the replay does not record."""
+        for tick, (makespan, light, excess) in BASE_REPLAY.items():
+            with self.subTest(tick=tick):
+                got = self.replay(tick=tick)
+                self.assertLessEqual(got["makespan"], makespan)
+                self.assertLessEqual(got["heavy"], BASE_HEAVY + 0.1)
+                self.assertLessEqual(got["light_total"], 1.25 * light)
+                self.assertLessEqual(got["drain_excess"], excess)
 
     def replay(self, staged: bool = True, tick: float = 30.0) -> dict[str, float]:
         """The host's queue run through plan, tick by tick: drains an hour, heavy hold minutes, heavy and
@@ -235,6 +258,20 @@ class Batches(unittest.TestCase):
             held[v["spec"]["level"]] += (b - a) / 60
         hours = float(queue["hours"])
 
+        by = {j["id"]: j for j in done}
+        runs = [(a, b) for _, a, b in self.module.spans(done, base + t)]
+        holds = [(a, b) for v, a, b in self.module.spans(done, base + t) if v["spec"]["level"] in self.module.HEAVY]
+        excess = [0.0]
+        for j in done:  # strict jobs split cores here: the exclusive ones drain
+            if j["spec"]["level"] != "exclusive":
+                continue
+            st, afters = j["state"], (float(by[x]["state"]["ended"]) for x in j["spec"]["after"] if x in by)
+            due = max(float(j["spec"]["submitted"]), *afters) + 2 * self.module.SHORT_RUN * 60
+            ceiling = max([due, float(st.get("build", {}).get("ended", 0)), *(b for a, b in runs if a <= due < b)])
+            s = float(st["started"])
+            others = sum(max(0.0, min(b, s) - max(a, ceiling)) for a, b in holds if a != s)
+            excess.append(max(0.0, s - ceiling - others) / 60)
+
         def p50(heavy: bool) -> float:
             return statistics.median(
                 waited[j["id"]] for j in done if (j["spec"]["level"] in self.module.HEAVY) == heavy
@@ -246,6 +283,9 @@ class Batches(unittest.TestCase):
             "heavy_wait": p50(True),
             "light_wait": p50(False),
             "light_use": held["light"] / (self.module.light_slots() * t / 60),
+            "makespan": t / 60,
+            "light_total": sum(waited[j["id"]] for j in done if j["spec"]["level"] == "light"),
+            "drain_excess": max(excess),
         }
 
 
