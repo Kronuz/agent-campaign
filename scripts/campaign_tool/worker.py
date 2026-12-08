@@ -859,13 +859,14 @@ def plan(
 DEFERRED_CHECK = re.compile(r"\S+ deferred check \S+ at ")  # `land` and `verify --deferred` queue them
 
 
-def done_with(job: Json, asker: Asker, cited: dict[Asker, set[str]]) -> str:
-    """Why quest ASKER can no longer use queued JOB, or "" while it may, or when nothing tells: no
-    quest, a quest no campaign here holds, or one not started. A landed quest is done with what it
-    queued before its landing; a live one with a job its current Evidence rows do not cite whose
-    result cannot count at its head: by evidence's rule for a fails-without job (`mutant_moved`),
-    else its code, on the head's own line, short of main's code (`main_code`, a reference), and not
-    carried to the head (`placed_at`). CITED caches each quest's cited jobs."""
+def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) -> str:
+    """Why quest ASKER, whose latest ask for queued JOB was at AT, can no longer use it, or "" while it
+    may, or when nothing tells: no quest, a quest no campaign here holds, or one not started. A landed
+    quest is done with what it asked for before its landing; a live one with a job its current
+    Evidence rows do not cite whose result cannot count at its head: by evidence's rule for a
+    fails-without job (`mutant_moved`), else its code, on the head's own line, short of main's code
+    (`main_code`, a reference), not behind the head the line had at AT, and not carried to the head
+    (`placed_at`). CITED caches each quest's cited jobs."""
     ident, pid = asker
     h = campaign_at(ident, None) if pid else None
     if h is None or pid not in h.quests:
@@ -874,7 +875,7 @@ def done_with(job: Json, asker: Asker, cited: dict[Asker, set[str]]) -> str:
     with contextlib.suppress(CampaignError, OSError, KeyError, ValueError):
         if p["status"] == "landed":
             final = [x.get("recorded") or x["at"] for x in p.get("landed", []) if x.get("final")]
-            return "quest landed" if final and float(spec.get("submitted") or 0) < stamp_time(final[-1]) else ""
+            return "quest landed" if final and at < stamp_time(final[-1]) else ""
         if p["status"] not in ("active", "review", "blocked") or not spec.get("commit"):
             return ""
         if asker not in cited:
@@ -896,7 +897,7 @@ def done_with(job: Json, asker: Asker, cited: dict[Asker, set[str]]) -> str:
             )
         if commit == head or not ancestor(repo, commit, head) or main_code(repo, commit, head, p):
             return ""
-        then = ran_at(repo, own_line(repo, spec, p, head) if own else head, int(float(spec.get("submitted") or 0)))
+        then = ran_at(repo, own_line(repo, spec, p, head) if own else head, int(at))
         if then and then != commit and ancestor(repo, commit, then) and not placed(spec, then, p):
             return ""  # queued behind the head on purpose: an A/B side, a bisect step, a reviewed commit
         return "" if placed(spec, head, p) else f"{pid}'s head moved to {head[:12]}"
@@ -909,14 +910,18 @@ def placed(spec: Json, commit: str, quest: Json) -> bool:
     return placed_at(spec, commit, merged=True, files=quest["files"])
 
 
-def asked_by(job: Json) -> list[Asker] | None:
-    """Every quest that asked for JOB: its own, each it is tagged for, each a reuse handed it to
-    (`askers`); None when that record cannot be read."""
-    others = askers(job)
-    if others is None:
+def asked_by(job: Json) -> dict[Asker, float] | None:
+    """Every quest that asked for JOB, its own first, with the time of its latest ask: its submission,
+    else the latest a reuse handed it (`askers`); a quest it is tagged for at least its submission.
+    None when that record cannot be read."""
+    asks = askers(job)
+    if asks is None:
         return None
-    tagged = [(t["campaign"], t["quest"]) for t in job.get("tags", [])]
-    return list(dict.fromkeys([own_quest(job["spec"], None), *tagged, *others]))
+    first = float(job["spec"].get("submitted") or 0)
+    who = {own_quest(job["spec"], None): first}
+    for t in job.get("tags", []):
+        who.setdefault((t["campaign"], t["quest"]), first)
+    return {**who, **asks}
 
 
 def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] = ()) -> str:
@@ -930,7 +935,7 @@ def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] =
     if spec.get("long") or DEFERRED_CHECK.match(spec.get("what", "")):
         return ""
     who = asked_by(job)
-    reasons = [done_with(job, a, cited) for a in who or []]
+    reasons = [done_with(job, a, at, cited) for a, at in (who or {}).items()]
     if not reasons or not all(reasons):
         return ""
     if reasons[0] == "quest landed":
@@ -951,16 +956,17 @@ def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] =
 
 
 def watched(job: Json, quests: dict[tuple[str, str, str], str]) -> str:
-    """What can turn a verdict on queued JOB, as one string: its askers and, for each, its quest's
-    record (status, landings, files) and head; "" when its askers cannot be read. QUESTS caches each
-    quest's part for the tick. An Evidence row is not watched: a kept job stays kept until one of
-    these moves."""
+    """What can turn a verdict on queued JOB, as one string: its askers with their latest asks and, for
+    each, its quest's record (status, landings, files) and head; "" when its askers cannot be read.
+    QUESTS caches each quest's part for the tick. An Evidence row is not watched: a kept job stays
+    kept until one of these moves."""
     who = asked_by(job)
     if who is None:
         return ""
-    parts: list[str] = []
+    own = next(iter(who))
+    parts = [json.dumps([[*a, at] for a, at in who.items()])]
     for ident, pid in who:
-        spec = job["spec"] if (ident, pid) == who[0] else {**job["spec"], "quest": pid, "task": ""}
+        spec = job["spec"] if (ident, pid) == own else {**job["spec"], "quest": pid, "task": ""}
         k = (ident, pid, str(spec.get("task") or ""))
         if k not in quests:
             h = campaign_at(ident, None) if pid else None
@@ -1010,7 +1016,8 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     cancelled = 0
     fresh: dict[Asker, set[str]] = {}
     waited: set[str] = set()  # what a job kept below waits on
-    for jid in sorted(found, reverse=True):  # a waiter, queued later, before the jobs it waits on
+    # a waiter, submitted after what it waits on, comes first: a keep below keeps that too
+    for jid in sorted(found, key=lambda x: float(queued[x]["spec"].get("submitted") or 0), reverse=True):
         j = load_job(queued[jid]["dir"])  # as it is now: a requeue restores this state
         who = askers(j)
         why = "" if jid in waited else superseded(j, fresh, jobs)

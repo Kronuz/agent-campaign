@@ -13,7 +13,7 @@ import re
 import signal
 import time
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -54,14 +54,18 @@ class Superseded(CampaignCase):
         return sha
 
     def run_cli(self, cwd: Path, *args: str, timeout: float = 120) -> Result:
-        """The tool; a job it queued in a second before the newest commit's date is dated in that
-        second, as it was queued after that commit."""
+        """The tool; a job it queued, or an ask it recorded (`jobs.ask`), in a second before the newest
+        commit's date is dated in that second, as it came after that commit."""
         jobs = self.root / "jobs"
         before = {d.name for d in jobs.glob("*")}
+        asks = {f: f.read_text() for f in jobs.glob("*/askers/[!.]*")}
         r = super().run_cli(cwd, *args, timeout=timeout)
         for d in sorted(jobs.glob("*")):
             if d.name not in before and (d / "spec.json").exists() and self.submitted(d.name) < self.dated:
                 self.queued_at(d.name, self.dated + 0.5)
+        for f in jobs.glob("*/askers/[!.]*"):
+            if asks.get(f) != (text := f.read_text()) and (rec := json.loads(text))[2] < self.dated:
+                f.write_text(json.dumps([*rec[:2], self.dated + 0.5]))
         return r
 
     def staged(self, files: dict[str, str]) -> str:
@@ -194,6 +198,104 @@ class Superseded(CampaignCase):
         c3 = self.commit(self.fix, {"app.py": "print(3)\n"}, "round 3")
         self.assert_cancelled(at_head, f"fix's head moved to {c3[:12]}")
 
+    def behind(self, queue: Callable[[], str]) -> str:
+        """The job QUEUE queues for fix at round 1's commit while that is the head; the head then moves
+        to round 2 before a tick sees it."""
+        x = queue()
+        self.worker_ticked()
+        self.stop_worker()
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        return x
+
+    def side(self) -> str:
+        return self.queued("--commit", self.c1, "--what", "A/B: round 1 side", "--", "python3 app.py")
+
+    def test_a_reask_behind_the_head_after_it_moved_is_kept(self) -> None:
+        """Review R7-1: the quest asks again, on purpose, at round 1's commit (an A/B side) for the job
+        queued there while it was the head. The ask, handed the queued job, is judged from its own
+        time, as a fresh job would be."""
+        x = self.behind(self.side)
+        self.assertEqual(self.side(), x)
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_a_reask_kept_by_a_row_stays_once_the_row_goes(self) -> None:
+        """Review R7-1, with no race: the job is cited while the quest asks for it again behind its
+        head; the next round drops the row, and the ask still keeps it."""
+        x = self.side()
+        rel = ".campaign/demo/journal/fix.md"
+        plain = (self.fix / rel).read_text()
+        cited = re.sub(r"^## Evidence\n", f"## Evidence\n\n| A1 | {x} |\n", plain, flags=re.M)
+        self.commit(self.fix, {"app.py": "print(22)\n", rel: cited}, "round 2")
+        self.worker_ticked()
+        self.assert_queued(x)
+        self.assertEqual(self.side(), x)
+        self.commit(self.fix, {"app.py": "print(3)\n", rel: plain}, "round 3")
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_a_rerun_behind_the_head_is_an_ask(self) -> None:
+        x = self.behind(self.side)
+        self.assertIn(f"{x} (reused)", self.ok(self.fix, "job", "rerun", "--commit", self.c1, x).out)
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_a_verify_behind_the_head_is_an_ask(self) -> None:
+        def verify(*args: str) -> str:
+            out = self.ok(self.home, "verify", "fix", *args).out
+            return next(x.split()[1] for x in out.splitlines() if x.startswith("unit"))
+
+        self.stop_worker()
+        self.env["CAMPAIGN_LIGHT_JOBS"] = "1"  # the gate holds the one slot: the check waits
+        x = self.behind(verify)
+        self.assertEqual(verify("--commit", self.c1), x)
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_a_reviewers_run_at_the_reviewed_commit_is_an_ask(self) -> None:
+        """A reviewer runs the quest's command at the commit it reviews, from the home."""
+        x = self.behind(self.side)
+        review = ("--quest", "fix", "--commit", self.c1, "--after", self.gate, "--what", "review: round 1")
+        self.assertEqual(self.submit(self.home, *review, "--", "python3 app.py"), x)
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_a_waiter_kept_as_it_is_cancelled_keeps_what_it_waits_on(self) -> None:
+        """Review R7-3: the cancels take a waiter before the job it waits on by submission, as ids of
+        one second sort by their random suffix. W, after X, is cited between the tick's verdicts and
+        its cancels; W's id sorts below X's."""
+        t = self.queued("--", "true template")
+        self.stop_worker()
+        spec = json.loads((self.root / "jobs" / t / "spec.json").read_text())
+        x, w = f"{t[:14]}fffff0", f"{t[:14]}00000f"
+        for jid, after, later in ((x, "", 0.1), (w, x, 0.2)):
+            d = self.root / "jobs" / jid
+            d.mkdir()
+            own = {
+                "cmd": f"true {jid}",
+                "after": [*spec["after"], *after.split()],
+                "submitted": spec["submitted"] + later,
+            }
+            (d / "spec.json").write_text(json.dumps({**spec, **own}))
+            (d / "state.json").write_text(json.dumps({"state": "queued", "attempt": 1}))
+        c2 = self.commit(self.fix, {"app.py": "print(22)\n"})
+        journal = self.fix / ".campaign/demo/journal/fix.md"
+        judged: list[str] = []
+        with self.tool() as (tool, _c):
+            real = tool.worker.superseded
+
+            def cite(job: dict[str, Any], *a: Any, **k: Any) -> str:
+                if job["id"] in judged and w not in journal.read_text():  # the cancels began
+                    row = f"## Evidence\n\n| A1 | {w} |\n"
+                    journal.write_text(re.sub(r"^## Evidence\n", row, journal.read_text(), flags=re.M))
+                judged.append(job["id"])
+                return str(real(job, *a, **k))
+
+            with mock.patch.object(tool.worker, "superseded", cite):
+                self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), {}), 1)
+        self.assert_cancelled(t, f"fix's head moved to {c2[:12]}")
+        self.assert_queued(w, x)
+
     def test_a_kept_verdict_is_judged_again_only_once_what_it_watched_moves(self) -> None:
         """A tick with nothing moved judges nothing and reads no journal; a head move judges again."""
         probe = self.queued("--for", "A1", "--", "python3 app.py")
@@ -312,7 +414,7 @@ class Superseded(CampaignCase):
         mine = self.shared()
         files = list((self.root / "jobs" / mine / "askers").iterdir())
         self.commit(self.fix, {"app.py": "print(22)\n"})
-        for text in ['["', '{"campaign": "demo"}', '["demo", "other", "extra"]']:
+        for text in ['["', '{"campaign": "demo"}', '["demo", "other"]', '["demo", "other", "extra"]']:
             for f in files:
                 f.write_text(text)
             self.worker_ticked()  # the worker never raises on it
@@ -354,7 +456,8 @@ class Superseded(CampaignCase):
         (objects / tree[:2] / tree[2:]).unlink()
         with self.tool() as (tool, c):
             job = tool.jobs.load_job(self.root / "jobs" / mine)
-            self.assertEqual(tool.worker.done_with(job, (c.ident, "fix"), {(c.ident, "fix"): set()}), "")
+            at = float(job["spec"]["submitted"])
+            self.assertEqual(tool.worker.done_with(job, (c.ident, "fix"), at, {(c.ident, "fix"): set()}), "")
         self.worker_ticked()
         self.assert_queued(mine)
 

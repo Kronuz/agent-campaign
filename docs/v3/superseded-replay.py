@@ -206,12 +206,12 @@ def main() -> int:
     judge = worker.done_with
     verdicts: dict[tuple[Any, ...], str] = {}
 
-    def done_with(job: Json, who: tuple[str, str], cited: dict[Any, set[str]]) -> str:
+    def done_with(job: Json, who: tuple[str, str], at: float, cited: dict[Any, set[str]]) -> str:
         """`done_with`, once per job, asker, head and landed state: nothing else it reads moves."""
         q = quests.quest(*who) if who[1] else None
-        key = (job["id"], who, quests.head(*who, now[0]) if q else "", q and quests.landed_at(q) <= now[0])
+        key = (job["id"], who, at, quests.head(*who, now[0]) if q else "", q and quests.landed_at(q) <= now[0])
         if key not in verdicts:
-            verdicts[key] = judge(job, who, cited)
+            verdicts[key] = judge(job, who, at, cited)
         return verdicts[key]
 
     def campaign(ident: str, c: Any) -> Any:
@@ -226,7 +226,7 @@ def main() -> int:
         mock.patch.object(worker, "journal_text", journal),
         mock.patch.object(worker, "campaign_at", campaign),
         mock.patch.object(worker, "branches", lambda h, pid: [(pid, "", "", "")]),
-        mock.patch.object(worker, "askers", lambda job: []),
+        mock.patch.object(worker, "askers", lambda job: {}),
         mock.patch.object(worker, "done_with", done_with),
     ):
         for n, (t, _kind, ident, pid, jid) in enumerate(events):

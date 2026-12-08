@@ -217,18 +217,17 @@ def tag(jid: str, campaign: str, quest: str, ids: list[str], fails_without: bool
 
 
 def ask(jid: str, campaign: str, quest: str) -> None:
-    """Records that a submit by QUEST of CAMPAIGN ("" for none) was handed pending job JID, queued for
-    another: a reused job serves every submitter (`askers`). One file per asker, so none is lost."""
+    """Records that a submit by QUEST of CAMPAIGN ("" for none) was handed pending job JID, and when:
+    a reused job serves every submitter (`askers`). One file per asker, holding its latest ask."""
     asker = json.dumps([campaign, quest])
     path = jobs_dir() / jid / "askers" / hashlib.sha256(asker.encode()).hexdigest()[:16]
-    if not path.exists():
-        atomic_write(path, asker)
+    atomic_write(path, json.dumps([campaign, quest, time.time()]))
 
 
-def askers(job: Json) -> list[tuple[str, str]] | None:
-    """The (campaign, quest) of each submit `ask` recorded for JOB, beside its own submitter's; None
-    when a record cannot be read (no askers/ is none)."""
-    out: list[tuple[str, str]] = []
+def askers(job: Json) -> dict[tuple[str, str], float] | None:
+    """The latest ask (`ask`) of each (campaign, quest) handed JOB, its own submitter's included once
+    it asked again; None when a record cannot be read (no askers/ is none)."""
+    out: dict[tuple[str, str], float] = {}
     try:
         names = sorted(x for x in (job["dir"] / "askers").iterdir() if not x.name.startswith("."))  # .tmp: in flight
     except FileNotFoundError:
@@ -237,12 +236,18 @@ def askers(job: Json) -> list[tuple[str, str]] | None:
         return None
     for f in names:
         try:
-            pair = json.loads(f.read_text())
+            rec = json.loads(f.read_text())
         except (OSError, ValueError):
             return None
-        if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
+        if not (
+            isinstance(rec, list)
+            and len(rec) == 3
+            and all(isinstance(x, str) for x in rec[:2])
+            and isinstance(rec[2], (int, float))
+            and not isinstance(rec[2], bool)
+        ):
             return None
-        out.append((pair[0], pair[1]))
+        out[(rec[0], rec[1])] = float(rec[2])
     return out
 
 
