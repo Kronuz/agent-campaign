@@ -20,23 +20,25 @@ import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
 from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
 
-# the staged replay at agent-campaign:2f50e15 (job 261208-032903-56bfc9), by tick (s): makespan, total
-# light wait, and the longest a due exclusive drain waited past its ceiling (minutes)
-BASE_REPLAY = {
-    2: (812.6, 39667, 135.7),
-    3: (820.2, 41408, 135.7),
-    5: (845.9, 40481, 171.6),
-    8: (844.9, 41617, 169.8),
-    10: (845.8, 41612, 184.9),
-    15: (863.0, 49676, 182.9),
-    20: (860.7, 51837, 159.0),
-    25: (875.8, 53046, 183.1),
-    30: (874.5, 52723, 179.2),
-    40: (903.3, 66288, 194.3),
-    50: (927.5, 76150, 187.6),
-    60: (913.0, 72100, 177.8),
+# the staged replay by tick (s), unrounded: base's makespan and total light wait (minutes) at
+# agent-campaign:2f50e15 (job 261208-032903-56bfc9), and the longest a due exclusive drain waits past
+# its ceiling at the readiness order (agent-campaign:7e9ec94, job 261208-054923-c38ac2)
+REPLAY_BOUNDS = {
+    2: (812.6, 39667.226666649185, 34.92833333412806),
+    3: (820.2, 41407.59333331585, 34.97833333412806),
+    5: (845.9166666666666, 40480.65999998252, 35.17833333412806),
+    8: (844.9333333333333, 41617.40333331426, 35.42833333412806),
+    10: (845.8333333333334, 41611.65999998251, 35.7616666674614),
+    15: (863.0, 49676.24333331585, 36.17833333412806),
+    20: (860.6666666666666, 51836.736666647594, 36.09500000079473),
+    25: (875.8333333333334, 53045.65333331426, 37.07500000397364),
+    30: (874.5, 52722.99333331585, 37.28000000317891),
+    40: (903.3333333333334, 66288.32666664918, 35.946666669845584),
+    50: (927.5, 76150.06999998093, 82.32666666905085),
+    60: (913.0, 72099.99333331586, 82.49333333571752),
 }
-BASE_HEAVY = 297.2  # heavy hold minutes, the same at every tick
+BASE_HEAVY = 297.2350000023842  # heavy hold minutes at base, the same at every tick
+EXCESS_MARGIN = 1.25  # a drain's wait past its ceiling may grow 25% over the readiness order's own
 
 
 class Batches(unittest.TestCase):
@@ -177,9 +179,12 @@ class Batches(unittest.TestCase):
 
     def test_builds_leave_the_heavy_slot_in_a_replayed_queue(self) -> None:
         """The same queue with its 18 heavy jobs' builds (94 of 391 heavy minutes) as light work: heavy
-        holds shrink by exactly the builds."""
+        holds shrink by exactly the builds, and light work keeps its full slots meanwhile, so light jobs
+        wait less (p50 124.3 to 97.1 minutes at agent-campaign:7e9ec94) and use more (49.2% to 51.5%)."""
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
+        self.assertLess(after["light_wait"], 0.8 * before["light_wait"])
+        self.assertGreater(after["light_use"], before["light_use"])
 
     def test_a_replayed_queue_keeps_the_admission_bounds_at_a_2_s_tick(self) -> None:
         self.keeps_the_admission_bounds((2,))
@@ -196,19 +201,21 @@ class Batches(unittest.TestCase):
     def keeps_the_admission_bounds(self, ticks: tuple[int, ...]) -> None:
         """The staged replay at TICKS (twelve across the tests, 2-60 s; split so each stays
         well within the runner's timeout) keeps what plan's admission promises, against the plan
-        before the readiness order (BASE_REPLAY): the queue ends no later, heavy slots are held no longer,
+        before the readiness order (REPLAY_BOUNDS): the queue ends no later, heavy slots are held no longer,
         light work waits at most 1.25x as long in total, and a due exclusive drain waits past its ceiling
         (its due, the end of the work running then, its build's end), less the other heavy holds in that
-        wait, no longer than at base. What remains of that wait is the batch cap's yield and work that
-        overruns its expectation, which the replay does not record."""
+        wait, at most EXCESS_MARGIN times the readiness order's own measure. What remains of that wait is
+        the batch cap's yield and work that overruns its expectation, which the replay does not record;
+        the rounds before the final rule (agent-campaign:115b01c, 76dad2c) waited 61-125 minutes there,
+        twice the readiness order's 35-37 at ticks 2-40."""
         for tick in ticks:
-            makespan, light, excess = BASE_REPLAY[tick]
+            makespan, light, excess = REPLAY_BOUNDS[tick]
             with self.subTest(tick=tick):
                 got = self.replay(tick=float(tick))
                 self.assertLessEqual(got["makespan"], makespan)
-                self.assertLessEqual(got["heavy"], BASE_HEAVY + 0.1)
+                self.assertLessEqual(got["heavy"], BASE_HEAVY)
                 self.assertLessEqual(got["light_total"], 1.25 * light)
-                self.assertLessEqual(got["drain_excess"], excess)
+                self.assertLessEqual(got["drain_excess"], EXCESS_MARGIN * excess)
 
     def replay(self, staged: bool = True, tick: float = 30.0) -> dict[str, float]:
         """The host's queue run through plan, tick by tick: drains an hour, heavy hold minutes, heavy and

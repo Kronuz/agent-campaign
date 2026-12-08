@@ -229,16 +229,16 @@ class Bound(unittest.TestCase):
         self.assertLessEqual(hold, due + turn + TICK, f"held {hold - NOW:+.0f} s, first due {due - NOW:+.0f} s")
         self.assertGreaterEqual(hold, seen[stream[0]["id"]].get("ended", float("inf")), "the due drain waited")
 
-    def test_a_full_batchs_yield_starts_no_light_work_past_a_drain_turn(self) -> None:
+    def test_a_full_batchs_yield_starts_no_light_work_past_two_hours(self) -> None:
         """Correctness R1: eight overdue 3-minute drains and a 600-minute soak queued after them. The full
         batch's yield after the sixth drain lets light work go first only if it ends within YIELD_SECONDS
         (2 h) of the running work's end: the soak waits, and every drain takes its hold within the first
-        drain's hold plus the eight drains' runs, a turn (DRAIN_TURN) and a tick each."""
+        drain's hold plus the eight drains' runs, YIELD_SECONDS and a tick each."""
         drains = [self.job(n, "exclusive", "d", NOW - 3000 + n, 3) for n in range(1, 9)]
         soak = self.job(50, "light", "s", NOW - 60, 600)
         seen, _ = simulate(self.module, [*drains, soak], {}, (NOW, NOW + 3600 * 12))
         holds = [seen[d["id"]].get("hold", float("inf")) for d in drains]
-        bound = holds[0] + 8 * 180 + 3600 + 9 * TICK  # DRAIN_TURN, CAMPAIGN_DRAIN_TURN's default
+        bound = holds[0] + 8 * 180 + 2 * 3600 + 9 * TICK  # YIELD_SECONDS
         self.assertLessEqual(max(holds), bound, f"drain holds {[round((h - NOW) / 60, 1) for h in holds]} min")
         self.assertGreaterEqual(seen[soak["id"]].get("hold", float("inf")), seen[drains[-1]["id"]]["ended"])
 
