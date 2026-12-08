@@ -542,20 +542,15 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
         if not job["spec"].get("commit"):
             return f"{jid} is unversioned"
         spec = job["spec"]
-        pins: list[str] = []  # the refs that pin the quest's code, for a job that ran in another repository
-        if repo is not None and not same_repo(Path(spec["repo"]), repo) and not (pins := quest_refs(spec, repo)):
+        views = [job] if repo is None else code_views(job, repo)
+        if not views:
             return f"{jid} ran in {spec['repo']}, not the quest's repository"
         if spec.get("fails_without"):  # through a ref, the ref's commit is the mutant
-            alone: dict[str, Json] = {}
-            views = [{**job, "spec": {**spec, **spec["refs"][k], "refs": alone}} for k in pins] or [job]
             held = fails_without_met(job) and any(mutant_holds(v, commits, quest) for v in views)
             return "" if held else stale_mutant(views[0], commits, quest)
-        files = (quest or {}).get("files")
         for commit in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                twin = (
-                    pinned_twin(spec, pins, commit, files) if pins else job_at(spec, commit, merged=True, files=files)
-                )
+                twin = twin_at(spec, repo, commit, (quest or {}).get("files"))
                 if twin and twin["state"].get("state") == "done":
                     return ""
         why = raced(job)
@@ -564,13 +559,28 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
     return problem
 
 
-def pinned_twin(spec: Json, pins: Collection[str], commit: str, files: Sequence[str] | None) -> Json | None:
-    """The job with SPEC's identity whose refs PINS hold the quest's code at COMMIT, or at the nearest
-    ancestor whose evidence carries there (`carried_ancestors`), as `job_at` finds a same-repo job."""
-    repo = Path(spec["refs"][next(iter(pins))]["repo"])
+def code_views(job: Json, repo: Path) -> list[Json]:
+    """JOB as the quest's code in REPO sees it: itself when it ran there, else one job per ref that pins
+    REPO, running at the ref's repository and commit (a fails-without job's mutant); none when it has
+    no such ref."""
+    spec = job["spec"]
+    if same_repo(Path(spec.get("repo") or "/"), repo):
+        return [job]
+    return [{**job, "spec": {**spec, **spec["refs"][k], "refs": dict[str, Json]()}} for k in quest_refs(spec, repo)]
+
+
+def twin_at(spec: Json, repo: Path | None, commit: str, files: Sequence[str] | None) -> Json | None:
+    """The job with SPEC's identity at COMMIT's code, or at the nearest ancestor whose evidence carries
+    there (`job_at`). For a job that ran outside REPO, its refs into REPO move to that commit (the job's
+    own commit stays) and the ancestors are REPO's."""
+    pins: list[str] = [] if repo is None or same_repo(Path(spec["repo"]), repo) else quest_refs(spec, repo)
+    if not pins:
+        return job_at(spec, commit, merged=True, files=files)
     scope = quest_globs(spec) if files is None else files
-    carried = [k for k, _, _ in carried_ancestors(repo, commit, spec, tested_docs(spec), merged=True, files=scope)]
-    for k in [commit, *carried]:
+    carried = carried_ancestors(
+        Path(spec["refs"][pins[0]]["repo"]), commit, spec, tested_docs(spec), merged=True, files=scope
+    )
+    for k in [commit, *(x for x, _, _ in carried)]:
         refs = {n: {**r, "commit": k} if n in pins else r for n, r in spec["refs"].items()}
         twin = job_with_key({**spec, "refs": refs})
         if twin is not None and twin["state"].get("state") == "done":
@@ -974,11 +984,11 @@ def tagged_row(
     passed: list[str] = [named["evidence"]] if named and named["met"] else []
     why: list[str] = []
     for j in entry["runs"].values():
-        mine = same_repo(Path(j["spec"].get("repo") or "/"), repo)
+        mine = bool(code_views(j, repo))
         twin = None
         for k in commits if mine else []:
             with contextlib.suppress(CampaignError, KeyError):
-                found = job_at(j["spec"], k, merged=True, files=(quest or {}).get("files"))
+                found = twin_at(j["spec"], repo, k, (quest or {}).get("files"))
                 twin = twin or (found if found and found["state"].get("state") == "done" else None)
         state = j["state"].get("state")
         if twin is not None:
@@ -989,9 +999,10 @@ def tagged_row(
             why.append(f"{j['id']} raced: {raced(j)}")
         else:
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
-    fails = [j["id"] for j in entry["fails"] if fails_without_met(j) and mutant_holds(j, commits, quest)]
+    views = {j["id"]: code_views(j, repo) or [j] for j in entry["fails"]}
+    fails = [i for i, v in views.items() if fails_without_met(v[0]) and any(mutant_holds(x, commits, quest) for x in v)]
     if entry["fails"] and not fails:
-        why += [stale_mutant(j, commits, quest) for j in entry["fails"]]
+        why += [stale_mutant(v[0], commits, quest) for v in views.values()]
     text = ", ".join(passed) + (f"; fails without: {', '.join(fails)}" if fails else "")
     met = bool(passed) and (bool(fails) or not entry["fails"])
     return {"journal": "jobs", "evidence": text or "none passed", "met": met, "why": [] if met else why}

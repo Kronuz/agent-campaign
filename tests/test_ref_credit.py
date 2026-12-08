@@ -6,6 +6,7 @@ strata's tests with `--ref journal=PATH@COMMIT`."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -159,3 +160,24 @@ class RefMutants(CampaignCase):
         jid = out.split()[0]
         self.assertEqual(self.job(jid)["state"], "failed", "the test passes with the fix: it shows no failure")
         self.assertIn(f"{jid} failed", self.problem(jid))
+
+    def met(self) -> bool:
+        return bool(re.search(r"(?m)^ +A1  met ", self.ok(self.home, "status", "fix").out))
+
+    def plain(self, commit: str) -> str:
+        """A tagged job of quest fix that runs in `other`, the quest's code at COMMIT by a ref."""
+        args = ("--sync", "--quest", "fix", "--for", "A1", "--repo", str(self.other))
+        pin = f"app={self.home}@{commit}"
+        other = self.git(self.other, "rev-parse", "HEAD")
+        return self.submit(self.home, *args, "--commit", other, "--ref", pin, "--", PRINTS_TWO)
+
+    def test_tagged_jobs_in_another_repository_meet_a_criterion_through_their_refs(self) -> None:
+        self.assertFalse(self.met())
+        self.plain(self.head)
+        self.assertTrue(self.met())
+        self.mutated(self.mutant)
+        self.assertTrue(self.met())
+        self.commit(self.work, {"app.py": "print(1 + 1)\nprint('tail')\n"})
+        self.assertFalse(self.met(), "the quest's code moved under both jobs")
+        self.plain(self.git(self.work, "rev-parse", "HEAD"))
+        self.assertFalse(self.met(), "the mutant reverts the lines that moved")
