@@ -51,16 +51,27 @@ only when the quest queues a job or lands: a commit alone cancels nothing.
 | running | finishes: its result may serve reuse | finishes | - | - | - |
 | ended | - | - | - | - | - |
 
-Each cancel claims the job with a `retiring` mark holding the retiring process's pid (as `job
-cancel` claims, so a worker cannot start it in between), then judges it again, askers and Evidence
-read afresh: an asker or a row recorded since its first verdict returns it to the queue (`unclaim`),
-and the jobs it runs after stay. Both writes, the cancel and the `unclaim`, happen only while
-`state.json` still holds that claim (`claim_holds`: the same claimed stamp and attempt), checked and
-written under the job's `reaping` lock, the one `reap` takes (`fenced`): no reaper takes the claim
-between the check and the write, and while a reaper holds the lock retire writes nothing. The claim
-is a claim like a runner's: retire beats its heartbeat while it judges (`runner.beating`), and the
-reaper takes back any claim whose heartbeat is stale, whoever holds it, as one unstarted attempt; a
-retire that died, stopped or hung then finds its claim gone, or the lock held, and leaves the job alone. A reuse
+Each cancel claims the job with a `retiring` mark holding the retiring process's identity (its
+pid, `boot` and start time, `pstart`, as `job cancel` claims, so a worker cannot start it in
+between), then judges it again, askers and Evidence read afresh: an asker or a row recorded since
+its first verdict returns it to the queue (`unclaim`), and the jobs it runs after stay. Both writes,
+the cancel and the `unclaim`, happen only while `state.json` still holds that claim (`claim_holds`:
+the same claimed stamp and attempt), checked and written under the job's `reaping` lock, the one
+`reap` takes (`fenced`): no reaper takes the claim between the check and the write, and while
+another holds the lock retire writes nothing. The claim is a claim like a runner's: retire beats its
+heartbeat while it judges (`runner.beating`); the reaper takes back a claim whose heartbeat is
+stale, and a lock older than the same stale limit, whoever holds them, as one unstarted attempt, and
+first kills the holder when it still runs (`stop_retire`, as it sweeps a live stale runner's
+session), so a stopped or hung retire never writes after it:
+
+| Holder of a claim to cancel \ the reaper's pass | its beat is fresh | its beat is stale, lock free | it holds the lock, under the stale limit | it holds the lock, past the stale limit |
+|---|---|---|---|---|
+| judging, running | left alone | - (it beats) | left alone (check and write are one step) | - |
+| stopped or hung, verified (pid, boot and start match) | - | killed, then the claim is requeued | left alone | killed, then the lock and the claim are taken |
+| dead, or its pid reused (the start differs) | - | the claim is requeued, nothing killed | - | the lock and the claim are taken, nothing killed |
+
+A holder the reaper cannot verify (no start recorded, another boot) reads as gone; its late write,
+if it ever runs, is still fenced by `claim_holds`. A reuse
 writes its asker first, then reads the job's state once any claim to cancel it with a fresh
 heartbeat settles (`settled`, at most 30 s): it is handed the job retire kept, and queues its own
 when retire cancelled it. Each side writes before it reads, so one of the two always sees the

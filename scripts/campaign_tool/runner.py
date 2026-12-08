@@ -43,6 +43,7 @@ from .core import (
     same_boot,
     sh,
     stamp,
+    started,
     write_json,
 )
 from .jobs import (
@@ -765,8 +766,26 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
+def stop_retire(st: Json) -> bool:
+    """Kills the retire that holds stale claim ST to cancel, while it still runs (its pid, on the boot
+    and with the start its claim recorded: a reused pid is another process), as a live stale runner
+    is swept: a retire stopped past its beat never writes after the reaper. Whether none runs now."""
+    pid = int(st.get("retiring") or 0)
+    if not pid or not st.get("pstart") or not same_boot(st.get("boot")) or started(pid) != st["pstart"]:
+        return True
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGKILL)
+    for _ in range(50):
+        if not alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def reap() -> None:
-    """Finds jobs whose runner died (crash, kill, reboot): records, requeues or interrupts them."""
+    """Finds jobs whose runner died (crash, kill, reboot): records, requeues or interrupts them. A
+    claim's holder that still runs past its stale beat is killed first, a runner's session or a
+    retire (`stop_retire`), and so is the holder of a lock older than the stale limit."""
     for job in all_jobs():
         d, st, spec = job["dir"], job["state"], job["spec"]
         if st.get("state") != "running":
@@ -780,10 +799,12 @@ def reap() -> None:
             lock.mkdir()
         except FileExistsError:
             held = mtime(lock)
-            if held is None or time.time() - held < 60:
-                continue  # another reaper holds it, or just finished
+            if held is None or time.time() - held < STALE:
+                continue  # another reaper or a retire holds it, or just finished
         _listed.clear()  # the job may change
         try:
+            if st.get("retiring") and not stop_retire(st):
+                continue  # it outlived SIGKILL: the next pass tries again
             if load_job(d)["state"] != st:
                 continue
             booted_here = same_boot(st.get("boot"))

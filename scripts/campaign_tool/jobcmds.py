@@ -772,8 +772,9 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
     each with its reason on its record; one a kept pending job runs --after is kept. Each is judged
     again once claimed (askers and Evidence read afresh), so an asker recorded meanwhile
     (`reuse.handed`) keeps it; both writes need the claim still retire's, checked and written under
-    the reaper's lock (`fenced`). Prints each and the count, and returns (job, reason) per cancel.
-    Running jobs finish: their result may serve reuse."""
+    the reaper's lock (`fenced`), which a reaper takes from a stale retire only once it killed it.
+    Prints each and the count, and returns (job, reason) per cancel. Running jobs finish: their
+    result may serve reuse."""
     jobs = all_jobs()
     fresh = [j for j in jobs if j["id"] in newer]
     cited: dict[Asker, set[str]] = {}
@@ -806,17 +807,15 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
         token = load_job(j["dir"])["state"]
         with beating(j["dir"] / "heartbeat", limit=4 * STALE):  # a claim like a runner's: stale, it is reaped
             again = superseded({**load_job(j["dir"]), "state": j["state"]}, c, {}, fresh)
-        with fenced(j, token) as ours:  # the reaper's lock: its check and write are one step
-            if ours and not again:  # an asker or a row since
+        with fenced(j, token) as barred:  # the reaper's lock: its check and write are one step
+            if not barred and not again:  # an asker or a row since
                 unclaim(j)
-            elif ours:
+            elif not barred:
                 finish(load_job(j["dir"]), -1, "cancelled", note=why)
-        if not ours or not again:  # a reaper took the claim, or holds it: it decides
+        if barred or not again:  # the reaper decides, or an asker keeps it
             waited.update(j["spec"].get("after", []))
-            kept = "kept" if ours else "left (a reaper took its claim)"
-            print(
-                f"{kept} {jid}: " + ("asked for while it was judged" if not again else "not cancelled"), file=sys.stderr
-            )
+            said = f"left {jid}: {barred}" if barred else f"kept {jid}: asked for while it was judged"
+            print(said, file=sys.stderr)
             continue
         done.append((jid, why))
         print(f"superseded {jid} ({j['spec'].get('what', '')[:60]}): cancelled, {why}", file=sys.stderr)

@@ -6,6 +6,7 @@ no quest, deferred landing checks and jobs another quest asked for are never can
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -74,14 +75,19 @@ class Superseded(CampaignCase):
         return r
 
     @contextlib.contextmanager
-    def tool(self) -> Iterator[tuple[Any, Any]]:
-        """The campaign tool, in this process, run from the home: (its module, the campaign)."""
+    def tool(self, *, known: bool = False) -> Iterator[tuple[Any, Any]]:
+        """The campaign tool, in this process, run from the home: (its module, the campaign). Its claims
+        to cancel record no start time unless KNOWN, so no reaper takes this process for a stale retire
+        to kill: such a holder reads as gone."""
         with mock.patch.dict(os.environ, dict(self.env, CAMPAIGN="demo"), clear=True):
             cwd = os.getcwd()
             os.chdir(self.home)
             try:
                 tool = campaign_module()
-                yield tool, tool.campaign.find_campaign(self.home)
+                with contextlib.ExitStack() as stack:
+                    if not known:
+                        stack.enter_context(mock.patch.object(tool.jobs, "started", lambda _pid: ""))
+                    yield tool, tool.campaign.find_campaign(self.home)
             finally:
                 os.chdir(cwd)
 
@@ -262,8 +268,8 @@ class Superseded(CampaignCase):
         kept job is handed, not twinned."""
 
         def keep(tool: Any, job: dict[str, Any], token: dict[str, Any]) -> None:
-            with tool.jobs.fenced(job, token) as ours:
-                self.assertTrue(ours)
+            with tool.jobs.fenced(job, token) as barred:
+                self.assertEqual(barred, "")
                 tool.jobs.unclaim(job)
 
         mine, theirs = self.handed_while_retiring(keep)
@@ -274,8 +280,8 @@ class Superseded(CampaignCase):
 
     def test_a_submit_handed_a_job_retire_cancels_queues_its_own(self) -> None:
         def cancel(tool: Any, job: dict[str, Any], token: dict[str, Any]) -> None:
-            with tool.jobs.fenced(job, token) as ours:
-                self.assertTrue(ours)
+            with tool.jobs.fenced(job, token) as barred:
+                self.assertEqual(barred, "")
                 tool.jobs.finish(tool.jobs.load_job(job["dir"]), -1, "cancelled", note="superseded")
 
         mine, theirs = self.handed_while_retiring(cancel)
@@ -335,9 +341,12 @@ class Superseded(CampaignCase):
         """Review R2a: a stopped retire's claim goes stale and is reaped; its late cancel is fenced."""
         mine = self.queued("--commit", self.c1, "--", "sleep 5; python3 app.py")
         self.commit(self.fix, {"app.py": "print(22)\n"})
-        done, seen = self.slow_retire(mine, ask=False, stopped=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            done, seen = self.slow_retire(mine, ask=False, stopped=True)
         self.assertEqual(done, [])
         self.assertEqual((seen["state"], seen["attempt"]), ("running", 2), seen)
+        self.assertIn(f"left {mine}: a reaper took its claim", err.getvalue())
         self.assert_ran_once(mine, 2)
 
     def test_a_slow_keep_never_requeues_a_job_a_worker_started(self) -> None:
@@ -423,44 +432,142 @@ class Superseded(CampaignCase):
             if job["id"] == mine and calls.count(mine) == 2:
                 lock.mkdir()
 
-        self.assertEqual(self.retire(reaping), [])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.retire(reaping), [])
         self.assertTrue(self.job(mine).get("retiring"), "retire wrote past a reaper's lock")
+        self.assertIn(f"left {mine}: its lock is held", err.getvalue())  # review R5-2: no reaper took it
         lock.rmdir()
         self.go.touch()
         self.assert_ran_once(mine, 2)
 
-    def held_by(self, jid: str, pid: int) -> None:
-        """JID claimed to cancel, as `retire` claims it, by a retire that then beat no more; PID holds it."""
+    def held_by(self, jid: str, p: subprocess.Popen[bytes], reused: bool = False) -> None:
+        """JID claimed to cancel, as `retire` claims it, by a retire that then beat no more: P, or, when
+        REUSED, a retire long gone whose pid P now has."""
         with self.tool() as (tool, _):
             self.assertTrue(tool.jobs.claim(tool.jobs.load_job(self.root / "jobs" / jid), retiring=True))
+            pstart = "Thu Jan  1 00:00:00 1970" if reused else tool.core.started(p.pid)
         path = self.root / "jobs" / jid / "state.json"
-        path.write_text(json.dumps({**json.loads(path.read_text()), "retiring": pid}))
+        path.write_text(json.dumps({**json.loads(path.read_text()), "retiring": p.pid, "pstart": pstart}))
 
-    def other_process(self, stop: bool) -> int:
+    def other_process(self, stop: bool) -> subprocess.Popen[bytes]:
         p = subprocess.Popen(["sleep", "300"])
         if stop:
             os.kill(p.pid, signal.SIGSTOP)
-        self.addCleanup(lambda: (os.kill(p.pid, signal.SIGKILL), p.wait()))
-        return p.pid
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        return p
 
     def test_a_dead_retire_whose_pid_was_reused_strands_nothing(self) -> None:
         """Review R3a: the claim's pid now runs another program; the stale claim is reaped and the job
-        runs (R3-2: as its second attempt)."""
+        runs (R3-2: as its second attempt). The program is not the holder, so it is never killed."""
         mine = self.queued("--commit", self.c1, "--", "true mine")
-        self.held_by(mine, self.other_process(stop=False))
+        other = self.other_process(stop=False)
+        self.held_by(mine, other, reused=True)
         self.go.touch()
         self.assert_ran_once(mine, 2)
+        self.assertIsNone(other.poll(), "the reaper killed a process that only reused the holder's pid")
 
     def test_a_stopped_retire_strands_nothing(self) -> None:
         """Review R3b: a stopped retire's claim is reaped and the job runs; a submit handed it waits at
         most until its heartbeat is stale."""
         self.started("other", files="docs/**")
         mine = self.queued("--commit", self.c1, "--", "python3 app.py")
-        self.held_by(mine, self.other_process(stop=True))
+        holder = self.other_process(stop=True)
+        self.held_by(mine, holder)
         t0 = time.time()
         self.queued("--quest", "other", "--commit", self.c1, "--", "python3 app.py", cwd="other")
         self.assertLess(time.time() - t0, STALE + 10, "the handed submit waited past the stale heartbeat")
         self.go.touch()
+        self.assert_ran_once(mine, 2)
+        self.assertEqual(holder.wait(5), -signal.SIGKILL, "the reaper took the claim of a stopped retire it left alive")
+
+    def stale(self, mine: str, *names: str) -> None:
+        """Ages MINE's NAMES (its heartbeat, its `reaping` lock) past the stale limit."""
+        for name in names:
+            old = time.time() - 1.5 * STALE
+            os.utime(self.root / "jobs" / mine / name, (old, old))
+
+    def test_a_lock_left_by_a_dead_retire_is_taken_after_the_stale_limit(self) -> None:
+        """Review R5-3: a retire that died holding the lock leaves it; the reaper takes it once it is a
+        stale limit old, the claim's, and the job runs."""
+        mine = self.queued("--commit", self.c1, "--", "true mine")
+        self.held_by(mine, self.other_process(stop=False), reused=True)
+        (self.root / "jobs" / mine / "reaping").mkdir()
+        self.stale(mine, "heartbeat", "reaping")
+        self.go.touch()
+        self.wait_until(lambda: self.job(mine)["state"] != "running" or self.job(mine).get("runner"), timeout=2 * STALE)
+        self.assert_ran_once(mine, 2)
+
+    def stopped_in_fence(self, mine: str, *, keep: bool) -> tuple[int, dict[str, Any], dict[str, Any]]:
+        """Review R5-1: fix's retire, in a child that stops itself (SIGSTOP) inside `fenced`, after its
+        check on MINE and before its write (KEEP: an asker appeared, so the write is the unclaim). With
+        its lock and beat aged past the stale limit, a reaper takes the job and a worker starts it; then
+        the child is continued. Returns the child's wait status, MINE's state once a worker started it,
+        and its state once the child ended."""
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with self.tool(known=True) as (tool, c):
+                    real_holds, real = tool.jobs.claim_holds, tool.jobcmds.superseded
+                    calls: list[str] = []
+
+                    def judged(job: dict[str, Any], *a: Any, **k: Any) -> str:
+                        calls.append(job["id"])
+                        if keep and job["id"] == mine and calls.count(mine) == 2:
+                            tool.jobs.ask(mine, c.ident, "other")
+                        return str(real(job, *a, **k))
+
+                    def holds(job: dict[str, Any], token: dict[str, Any]) -> bool:
+                        ok = bool(real_holds(job, token))
+                        if job["id"] == mine:
+                            os.kill(os.getpid(), signal.SIGSTOP)
+                        return ok
+
+                    with (
+                        mock.patch.object(tool.jobcmds, "superseded", judged),
+                        mock.patch.object(tool.jobs, "claim_holds", holds),
+                    ):
+                        tool.jobcmds.retire(c, [(c.ident, "fix")])
+            finally:
+                os._exit(0)
+
+        def end() -> None:
+            with contextlib.suppress(ProcessLookupError, ChildProcessError):
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+        self.addCleanup(end)
+        os.waitpid(pid, os.WUNTRACED)
+        self.stale(mine, "heartbeat", "reaping")
+        self.go.touch()
+        self.wait_until(lambda: bool(self.job(mine).get("runner")), timeout=6 * STALE)
+        seen = self.job(mine)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGCONT)
+        _, status = os.waitpid(pid, 0)
+        return status, seen, self.job(mine)
+
+    def test_a_retire_stopped_inside_its_fence_never_cancels_a_started_job(self) -> None:
+        """Review R5-1 (K2a): the reaper kills a stale retire it finds holding the lock before it takes
+        the lock, so the retire never cancels the attempt a worker started."""
+        mine = self.queued("--commit", self.c1, "--", "sleep 4; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        status, seen, after = self.stopped_in_fence(mine, keep=False)
+        self.assertEqual((seen["state"], seen["attempt"]), ("running", 2), seen)
+        self.assertNotEqual(after["state"], "cancelled", "the stopped retire cancelled a started job")
+        self.assertEqual(os.WTERMSIG(status) if os.WIFSIGNALED(status) else None, signal.SIGKILL)
+        self.assert_ran_once(mine, 2)
+
+    def test_a_retire_stopped_inside_its_fence_never_rewinds_a_started_job(self) -> None:
+        """Review R5-1 (K2b): the same on the keep path: the retire never unclaims the started attempt,
+        so no second runner starts it."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "sleep 4; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        status, seen, after = self.stopped_in_fence(mine, keep=True)
+        self.assertEqual((seen["state"], seen["attempt"]), ("running", 2), seen)
+        self.assertEqual(after.get("runner"), seen["runner"], f"the stopped retire rewound a started job: {after}")
+        self.assertEqual(os.WTERMSIG(status) if os.WIFSIGNALED(status) else None, signal.SIGKILL)
         self.assert_ran_once(mine, 2)
 
     def shared(self) -> str:

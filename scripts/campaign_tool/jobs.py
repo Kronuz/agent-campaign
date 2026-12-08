@@ -23,6 +23,7 @@ from .core import (
     CampaignError,
     Json,
     atomic_write,
+    boot_id,
     die,
     fingerprint,
     git,
@@ -30,6 +31,7 @@ from .core import (
     mtime,
     read_json,
     stamp,
+    started,
     write_json,
 )
 from .repo import _heads, _listed, code_tree, is_meta, on_commits
@@ -564,16 +566,17 @@ def fails_without_shown(code: int, log: Path | None) -> str:
 
 
 def claim(job: Json, retiring: bool = False) -> bool:
-    """Takes queued JOB, once. RETIRING claims it to cancel it (`retiring`: the holder's pid), a claim
-    like a runner's: its holder beats the heartbeat while it judges, and the reaper takes it back once
-    the beat is stale. `fenced` guards the cancel and `unclaim`, which may undo it, and a submit handed the
-    job waits for the verdict (`settled`)."""
+    """Takes queued JOB, once. RETIRING claims it to cancel it, a claim like a runner's: it records its
+    holder (`retiring`, its pid, with its `boot` and start, `pstart`), which beats the heartbeat while
+    it judges, and the reaper kills a live holder whose beat is stale before it takes the claim back.
+    `fenced` guards the cancel and `unclaim`, which may undo it, and a submit handed the job waits for
+    the verdict (`settled`)."""
     try:
         (job["dir"] / "claim").mkdir()
     except FileExistsError:
         return False
     (job["dir"] / "heartbeat").touch()
-    mark = {"retiring": os.getpid()} if retiring else {}
+    mark = {"retiring": os.getpid(), "boot": boot_id(), "pstart": started(os.getpid())} if retiring else {}
     write_json(
         job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST, **mark}
     )
@@ -586,18 +589,18 @@ def claim_holds(job: Json, token: Json) -> bool:
 
 
 @contextlib.contextmanager
-def fenced(job: Json, token: Json) -> Iterator[bool]:
+def fenced(job: Json, token: Json) -> Iterator[str]:
     """Holds JOB's `reaping` lock, the one `reap` takes, so no reaper takes the claim meanwhile, and
-    yields whether the claim is still TOKEN (`claim_holds`): the block writes only when it is. Yields
-    False while a reaper holds the lock."""
+    yields why the block may not write: "" while the claim is still TOKEN (`claim_holds`). A reaper
+    that finds the lock stale kills its holder first (`runner.reap`), so the block never writes late."""
     lock = job["dir"] / "reaping"
     try:
         lock.mkdir()
     except FileExistsError:
-        yield False
+        yield "its lock is held (a reaper, or one that died holding it)"
         return
     try:
-        yield claim_holds(job, token)
+        yield "" if claim_holds(job, token) else "a reaper took its claim"
     finally:
         shutil.rmtree(lock, ignore_errors=True)
 
