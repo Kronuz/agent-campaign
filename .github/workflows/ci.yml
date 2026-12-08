@@ -25,7 +25,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]  # ubuntu-latest (26.04) has no Python 3.9
         python: ['3.9', '3.14']
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45  # macOS runs the suite in 20-27 min
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
