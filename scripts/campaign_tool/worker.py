@@ -950,26 +950,25 @@ def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] =
     return reasons[0]
 
 
-def watched(job: Json, heads: dict[tuple[str, str, str], str]) -> str:
+def watched(job: Json, quests: dict[tuple[str, str, str], str]) -> str:
     """What can turn a verdict on queued JOB, as one string: its askers and, for each, its quest's
-    record (status, landings, files) and head; "" when its askers cannot be read. HEADS caches the
-    tick's heads. An Evidence row is not watched: a kept job stays kept until one of these moves."""
+    record (status, landings, files) and head; "" when its askers cannot be read. QUESTS caches each
+    quest's part for the tick. An Evidence row is not watched: a kept job stays kept until one of
+    these moves."""
     who = asked_by(job)
     if who is None:
         return ""
-    parts: list[Any] = []
+    parts: list[str] = []
     for ident, pid in who:
-        h = campaign_at(ident, None) if pid else None
-        p = h.quests.get(pid) if h is not None else None
-        if h is None or p is None:
-            parts.append([ident, pid])
-            continue
         spec = job["spec"] if (ident, pid) == who[0] else {**job["spec"], "quest": pid, "task": ""}
         k = (ident, pid, str(spec.get("task") or ""))
-        if k not in heads:
-            heads[k] = mutant_head(h, spec)
-        parts.append([ident, pid, heads[k], p])
-    return json.dumps(parts, sort_keys=True, default=str)
+        if k not in quests:
+            h = campaign_at(ident, None) if pid else None
+            p = h.quests.get(pid) if h is not None else None
+            seen = [ident, pid] if h is None or p is None else [ident, pid, mutant_head(h, spec), p]
+            quests[k] = json.dumps(seen, sort_keys=True, default=str)
+        parts.append(quests[k])
+    return "\n".join(parts)
 
 
 def requeue(job: Json, note: str) -> None:
@@ -988,14 +987,14 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     judges it afresh (Evidence read now), claims it as a skip does and finishes it at once; then reads
     its askers again, and one recorded since returns it to the queue: a submit handed it records its
     asker, then reads the state (`reuse.handed`), so one of the two sees the other."""
-    heads: dict[tuple[str, str, str], str] = {}
+    quests: dict[tuple[str, str, str], str] = {}
     cited: dict[Asker, set[str]] = {}
     queued = {j["id"]: j for j in jobs if j["state"].get("state") == "queued" and j["spec"].get("quest")}
     for jid in verdicts.keys() - queued.keys():
         del verdicts[jid]
     found: set[str] = set()
     for jid, j in queued.items():
-        key = watched(j, heads)
+        key = watched(j, quests)
         if not (key and jid in verdicts and verdicts[jid][0] == key):
             verdicts[jid] = (key, superseded(j, cited, jobs))
         if verdicts[jid][1]:
