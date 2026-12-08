@@ -295,6 +295,13 @@ def parser() -> argparse.ArgumentParser:
         help="after CHANGES, for each blocking finding: jobs that passed at the fixed code (repeat per finding)",
     )
     p.add_argument(
+        "--deferred",
+        action="append",
+        default=[],
+        metavar="FINDING=DECISION",
+        help="a blocking finding the owner moved to another quest or gate: DECISION is its id in PLAN.md's Decisions, which names the carrier",
+    )
+    p.add_argument(
         "--fix-scope",
         metavar="REASON",
         help="the fix changes files the review never saw; why they add no mechanism (else the reviewer reviews the fix)",

@@ -25,6 +25,7 @@ from .core import (
     jobs_dir,
     plural,
     section,
+    shared,
     table_cells,
     warm_fingerprint,
 )
@@ -78,10 +79,64 @@ def own_diffs(repo: Path, main_head: str, commit: str) -> dict[str, str]:
     return out
 
 
-def confirmations(repo: Path, commit: str, reviewed: str, *, table: list[Json], given: list[str]) -> dict[str, Json]:
+def plan_decision_rows(plan: Path) -> dict[str, str]:
+    """PLAN.md's Decisions table: id -> the text of its Decision column."""
+    out: dict[str, str] = {}
+    for row in section(plan.read_text(), "Decisions").splitlines():
+        cells = table_cells(row) if row.startswith("|") else []
+        if cells and cells[0] and cells[0].lower() != "id" and not set(cells[0]) <= set("-: "):
+            out[cells[0]] = cells[2] if len(cells) > 2 else " ".join(cells[1:])  # the Decision column
+    return out
+
+
+def deferrals(c: Campaign, pid: str, table: list[Json], given: list[str]) -> dict[str, Json]:
+    """`--deferred FINDING=DECISION`: each names a blocking finding the owner moved to the quest or gate
+    its PLAN.md decision names (`quest X`, `gate X`, or an existing quest's id). Refuses a decision not in
+    the Decisions table, one naming no carrier, and a finding that does not block."""
+    rows = shared(c.home / c.meta / "PLAN.md", plan_decision_rows) or {}
+    blocking = [f["id"] for f in table if f["blocking"]]
+    out: dict[str, Json] = {}
+    for item in given:
+        fid, sep, did = item.partition("=")
+        if not sep or not fid or not did:
+            die(f"--deferred FINDING=DECISION, not {item!r}")
+        if fid not in blocking:
+            die(f"{fid} is not a blocking finding in the review (blocking: {', '.join(blocking) or 'none'})")
+        if did not in rows:
+            die(f"{did} is not in PLAN.md's Decisions table: the owner's decision is recorded there first")
+        text = rows[did]
+        named = [(k.lower(), n.rstrip(".,;:-")) for k, n in CARRIER.findall(text)]
+        carriers = [f"gate {n}" for k, n in named if k == "gate"]
+        carriers += [f"quest {n}" for k, n in named if k == "quest" and n in c.quests and n != pid]
+        carriers += [
+            f"quest {q}" for q in c.quests if q != pid and re.search(rf"(?<![\w-]){re.escape(q)}(?![\w-])", text)
+        ]
+        carriers = list(dict.fromkeys(carriers))
+        if not carriers:
+            missing = [n for k, n in named if k == "quest" and n not in c.quests]
+            die(
+                f"{did} names quest {missing[0]}, which does not exist"
+                if missing
+                else f"{did} names no quest or gate that carries {fid}: PLAN.md's decision says where it goes"
+            )
+        out[fid] = {"decision": did, "carrier": carriers}
+    return out
+
+
+def confirmations(
+    repo: Path,
+    commit: str,
+    reviewed: str,
+    *,
+    table: list[Json],
+    given: list[str],
+    deferred: dict[str, Json] | None = None,
+) -> dict[str, Json]:
     """Each blocking finding of a CHANGES review with the jobs that confirm its fix: jobs of the quest's
     repository that passed at the accepted commit's code, named for that finding (`--confirm C1=J1,J2`).
-    Records whether a run of the same command failed at the reviewed code (the failure reproduced)."""
+    Records whether a run of the same command failed at the reviewed code (the failure reproduced). A
+    DEFERRED finding needs no job: the carrying quest or gate proves it, and the record keeps the deferral."""
+    deferred = deferred or {}
     kinds = {f["id"]: f["kind"] for f in table}
     named: dict[str, list[str]] = {}
     for item in given:
@@ -91,14 +146,19 @@ def confirmations(repo: Path, commit: str, reviewed: str, *, table: list[Json], 
         if fid not in kinds:
             die(f"no finding {fid} in the review (its findings: {', '.join(kinds) or 'none'})")
         named.setdefault(fid, []).extend(csv(jobs))
-    missing = [f["id"] for f in table if f["blocking"] and f["id"] not in named]
+    both = [fid for fid in named if fid in deferred]
+    if both:
+        die(f"{', '.join(both)}: confirmed and deferred; one or the other")
+    missing = [f["id"] for f in table if f["blocking"] and f["id"] not in named and f["id"] not in deferred]
     if missing:
         die(
             "; ".join(f"{fid} has no confirming job" for fid in missing)
             + ": the suite job passing its fix's test at the fixed commit, as --confirm FINDING=JOB"
         )
     problem = job_problem(repo, [commit])
-    out: dict[str, Json] = {}
+    out: dict[str, Json] = {
+        fid: {"kind": kinds[fid], "jobs": [], "reproduced": False, "deferred": d} for fid, d in deferred.items()
+    }
     for fid, jids in named.items():
         why = [w for w in map(problem, dict.fromkeys(jids)) if w]
         if why:
@@ -155,17 +215,47 @@ VERDICT = re.compile(r"^Verdict:\s*\**\s*(\S[^\n]*?)[\s*.]*$", re.M)
 REVIEWED = re.compile(r"^Commit:\s*\**\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b", re.M)  # sha or repo:sha
 
 
+ROUND = re.compile(r"^#+\s*Round\s+(\d+)\b", re.M | re.I)
+HEADING = re.compile(r"^#+\s", re.M)
+HEADED = re.compile(r"^##\s[^\n]*\(Commit:\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b[^\n]*$", re.M)  # `## X (Commit: sha)`
+CARRIER = re.compile(r"\b(quest|gate)\s+`?([\w][\w.-]*)", re.I)
+
+
 def review_path(c: Campaign, pid: str, lens: str) -> Path:
     return c.home / c.meta / "reviews" / f"{pid}-{lens}.md"
 
 
+def review_rounds(text: str) -> list[str]:
+    """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
+    carries `(Commit: X)`; a `Commit:` line right under such a heading is that round's own. `Round N`
+    headings must not descend (a repeat is allowed), else the file is refused: the form is never guessed."""
+    heads = [int(n) for n in ROUND.findall(text)]
+    if heads != sorted(heads):
+        die(
+            "review rounds are out of order: `## Round N` headings must ascend, each round after the older "
+            f"one (found {', '.join(map(str, heads))}); move the rounds into file order, newest last"
+        )
+    starts: list[tuple[int, bool]] = []  # (offset, a heading carrying its commit)
+    for m in sorted([*REVIEWED.finditer(text), *HEADED.finditer(text)], key=lambda x: x.start()):
+        heading = m.re is HEADED
+        if not heading and starts and starts[-1][1] and not HEADING.search(text, starts[-1][0] + 1, m.start()):
+            continue
+        starts.append((m.start(), heading))
+    return [text[o : starts[i + 1][0] if i + 1 < len(starts) else len(text)] for i, (o, _) in enumerate(starts)]
+
+
+def newest_round(text: str) -> str:
+    """The text of the review's newest round: the last in file order (see review_rounds)."""
+    found = review_rounds(text)
+    return found[-1] if found else text
+
+
 def read_review(text: str) -> Json:
     """A review file's verdict, the commit it reviewed, and its findings table: ID, blocking, kind.
-    An appended re-check counts: the last `Commit:` line starts the round that is read. A nit never
+    An appended re-check counts: the newest round is read (see newest_round). A nit never
     blocks, and a CHANGES whose findings all do not block is an APPROVE."""
-    rounds = list(REVIEWED.finditer(text))
-    text = text[rounds[-1].start() :] if rounds else text
-    verdict, reviewed = VERDICT.search(text), REVIEWED.search(text)
+    text = newest_round(text)
+    verdict, reviewed = VERDICT.search(text), REVIEWED.search(text) or HEADED.search(text)
     findings: list[Json] = []
     for row in (section(text, "Findings") or text).splitlines():
         cells = [x.strip("*`") for x in table_cells(row)] if row.startswith("|") else []
@@ -199,7 +289,10 @@ def verdict(c: Campaign, pid: str, lens: str) -> str:
     review = review_path(c, pid, lens)
     if not review.exists():
         return "none yet"
-    return read_review(review.read_text())["verdict"] or "no verdict"
+    try:
+        return read_review(review.read_text())["verdict"] or "no verdict"
+    except CampaignError:
+        return "rounds out of order"
 
 
 def review_step(said: str, pid: str, lens: str) -> str:

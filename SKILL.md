@@ -128,7 +128,8 @@ shrink a review or check, or trim a criterion to save quota.
   disabled switch). Never early: bytes on disk or the wire, public API, user-visible behavior, or
   the part the review exists for.
 - **Cross-repository work** is several quests (`--repo PATH`) ordered by `after`, with an
-  integration job that pins every repository's commit (`--ref NAME=PATH@REF`). Landing is ordered,
+  integration job that pins every repository's commit (`--ref NAME=PATH@REF`); a ref at the quest's
+  code credits that job to it (a fails-without job: its mutant). Landing is ordered,
   never atomic: each intermediate state must work. Its journal stays in the home
   (`campaign get ID journal`), so the other repository holds only code and docs.
 - **Messages:** an agent with a finding for a quest it is not working on, in any campaign on the

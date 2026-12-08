@@ -82,19 +82,27 @@ first take it:
   the ends of its `--after` jobs. A light job its drain just freed waited for that drain, not for the
   turn; counted from its submit it would cut the turn after its drain, one drain per turn again.
 
-Unchanged: the starved rule itself (direct-path work that waited a whole turn for the machine still
-cuts it, `test_light_work_that_waited_a_turn_for_the_machine_still_cuts_it`), DRAIN_WAIT,
-DRAIN_TURN, DRAIN_HOLD, the batch's light-first yield, and the turn's fair share by campaign.
-
 The effect, in `tests/queue_sim.py --drains` (eight built drains of 4 minutes, two light jobs in
 each one's slot, beside a stream of another campaign's light work): at agent-campaign:41a91d5 the
 drains take one turn each, 28 minutes apart, 186 minutes from the first hold to the last end; with
 the fix all eight run in 40 minutes, back to back except the batch's one light-first yield after the
 sixth (5 minutes).
 
-## What it leaves open
+## The rule now
 
-Light work started late in a stretch, or before a drain falls due, may run up to DRAIN_HOLD past
-the due; the turn then waits for it (the 02:27 turn waits for a 51-minute suite started ten seconds
-before it). That is the drain-fairness rule's choice ("soaks wait, builds and suites do not"), not
-this cause; with the cut gone it costs a turn its start, not one drain per turn.
+The drain-starve quest replaced the starved rule, its light stretch, `outlasts` and DRAIN_HOLD with
+one order by readiness (`plan`'s docstring in scripts/campaign_tool/worker.py states it and its
+bounds; tests/test_drain_starve.py tests them):
+
+- A drain is ready at R, its submit or the end of its `--after` jobs, and due at D = R + DRAIN_WAIT,
+  whatever drain ran since.
+- Before D, light work ready before R (`free_since`) goes ahead of the drain whatever its length;
+  light work ready after R starts only if expected to end by max(D, the running work's end).
+- From D, no light job that has not started goes ahead of a due drain. A due drain waits at most for
+  the work running at D to end, plus one batch cap's yield per BATCH_JOBS drains ahead of it: after
+  BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes first, each job
+  expected to end within YIELD_SECONDS (2 h) of the running work's end.
+- Light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
+  run of back-to-back drains, and the light work queued before them starts then.
+
+The turn's fair share by campaign, DRAIN_WAIT and DRAIN_TURN are unchanged.

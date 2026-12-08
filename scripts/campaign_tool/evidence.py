@@ -58,14 +58,18 @@ from .repo import (
 )
 from .reuse import (
     build_test,
+    carried_ancestors,
     check_spec,
     descends,
     docs_note,
     job_at,
     job_for_check,
+    job_with_key,
     placed_at,
+    quest_globs,
     raced,
     shape,
+    tested_docs,
 )
 from .state import branches, gates
 
@@ -344,6 +348,12 @@ def rerun_line(c: Campaign | None, spec: Json, at: str | None) -> tuple[str, Pat
     return "", None, []
 
 
+def quest_refs(spec: Json, home: Path) -> list[str]:
+    """The names of SPEC's refs that pin the quest's repository HOME: its code, for a job that ran in
+    another repository."""
+    return [k for k, r in spec.get("refs", {}).items() if same_repo(Path(r["repo"]), home)]
+
+
 def rerun_aim(c: Campaign | None, spec: Json, at: str | None, batch: Collection[str] = ()) -> tuple[Json, list[str]]:
     """SPEC as `job rerun` (--commit AT) submits it: at the commit it reruns at, and without the
     predecessors outside BATCH (the jobs rerun with it) that ended unpassed, which it returns."""
@@ -352,9 +362,8 @@ def rerun_aim(c: Campaign | None, spec: Json, at: str | None, batch: Collection[
     commit = ""
     if branch and home is not None and not same_repo(Path(spec["repo"]), home):
         refs = {k: dict(r) for k, r in spec.get("refs", {}).items()}
-        for r in refs.values():
-            if same_repo(Path(r["repo"]), home):  # the quest's code is a ref: move it, keep the job's commit
-                r["commit"], commit = rev(Path(r["repo"]), branch), spec["commit"]
+        for k in quest_refs(spec, home):  # the quest's code is a ref: move it, keep the job's commit
+            refs[k]["commit"], commit = rev(Path(refs[k]["repo"]), branch), spec["commit"]
         spec["refs"] = refs
         branch = ""  # the job's own repository does not hold the quest's branch
     commit = commit or rev(Path(spec["repo"]), at or branch or "HEAD")
@@ -533,20 +542,51 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
             return f"{jid} {state or 'has no result'}"
         if not job["spec"].get("commit"):
             return f"{jid} is unversioned"
-        if repo is not None and not same_repo(Path(job["spec"]["repo"]), repo):
-            return f"{jid} ran in {job['spec']['repo']}, not the quest's repository"
-        if job["spec"].get("fails_without"):
-            held = fails_without_met(job) and mutant_holds(job, commits, quest)
-            return "" if held else stale_mutant(job, commits, quest)
+        spec = job["spec"]
+        views = [job] if repo is None else code_views(job, repo)
+        if not views:
+            return f"{jid} ran in {spec['repo']}, not the quest's repository"
+        if spec.get("fails_without"):  # through a ref, the ref's commit is the mutant
+            held = fails_without_met(job) and any(mutant_holds(v, commits, quest) for v in views)
+            return "" if held else stale_mutant(views[0], commits, quest)
         for commit in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                twin = job_at(job["spec"], commit, merged=True, files=(quest or {}).get("files"))
+                twin = twin_at(spec, repo, commit, (quest or {}).get("files"))
                 if twin and twin["state"].get("state") == "done":
                     return ""
         why = raced(job)
         return f"{jid} raced: {why}" if why else f"{jid} ran other code"
 
     return problem
+
+
+def code_views(job: Json, repo: Path) -> list[Json]:
+    """JOB as the quest's code in REPO sees it: itself when it ran there, else one job per ref that pins
+    REPO, running at the ref's repository and commit (a fails-without job's mutant); none when it has
+    no such ref."""
+    spec = job["spec"]
+    if same_repo(Path(spec.get("repo") or "/"), repo):
+        return [job]
+    return [{**job, "spec": {**spec, **spec["refs"][k], "refs": dict[str, Json]()}} for k in quest_refs(spec, repo)]
+
+
+def twin_at(spec: Json, repo: Path | None, commit: str, files: Sequence[str] | None) -> Json | None:
+    """The job with SPEC's identity at COMMIT's code, or at the nearest ancestor whose evidence carries
+    there (`job_at`). For a job that ran outside REPO, its refs into REPO move to that commit (the job's
+    own commit stays) and the ancestors are REPO's."""
+    pins: list[str] = [] if repo is None or same_repo(Path(spec["repo"]), repo) else quest_refs(spec, repo)
+    if not pins:
+        return job_at(spec, commit, merged=True, files=files)
+    scope = quest_globs(spec) if files is None else files
+    carried = carried_ancestors(
+        Path(spec["refs"][pins[0]]["repo"]), commit, spec, tested_docs(spec), merged=True, files=scope
+    )
+    for k in [commit, *(x for x, _, _ in carried)]:
+        refs = {n: {**r, "commit": k} if n in pins else r for n, r in spec["refs"].items()}
+        twin = job_with_key({**spec, "refs": refs})
+        if twin is not None and twin["state"].get("state") == "done":
+            return twin
+    return None
 
 
 def ci_named(c: Campaign, p: Json, commits: list[str], name: str) -> str:
@@ -941,11 +981,11 @@ def tagged_row(
     passed: list[str] = [named["evidence"]] if named and named["met"] else []
     why: list[str] = []
     for j in entry["runs"].values():
-        mine = same_repo(Path(j["spec"].get("repo") or "/"), repo)
+        mine = bool(code_views(j, repo))
         twin = None
         for k in commits if mine else []:
             with contextlib.suppress(CampaignError, KeyError):
-                found = job_at(j["spec"], k, merged=True, files=(quest or {}).get("files"))
+                found = twin_at(j["spec"], repo, k, (quest or {}).get("files"))
                 twin = twin or (found if found and found["state"].get("state") == "done" else None)
         state = j["state"].get("state")
         if twin is not None:
@@ -956,9 +996,10 @@ def tagged_row(
             why.append(f"{j['id']} raced: {raced(j)}")
         else:
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
-    fails = [j["id"] for j in entry["fails"] if fails_without_met(j) and mutant_holds(j, commits, quest)]
+    views = {j["id"]: code_views(j, repo) or [j] for j in entry["fails"]}
+    fails = [i for i, v in views.items() if fails_without_met(v[0]) and any(mutant_holds(x, commits, quest) for x in v)]
     if entry["fails"] and not fails:
-        why += [stale_mutant(j, commits, quest) for j in entry["fails"]]
+        why += [stale_mutant(v[0], commits, quest) for v in views.values()]
     text = ", ".join(passed) + (f"; fails without: {', '.join(fails)}" if fails else "")
     met = bool(passed) and (bool(fails) or not entry["fails"])
     return {"journal": "jobs", "evidence": text or "none passed", "met": met, "why": [] if met else why}

@@ -126,9 +126,10 @@ class Campaigns(CampaignCase):
         self.assertLess(self.job(short)["started"], self.job(ab)["started"], "the lull went unused")
         self.assertLess(float(self.job(short)["started"]), float(self.job(ours)["ended"]), "it waited out the lull")
 
-    def test_light_work_running_far_past_a_drains_due_waits_for_the_drain(self) -> None:
-        """Before a queued drain falls due, light work still starts, unless it would run past it by DRAIN_HOLD."""
-        self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT="30", CAMPAIGN_DRAIN_HOLD="300")
+    def test_light_work_running_past_a_drains_due_waits_for_the_drain(self) -> None:
+        """Before a queued drain falls due, light work queued after it starts only if it ends by the due."""
+        wait = 120  # the drain's: a minute's job submitted after it ends by then, however slow submits are
+        self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT=str(wait))
         go = self.root / "go"  # ours holds the only light slot until the rest are queued, however slow submits are
         ours = self.submit(self.home, "--level", "light", "--force", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
         self.wait_until(lambda: self.job(ours)["state"] == "running")
@@ -136,23 +137,25 @@ class Campaigns(CampaignCase):
         long = self.submit(self.other, "--level", "light", "--minutes", "100", "--", "true long")
         short = self.submit(self.other, "--level", "light", "--minutes", "1", "--", "true short")
         go.touch()
-        self.ok(self.home, "wait", ours, ab, "--timeout", "60", timeout=90)
+        self.ok(self.home, "wait", ours, ab, "--timeout", str(wait + 120), timeout=wait + 150)
         self.ok(self.other, "wait", long, short, "--timeout", "60", timeout=90)
         self.assertLess(self.job(short)["started"], self.job(ab)["started"], "short light work waited")
         self.assertLess(self.job(ab)["started"], self.job(long)["started"], "a long job held the drain past its turn")
 
     def test_drains_and_light_work_take_turns(self) -> None:
-        """With no drain turn, queued light work runs after a drain before the next drain's wait is up."""
-        wait = 20  # the next drain's wait: light work runs inside it, however late a slow host starts it
+        """With no drain turn, light work queued between two drains runs between them while the second is not
+        yet due: the overdue first drain goes first, then the light work ready before the second drain."""
+        wait = 20  # the first drain's wait: ours holds the slot until it is overdue
         self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT=str(wait), CAMPAIGN_DRAIN_TURN="0")
         go = self.root / "go"  # ours holds the slot until the first drain is overdue, however slow submits are
         ours = self.submit(self.home, "--level", "light", "--force", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
         self.wait_until(lambda: self.job(ours)["state"] == "running")
         first = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--", "true")
-        second = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--force", "--", "true")
         theirs = self.submit(self.other, "--level", "light", "--", "true")
         queued = json.loads((self.root / "jobs" / first / "spec.json").read_text())["submitted"]
         time.sleep(max(queued + wait + 1 - time.time(), 0))
+        # queued once the first is overdue, the second is due a DRAIN_WAIT later, after the light work
+        second = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--force", "--", "true")
         go.touch()
         self.ok(self.home, "wait", ours, first, second, "--timeout", "90", timeout=120)
         self.ok(self.other, "wait", theirs, "--timeout", "90", timeout=120)
@@ -206,9 +209,10 @@ class Campaigns(CampaignCase):
         self.assertLess(self.job(second)["started"], self.job(theirs)["started"], "light work cut into the turn")
         self.assertIn("window open until", self.ok(self.home, "window").out)
 
-    def test_direct_path_work_that_waited_a_turn_ends_it_after_the_running_drain(self) -> None:
-        """A priority-1 light job queued longer than a drain turn ends the turn once the running drain
-        ends, so it runs before the drains queued behind; it never starts beside a drain."""
+    def test_light_work_queued_before_a_turns_drains_waits_for_the_due_ones(self) -> None:
+        """A priority-1 light job queued before the drains of a turn: once its slot frees the drains are due,
+        so it goes after the first of them (no unstarted light job goes ahead of a due drain), and it
+        never runs beside a drain."""
         self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT="8", CAMPAIGN_DRAIN_TURN="6")
         go = self.root / "go"  # ours holds the only light slot until the turn opens, however slow submits are
         ours = self.submit(self.home, "--level", "light", "--force", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
@@ -220,9 +224,10 @@ class Campaigns(CampaignCase):
         go.touch()
         self.ok(self.home, "wait", ours, first, second, "--timeout", "120", timeout=150)
         self.ok(self.other, "wait", gate, "--timeout", "120", timeout=150)
-        self.assertLess(self.job(first)["started"], self.job(gate)["started"], "the running turn went first")
-        self.assertGreaterEqual(self.job(gate)["started"], self.job(first)["ended"], "light work beside a drain")
-        self.assertLess(self.job(gate)["started"], self.job(second)["started"], "the turn held direct-path work")
+        g = self.job(gate)
+        self.assertGreaterEqual(g["started"], self.job(first)["ended"], "light work went ahead of a due drain")
+        for d in (self.job(first), self.job(second)):
+            self.assertTrue(d["started"] >= g["ended"] or g["started"] >= d["ended"], "a drain beside light work")
 
     def test_a_window_runs_drains_back_to_back(self) -> None:
         """Inside a window, queued drains go before light work; without one, light work goes first."""

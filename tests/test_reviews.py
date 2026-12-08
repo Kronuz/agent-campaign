@@ -369,3 +369,135 @@ class RiskPolicy(CampaignCase):
         self.assertEqual(sorted(self.quest("fix")["lenses"]), ["correctness", "design"])
         self.ok(self.home, "set", "fix", "--check", "unit=true", "--check", "lint=true")
         self.ok(self.home, "set", "fix", "lenses=correctness,design,security")
+
+
+class DeferredFindings(CampaignCase):
+    """`accept --deferred FINDING=DECISION`: the owner's recorded decision moves a blocking finding to a
+    quest or gate; the acceptance keeps it."""
+
+    PLAN = ".campaign/demo/PLAN.md"
+
+    def setUp(self) -> None:
+        super().setUp()
+        wt = self.started("feat", files="app.py", risk="normal", lenses="correctness")
+        self.commit(wt, {"app.py": "print('feature')\n"})
+        self.verified("feat")
+        self.started("later", files="other.py")
+        self.review("feat", "correctness", "CHANGES", findings=(("S1", "yes", "gap"), ("S2", "yes", "gap")))
+
+    def decide(self, *rows: str) -> None:
+        plan = self.home / self.PLAN
+        plan.write_text(plan.read_text() + "".join(f"{r}\n" for r in rows))
+        self.git(self.home, "commit", "-qam", "decisions")
+
+    def test_a_deferred_finding_is_accepted_with_its_decision_and_carrier(self) -> None:
+        self.decide("| D1 | 2026-11-25 | S1 moves to quest later | owner | it is its work |")
+        self.fails(self.home, "accept", "feat", "correctness", "--deferred", "S1=D1", match="S2 has no confirming job")
+        wt = self.wt("feat")
+        self.commit(wt, {"app.py": "print('feature, fixed')\n"})
+        jid = self.submit(wt, "--quest", "feat", "--", "python3 app.py")
+        self.ok(self.home, "wait", jid)
+        self.ok(self.home, "accept", "feat", "correctness", "--deferred", "S1=D1", "--confirm", f"S2={jid}")
+        found = self.quest("feat")["accepted"]["correctness"]["findings"]
+        self.assertEqual(found["S1"]["deferred"], {"decision": "D1", "carrier": ["quest later"]})
+        self.assertEqual(found["S1"]["jobs"], [])
+        self.assertNotIn("deferred", found["S2"])
+        self.assertIn("S1 deferred by D1 to quest later", self.ok(self.home, "status", "feat").out)
+
+    def test_every_blocking_finding_may_be_deferred_to_a_gate(self) -> None:
+        self.decide("| D2 | 2026-11-25 | S1 and S2 block gate release-1 | owner | they gate the release |")
+        self.ok(self.home, "accept", "feat", "correctness", "--deferred", "S1=D2", "--deferred", "S2=D2")
+        found = self.quest("feat")["accepted"]["correctness"]["findings"]
+        self.assertEqual(found["S2"]["deferred"]["carrier"], ["gate release-1"])
+
+    def test_a_deferral_is_refused_without_a_decision_a_carrier_or_a_blocking_finding(self) -> None:
+        self.decide(
+            "| D3 | 2026-11-25 | S1 waits | owner | no place named |",
+            "| D4 | 2026-11-25 | S1 goes to quest nowhere | owner | x |",
+        )
+        accept = ("accept", "feat", "correctness", "--confirm", "S2=J")
+        self.fails(self.home, *accept[:3], "--deferred", "S1=D9", match="D9 is not in PLAN.md's Decisions")
+        self.fails(self.home, *accept[:3], "--deferred", "S1=D3", match="D3 names no quest or gate")
+        self.fails(self.home, *accept[:3], "--deferred", "S1=D4", match="quest nowhere, which does not exist")
+        self.decide("| D5 | 2026-11-25 | S7 goes to quest later | owner | x |")
+        self.fails(self.home, *accept[:3], "--deferred", "S7=D5", match="S7 is not a blocking finding")
+        self.fails(self.home, *accept[:3], "--deferred", "S1", match="--deferred FINDING=DECISION")
+        self.assertNotIn("correctness", self.quest("feat").get("accepted", {}))
+
+    def test_a_finding_is_confirmed_or_deferred_not_both(self) -> None:
+        self.decide("| D1 | 2026-11-25 | S1 moves to quest later | owner | x |")
+        self.fails(
+            self.home,
+            "accept",
+            "feat",
+            "correctness",
+            "--deferred",
+            "S1=D1",
+            "--confirm",
+            "S1=J",
+            match="S1: confirmed and deferred",
+        )
+
+    def test_rounds_out_of_order_are_refused_naming_the_form(self) -> None:
+        review = self.home / ".campaign/demo/reviews/feat-correctness.md"
+        head = self.git(self.wt("feat"), "rev-parse", "HEAD")
+        table = "| ID | Blocking | Kind |\n|---|---|---|\n"
+        round3 = f"# Round 3\n\nCommit: {head}\nVerdict: CHANGES\n\n## Findings\n\n{table}| S3 | yes | gap |\n\n"
+        round2 = f"# Round 2\n\nCommit: {head}\nVerdict: APPROVE\n\n## Findings\n\n{table}"
+        review.write_text(round3 + round2)
+        self.git(self.home, "commit", "-qam", "rounds out of order")
+        self.fails(self.home, "accept", "feat", "correctness", match="`## Round N` headings must ascend")
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+class RoundOrder(CampaignCase):
+    """A review's newest round is its last in file order; a round starts at a `Commit:` line or at a
+    `## ` heading carrying `(Commit: X)`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.campaign = campaign_module()
+
+    def read(self, text: str) -> dict[str, Any]:
+        return self.campaign.read_review(text)
+
+    def test_a_heading_carrying_its_commit_is_a_round_without_a_commit_line(self) -> None:
+        got = self.read((FIXTURES / "review-heading-commit.md").read_text())
+        self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "7a88800e2"))
+
+    def test_the_commit_line_under_a_headed_round_is_that_round_not_a_new_one(self) -> None:
+        text = (
+            "Commit: aaaaaaa\nVerdict: CHANGES\n\n## Re-check (Commit: bbbbbbb)\n\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        )
+        rounds = self.campaign.review_rounds(text)
+        self.assertEqual(len(rounds), 2)
+        self.assertEqual(self.read(text)["verdict"], "APPROVE")
+
+    def test_the_last_round_wins_with_commit_lines_alone(self) -> None:
+        text = "Commit: aaaaaaa\nVerdict: CHANGES\n\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        got = self.read(text)
+        self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "bbbbbbb"))
+
+    def test_round_headings_out_of_order_are_refused(self) -> None:
+        text = "# Round 3\nCommit: aaaaaaa\nVerdict: CHANGES\n\n# Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        with self.assertRaisesRegex(self.campaign.CampaignError, "`## Round N` headings must ascend"):
+            self.read(text)
+
+    def test_ascending_round_headings_read_the_last(self) -> None:
+        text = "## Round 1\nCommit: aaaaaaa\nVerdict: CHANGES\n\n## Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        self.assertEqual(self.read(text)["commit"], "bbbbbbb")
+
+    def test_a_repeated_round_number_is_not_out_of_order(self) -> None:
+        text = "## Round 2\nCommit: aaaaaaa\nVerdict: CHANGES\n\n### Round 2, at the fix\nCommit: bbbbbbb\nVerdict: APPROVE\n"
+        self.assertEqual(self.read(text)["commit"], "bbbbbbb")
+
+    def test_a_body_naming_an_older_round_never_changes_the_newest(self) -> None:
+        text = (
+            "## Round 1\nCommit: aaaaaaa\nVerdict: CHANGES\n\n"
+            "## Round 2\nCommit: bbbbbbb\nVerdict: APPROVE\n\nRound 1 found S1; round 3 is not needed.\n"
+            "Round 7 was a rumor.\n"
+        )
+        got = self.read(text)
+        self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "bbbbbbb"))

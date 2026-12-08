@@ -1,6 +1,7 @@
-"""Built drains are admitted while their turn is open: the starved rule cuts a drain turn only for light
-work that waited a whole turn for the machine, not for work its build slot, its `--after` jobs or a
-queued drain hold back (docs/v3/drain-admission.md)."""
+"""Built drains are admitted back to back while their turn is open: light work its build slot, its
+`--after` jobs or a queued drain hold back never holds the next drain back, and light work that waited a
+turn for the machine goes in readiness order, after the drains queued before it and ahead of those
+queued after it (docs/v3/drain-admission.md, tests/test_drain_starve.py)."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from harness import campaign_module
 
 NOW = 1_800_000_000.0
 TICK = 30.0
-SINCE = NOW - 13_000.0  # the cut turns' count carried since 22:28 on 2026-12-07
+SINCE = NOW - 13_000.0  # the turn's count, since 22:28 on 2026-12-07
 
 
 class Admission(unittest.TestCase):
@@ -111,30 +112,30 @@ class Admission(unittest.TestCase):
         return drains, [*drains, *waiting, ran, light], self.turn(NOW - 2350)
 
     def test_the_2026_12_07_shape_admits_its_drains_back_to_back(self) -> None:
-        """A1: the turn stays open, the first built drain takes its hold the tick the light hold ends (main's
-        plan cut the turn and admitted none until the light stretch ended, 20 minutes after e9b65b), and the
-        four run back to back, each admitted the tick after the one before it ends."""
+        """A1: the turn stays open, the first built drain takes its hold the tick the light hold ends (the plan
+        at agent-campaign:41a91d5 cut the turn and admitted none until a light stretch ended, 20 minutes
+        after e9b65b), and the four run back to back, each admitted the tick after the one before it ends."""
         drains, jobs, turn = self.december_7()
         start, _, after = self.module.plan(jobs, NOW, turn)
-        self.assertEqual((start, after), ([], turn), "the light hold runs: no admission, and no cut")
+        self.assertEqual((start, after), ([], turn), "the light hold runs: no admission, and the turn stays")
         seen, turns = self.run_plan(jobs, turn, until=turn["until"])
-        self.assertEqual({t.get("for") for t in turns}, {"drain turn"}, "the turn was cut")
+        self.assertEqual({t.get("for") for t in turns}, {"drain turn"}, "the turn ended early")
         holds = sorted((seen[d["id"]].get("hold", float("inf")), d["id"]) for d in drains)
         self.assertEqual(holds[0][0], NOW + 300, f"first drain held {holds[0][0] - NOW:+.0f} s from NOW")
         for (_, before), (b, jid) in zip(holds, holds[1:]):
             self.assertLess(b - seen[before]["ended"], TICK, f"{jid} held after {before} ended: {holds}")
             self.assertGreaterEqual(b, seen[before]["ended"])
 
-    def test_light_work_its_built_drain_holds_never_cuts_the_turn(self) -> None:
-        """The cut's cause, one tick: no light hold runs, so the next built drain is admitted at once and the
-        turn stays; every starved job waits for a built drain's slot."""
+    def test_light_work_its_built_drain_holds_never_holds_the_drain_back(self) -> None:
+        """One tick: no light hold runs, so the next built drain is admitted at once and the turn stays; every
+        light job queued over a turn waits for a built drain's slot."""
         _, jobs, turn = self.december_7()
         jobs = [j for j in jobs if j["id"] != "000006"]
         start, _, after = self.module.plan(jobs, NOW, turn)
         self.assertEqual(after, turn)
         self.assertEqual([(j["id"], j["state"].get("phase")) for j in start], [("000003", "run")])
 
-    def test_light_work_its_slots_running_job_holds_never_cuts_the_turn(self) -> None:
+    def test_light_work_its_slots_running_job_holds_never_holds_the_drain_back(self) -> None:
         """A light job queued two hours waits for a running none job in its slot (it takes no hold): it waits
         for that job, not for the machine, so the next drain is admitted and the turn stays."""
         drain = self.ended(self.job(1, "strict", "d", NOW - 9000, 180), NOW - 4)
@@ -146,7 +147,7 @@ class Admission(unittest.TestCase):
         start, _, after = self.module.plan([drain, holder, *mate, nxt], NOW, turn)
         self.assertEqual((after, [j["id"] for j in start]), (turn, ["000002"]))
 
-    def test_light_work_its_drain_freed_less_than_a_turn_ago_never_cuts_the_turn(self) -> None:
+    def test_light_work_its_drain_freed_less_than_a_turn_ago_never_holds_the_drain_back(self) -> None:
         """A drain ended four seconds ago and freed its slot's light job, queued two hours: that job waited
         for its drain, not for the machine, so the next drain is admitted and the turn stays."""
         drain = self.ended(self.job(1, "strict", "d", NOW - 9000, 180, commit="c0ffee", slot="s"), NOW - 4)
@@ -156,7 +157,7 @@ class Admission(unittest.TestCase):
         start, _, after = self.module.plan([drain, *mate, nxt], NOW, turn)
         self.assertEqual((after, [j["id"] for j in start]), (turn, ["000002"]))
 
-    def test_light_work_its_after_job_freed_less_than_a_turn_ago_never_cuts_the_turn(self) -> None:
+    def test_light_work_its_after_job_freed_less_than_a_turn_ago_never_holds_the_drain_back(self) -> None:
         """A light job queued two hours runs after a drain that ended four seconds ago: it waited for that
         drain, so the next drain is admitted and the turn stays."""
         drain = self.ended(self.job(1, "strict", "d", NOW - 9000, 180), NOW - 4)
@@ -166,9 +167,9 @@ class Admission(unittest.TestCase):
         start, _, after = self.module.plan([drain, check, nxt], NOW, turn)
         self.assertEqual((after, [j["id"] for j in start]), (turn, ["000002"]))
 
-    def test_light_work_kept_back_to_outlast_no_drain_never_cuts_the_turn(self) -> None:
-        """A soak queued two hours that would run ten hours past the queued drain's due waits for the drains
-        (DRAIN_HOLD): it is not starved, so the next drain is admitted and the turn stays."""
+    def test_a_soak_queued_after_the_drain_never_holds_it_back(self) -> None:
+        """A ten-hour soak queued two hours ago, after the next drain: it waits for that drain (the readiness
+        order), so the drain is admitted and the turn stays."""
         drain = self.ended(self.job(1, "strict", "d", NOW - 9000, 180), NOW - 4)
         soak = self.job(10, "light", "z", NOW - 7200, 36_000, priority=1, minutes=600)
         nxt = self.built(2, "d", NOW - 8000, "t")
@@ -176,20 +177,27 @@ class Admission(unittest.TestCase):
         start, _, after = self.module.plan([drain, soak, nxt], NOW, turn)
         self.assertEqual((after, [j["id"] for j in start]), (turn, ["000002"]))
 
-    def test_light_work_that_waited_a_turn_for_the_machine_still_cuts_it(self) -> None:
-        """A3, the rule standing: light work queued two hours in no slot, and in a slot its drain freed over
-        a turn ago, each cuts the turn when the drain in it ends: a light stretch of DRAIN_WAIT from that end,
-        the turn's count carried, and the light job starts at once."""
+    def test_light_work_that_waited_a_turn_for_the_machine_waits_at_most_the_turn(self) -> None:
+        """A3, the bound the starved rule kept: light work queued two hours in no slot, and in a slot its drain
+        freed over a turn ago, waits for the open turn's due drains (no unstarted light job goes ahead of a
+        due drain), then starts within a tick of the last one's end and within DRAIN_TURN of the turn's
+        opening; no light stretch is cut, and the turn stays."""
         specs: list[dict[str, Any]] = [{}, {"commit": "c0ffee", "slot": "s"}]
         for spec in specs:
             with self.subTest(spec=spec):
                 drain = self.ended(self.job(1, "strict", "d", NOW - 9000, 180), NOW - 4)
                 old = self.ended(self.job(3, "strict", "d", NOW - 9000, 180, commit="c0ffee", slot="s"), NOW - 3700)
-                starved = self.job(10, "light", "d", NOW - 7200, 300, priority=1, **spec)
-                nxt = self.built(2, "d", NOW - 8000, "t")
-                start, _, after = self.module.plan([drain, old, starved, nxt], NOW, self.turn(NOW - 600))
-                stretch = {"until": NOW - 4 + self.drain_wait, "for": "light stretch", "opened": NOW - 4}
-                self.assertEqual((after, [j["id"] for j in start]), ({**stretch, "since": SINCE}, ["000010"]))
+                waited = self.job(10, "light", "d", NOW - 7200, 300, priority=1, **spec)
+                before = self.built(2, "d", NOW - 8000, "t")
+                after = self.built(4, "d", NOW - 3000, "u")  # of its campaign: the turn's count orders by submit
+                turn = self.turn(NOW - 600)
+                seen, turns = self.run_plan([drain, old, waited, before, after], turn, until=NOW + 1800)
+                self.assertEqual({t.get("for") for t in turns}, {"drain turn"})
+                self.assertEqual(seen[before["id"]]["hold"], NOW, "the drain queued before it waited")
+                last = max(seen[before["id"]]["ended"], seen[after["id"]]["ended"])
+                self.assertGreaterEqual(seen[waited["id"]]["hold"], last, "it went ahead of a due drain")
+                self.assertLessEqual(seen[waited["id"]]["hold"], last + TICK, "it starved")
+                self.assertLessEqual(seen[waited["id"]]["hold"], turn["until"], "it waited past the turn")
 
     def test_eight_built_drains_beside_light_work_drain_within_one_turn(self) -> None:
         """A2: tests/queue_sim.py's eight built drains (queue_sim.built_drains), each with two light jobs in
