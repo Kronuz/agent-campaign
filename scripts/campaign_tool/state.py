@@ -254,17 +254,26 @@ def scope_of(c: Campaign, p: Json) -> str:
 
 
 def record_scopes(c: Campaign) -> None:
-    """Marks each quest in flight with commits ahead of main (its start commit aside) as finishing, the
-    rest not; clears the marks and reasons when no release is set."""
+    """Marks each quest in flight with commits ahead of main (its start commit aside) as finishing:
+    done once, when a release is first set; only a lead narrows the marks after (`set scope=after-release`)."""
     for p in c.quests.values():
-        p.pop("scope", None)
-        if not release_of(c):
-            p.pop("off_release", None)
-        elif p["status"] in ("active", "review", "blocked") and p.get("branch"):
+        if p["status"] in ("active", "review", "blocked") and p.get("branch"):
             repo = c.repo(p)
             span = f"{main_branch(repo)}..{rev(repo, p['branch'])}" if has_ref(repo, p["branch"]) else ""
             if span and int(git(repo, "rev-list", "--count", "--grep=^campaign: start ", "--invert-grep", span)):
                 p["scope"] = "finishing"
+
+
+def clear_scopes(c: Campaign) -> None:
+    """Forgets every mark and off-release reason: the campaign has no release."""
+    for p in c.quests.values():
+        p.pop("scope", None)
+        p.pop("off_release", None)
+
+
+def offered(c: Campaign, p: Json) -> bool:
+    """Whether a quest may be launched without a reason: not after the release, or already given one."""
+    return scope_of(c, p) != "after release" or bool(p.get("off_release"))
 
 
 def off_release(c: Campaign, pid: str, reason: str | None) -> None:

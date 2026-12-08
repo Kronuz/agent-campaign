@@ -42,6 +42,7 @@ from .state import (
     campaigns_in,
     ci_owned,
     clashes,
+    clear_scopes,
     criteria_hash,
     cross_overlaps,
     declare_inputs,
@@ -58,6 +59,8 @@ from .state import (
     record_scopes,
     refuse_dead,
     register,
+    release_of,
+    scope_of,
     starved,
     weakening,
     worktree_path,
@@ -126,10 +129,14 @@ def cmd_config(a: argparse.Namespace) -> int:
                     }
                     if missing := [m for m in release if m not in known]:
                         die(f"release={','.join(missing)}: no such milestone in PLAN.md or any quest's milestone")
+                    was = release_of(c)
                     c.state.pop("release", None)
                     if release:
                         c.state["release"] = release
-                    record_scopes(c)  # the quests in flight now finish; the rest wait for the release
+                    if not release:
+                        clear_scopes(c)
+                    elif not was:
+                        record_scopes(c)  # the quests in flight now finish; only a lead narrows that
                 elif key == "tested_docs" and sep:
                     c.state["tested_docs"] = csv(value)
                 elif key == "env" and sep and all(re.fullmatch(r"[A-Za-z_]\w*=\S*", x) for x in csv(value)):
@@ -329,6 +336,14 @@ def cmd_set(a: argparse.Namespace) -> int:
                 die(f"risk is one of {', '.join(RISKS)}, not {value!r}")
             elif key in ("title", "risk", "reason", "repo", "milestone", "into"):
                 p[key] = value
+            elif key == "scope":
+                if value != "after-release":
+                    die("scope=after-release demotes a finishing quest; only setting the release records finishing")
+                if not release_of(c):
+                    die("no release is set (`campaign config release=`): nothing has a scope")
+                if scope_of(c, p) == "release":
+                    die(f"{a.id} is in the release ({p.get('milestone')}): move its milestone instead")
+                p.pop("scope", None)
             elif key == "hunt":
                 p.pop("hunt", None)
                 if value:

@@ -141,9 +141,9 @@ class ReleaseScope(CampaignCase):
         self.ok(self.home, "start", "e", "--off-release", "a pin broke")
         self.commit(self.wt("e"), {"notes/x.md": "x\n"})
         self.assertEqual(self.scopes()["e"], "after release")
-        # setting the release again records what is in flight then: e is finishing now
+        # setting the release again keeps the marks: e never becomes finishing
         self.ok(self.home, "config", "release=R")
-        self.assertEqual(self.scopes()["e"], "finishing")
+        self.assertEqual(self.scopes()["e"], "after release")
 
     def test_status_leads_with_the_release_and_never_offers_an_after_release_quest(self) -> None:
         self.plan("a", "app.py", "R")
@@ -175,6 +175,98 @@ class ReleaseScope(CampaignCase):
         self.assertIn("launchable now: none", self.ok(self.home, "status").out)
         self.ok(self.home, "config", "release=")
         self.assertEqual(self.launchable(self.ok(self.home, "status").out), {"b", "e"})
+
+    def test_a_lead_narrows_finishing_and_the_release_never_widens_it(self) -> None:
+        self.flight()
+        self.ok(self.home, "config", "release=R")
+        self.assertEqual(self.scopes()["c"], "finishing")
+        self.fails(self.home, "set", "c", "scope=finishing", match="only setting the release records finishing")
+        self.fails(self.home, "set", "c", "scope=release", match="scope=after-release")
+        self.fails(self.home, "set", "a", "scope=after-release", match="is in the release")
+        self.ok(self.home, "set", "c", "scope=after-release")
+        self.assertEqual(self.scopes()["c"], "after release")
+        self.assertNotIn("scope", self.quest("c"))
+        self.ok(self.home, "set", "c", "status=blocked", "reason=waits", "until=owner")
+        self.fails(self.home, "set", "c", "status=active", match="--off-release")
+        self.assertEqual(self.quest("c")["status"], "blocked")
+        self.ok(self.home, "set", "c", "status=active", "--off-release", "the lead decided")
+        self.assertEqual(self.quest("c")["off_release"], "the lead decided")
+        # a re-set keeps the demotion and promotes nothing: d gains commits after the first set
+        self.commit(self.wt("d"), {"extra/x.py": "X = 1\n"})
+        self.ok(self.home, "config", "release=R,Later")
+        self.assertEqual(self.scopes()["c"], "after release")
+        self.assertEqual(self.scopes()["d"], "after release")
+        self.assertEqual(self.scopes()["b"], "release")  # Later is in the release now
+        # clearing forgets everything: the next release records what is then in flight
+        self.ok(self.home, "config", "release=")
+        self.ok(self.home, "config", "release=R")
+        self.assertEqual({k: v for k, v in self.scopes().items() if k in "cd"}, {"c": "finishing", "d": "finishing"})
+        self.ok(self.home, "config", "release=")
+        self.fails(self.home, "set", "c", "scope=after-release", match="no release is set")
+
+    def test_the_to_do_list_and_the_overview_offer_only_what_may_start(self) -> None:
+        self.plan("a", "app.py", "R")
+        self.plan("b", "docs/**", "Later")
+        self.plan("e", "notes/**")
+        self.plan("f", "extra/**")
+        path = self.home / ".campaign/demo/state.json"
+        data = json.loads(path.read_text())
+        data["quests"]["f"]["off_release"] = "the owner asked"  # started off-release before, planned again
+        path.write_text(json.dumps(data, indent=2))
+        self.git(self.home, "commit", "-q", "-am", "f had a reason")
+        self.ok(self.home, "config", "release=R")
+        data = json.loads(self.ok(self.home, "status", "--json").out)
+        self.assertEqual(set(data["overview"]["launchable"]), {"a", "f"})
+        self.assertEqual(data["overview"]["milestone"]["name"], "R")
+        self.assertEqual(data["overview"]["milestone"]["launchable"], ["a"])
+        starts = {i["quest"] for i in data["todo"]["items"] if i["kind"] == "start"}
+        self.assertEqual(starts, {"a", "f"})
+        self.assertNotIn("b: launchable", self.ok(self.home, "status").out)
+        self.ok(self.home, "config", "release=")
+        data = json.loads(self.ok(self.home, "status", "--json").out)
+        self.assertEqual({i["quest"] for i in data["todo"]["items"] if i["kind"] == "start"}, {"a", "b", "e", "f"})
+
+    def test_a_quest_after_the_release_is_not_announced_as_unlocked(self) -> None:
+        self.plan("x", "app.py", "R")
+        self.ok(
+            self.home,
+            "new",
+            "g",
+            "--title",
+            "g",
+            "--risk",
+            "low",
+            "--files",
+            "lib/**",
+            "--check",
+            "unit=true",
+            "--milestone",
+            "R",
+            "--needs",
+            "x",
+        )
+        self.ok(
+            self.home,
+            "new",
+            "b",
+            "--title",
+            "b",
+            "--risk",
+            "low",
+            "--files",
+            "docs/**",
+            "--check",
+            "unit=true",
+            "--milestone",
+            "Later",
+            "--needs",
+            "x",
+        )
+        self.ok(self.home, "config", "release=R")
+        out = self.ok(self.home, "set", "x", "status=dropped", "reason=gone", "into=none").out
+        unlocked = [line for line in out.splitlines() if line.startswith("unlocks:")]
+        self.assertEqual(unlocked, ["unlocks: g"])
+        self.assertEqual(self.scopes()["b"], "after release")
 
     def test_the_map_shows_each_scope(self) -> None:
         self.flight()

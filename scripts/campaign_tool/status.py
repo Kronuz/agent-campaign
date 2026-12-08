@@ -767,10 +767,6 @@ def show_status(a: argparse.Namespace) -> int:
         return 0
     found: list[tuple[str, str]] = [] if a.brief else problems(c)
     o = overview(c)
-    if release_of(c):
-        o["launchable"] = launchable_now(c, o["launchable"])
-        if o["milestone"]:
-            o["milestone"]["launchable"] = launchable_now(c, o["milestone"]["launchable"])
     if a.json:
         print(
             json.dumps(
@@ -851,11 +847,6 @@ def show_status(a: argparse.Namespace) -> int:
         for line in todo_lines(listed, None):
             print(line)
     return 0
-
-
-def launchable_now(c: Campaign, ids: list[str]) -> list[str]:
-    """The launchable quests, without those after the release (unless started off-release before)."""
-    return [k for k in ids if scope_of(c, c.quests[k]) != "after release" or c.quests[k].get("off_release")]
 
 
 def release_line(c: Campaign, views: list[Json]) -> str:

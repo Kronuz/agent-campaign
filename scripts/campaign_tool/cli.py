@@ -87,7 +87,7 @@ def parser() -> argparse.ArgumentParser:
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
         "release=MILESTONE,... names the release: `status` leads with it, a quest in flight with commits when it is "
-        "set finishes, and `start` refuses any other quest outside the release milestones without --off-release "
+        "first set finishes, and `start` refuses any other quest outside the release milestones without --off-release "
         "REASON (release= clears it).",
     )
     p.add_argument("assignments", nargs="*", metavar="KEY[=VALUE]", help="settings to read or set")
@@ -142,7 +142,7 @@ def parser() -> argparse.ArgumentParser:
     p = command(
         "set",
         "change a quest's fields",
-        "Sets a quest's fields: title, status, risk, reason, until, repo, milestone, needs, after, provides, "
+        "Sets a quest's fields: title, status, risk, reason, until, repo, milestone, scope (after-release, which demotes a finishing quest), needs, after, provides, "
         "consumes, files, lenses, and with --check or --later its checks by name. A dropped status needs reason=R; a "
         "park, status=blocked, also until=IDS (quests to land, PLAN decision ids, or owner): unmet needs block a "
         "quest without one. "
