@@ -7,7 +7,8 @@ marked `alone` (they load the whole machine or time it) one at a time with nothi
 TEST narrows the run to ids starting with it (`test_quiet`, `test_job_lifecycle.Crashes`); one argument
 holding several, space-separated (a list quoted as one), is split into them. A run.py started under
 another (by a test, or anything a test starts) refuses with exit 2, so no test runs the suite over
-itself. Every test isolates its own repositories, job queue and quiet directory, so the order does not
+itself. SIGTERM kills every running test's process group and exits, so a cancelled job ends its tests
+at once. Every test isolates its own repositories, job queue and quiet directory, so the order does not
 matter. A failing test is named (`FAIL: ID`) the moment it ends; the end report repeats each with its output.
 Every test reads a CPU speed limit of 100 from a stub `pmset` that run.py puts first on PATH (quiet
 reads it before Linux's throttle counters), never the host's. `python3 -m unittest` runs the same
@@ -17,21 +18,30 @@ tests one by one without that stub, so on a throttled host their strict and excl
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 NESTED = "CAMPAIGN_RUN_PY"  # set for run.py's children: a test that runs run.py again would recurse
 TEST_TIMEOUT = 300  # seconds: a hung test fails with its output instead of stalling the suite
+# Each test gets its own process group (killpg reaches its helpers) inside run.py's session, so the job
+# that runs run.py sweeps it too. Python 3.9 has no process_group.
+OWN_GROUP: dict[str, Any] = {"process_group": 0} if sys.version_info >= (3, 11) else {"preexec_fn": os.setpgrp}
+LIVE: set[subprocess.Popen[str]] = set()  # the tests running now
+STOPPING = threading.Event()  # set once SIGTERM arrives: no test starts after it
 
 
 def cases(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
@@ -55,8 +65,21 @@ def selected(test: unittest.TestCase, prefix: str) -> bool:
     return test.id().startswith(prefix)
 
 
+def stop(signum: int, _frame: object, cleanup: Path | None = None) -> None:
+    """On SIGTERM kills every running test's group, then exits: a cancelled job ends its tests at once."""
+    STOPPING.set()
+    for p in list(LIVE):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(p.pid, signal.SIGKILL)
+    if cleanup:
+        shutil.rmtree(cleanup, ignore_errors=True)
+    os._exit(128 + signum)
+
+
 def run(test_id: str) -> tuple[str, int, float, str]:
     start = time.time()
+    if STOPPING.is_set():
+        return test_id, -1, 0.0, "stopped"
     with subprocess.Popen(
         [sys.executable, "-m", "unittest", test_id],
         cwd=HERE,
@@ -64,14 +87,17 @@ def run(test_id: str) -> tuple[str, int, float, str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        start_new_session=True,
+        **OWN_GROUP,
     ) as p:
+        LIVE.add(p)
         try:
             out, _ = p.communicate(timeout=TEST_TIMEOUT)
         except subprocess.TimeoutExpired:
             os.killpg(p.pid, signal.SIGKILL)
             out, _ = p.communicate()
             return test_id, -1, time.time() - start, f"{out}\ntimed out after {TEST_TIMEOUT} s"
+        finally:
+            LIVE.discard(p)
     return test_id, p.returncode, time.time() - start, out
 
 
@@ -132,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(base).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as bin_dir:
         unthrottled(Path(bin_dir))
+        signal.signal(signal.SIGTERM, lambda signum, frame: stop(signum, frame, Path(bin_dir)))
         with ThreadPoolExecutor(max_workers=max(a.jobs, 1)) as pool:
             for future in as_completed([pool.submit(run, t) for t in together]):
                 results.append(future.result())
