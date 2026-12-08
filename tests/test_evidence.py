@@ -537,7 +537,7 @@ class Evidence(CampaignCase):
         tagged = ("--quest", "fix", "--for", "A1", "--after", gate)
         old = self.submit(wt, *tagged, "--what", "A1 probe", "--env", "X=1", "--", "python3 app.py")
         other = self.submit(wt, *tagged, "--what", "A1 oracle", "--", "true oracle")
-        head = self.commit(wt, {"app.py": "print(2)\n"})
+        head = self.commit(wt, {"app.py": "print(2)\n"}, after=self.submitted(other))
         r = self.ok(wt, "job", "submit", *tagged, "--what", "A1 probe", "--", "python3 app.py | cat")
         self.assertIn(f"superseded {old} (A1 probe): cancelled, superseded by {r.out.split()[0]}", r.err)
         self.assertEqual(self.job(other).get("note"), f"fix's head moved to {head[:12]}")

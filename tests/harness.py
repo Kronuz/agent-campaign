@@ -271,13 +271,36 @@ class CampaignCase(unittest.TestCase):
             raise AssertionError(f"git {' '.join(args)}: {p.stderr}")
         return p.stdout.strip()
 
-    def commit(self, repo: Path, files: dict[str, str], message: str = "change") -> str:
+    def commit(self, repo: Path, files: dict[str, str], message: str = "change", after: float = 0.0) -> str:
+        """Commits FILES. AFTER, a job's `submitted`: the commit is dated a whole second past it (at
+        least now), as the tool compares commit times with submissions in whole seconds (`ran_at`)."""
         for rel, text in files.items():
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(text)
         self.git(repo, "add", *files)
-        self.git(repo, "commit", "-q", "-m", message)
+        if not after:
+            self.git(repo, "commit", "-q", "-m", message)
+            return self.git(repo, "rev-parse", "HEAD")
+        dated = f"@{max(int(time.time()), int(after) + 1)} +0000"
+        env = self.env
+        self.env = {**env, "GIT_COMMITTER_DATE": dated, "GIT_AUTHOR_DATE": dated}
+        try:
+            self.git(repo, "commit", "-q", "-m", message)
+        finally:
+            self.env = env
         return self.git(repo, "rev-parse", "HEAD")
+
+    def submitted(self, jid: str) -> float:
+        """When job JID was queued: its record's `submitted`."""
+        return float(json.loads((self.root / "jobs" / jid / "spec.json").read_text())["submitted"])
+
+    def queued_at(self, jid: str, t: float) -> None:
+        """Dates job JID's submission at T: the test's clock for an event it cannot date itself (a
+        landing's stamp is the tool's own now)."""
+        spec = self.root / "jobs" / jid / "spec.json"
+        tmp = spec.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**json.loads(spec.read_text()), "submitted": t}))
+        os.replace(tmp, spec)
 
     def wt(self, name: str) -> Path:
         return self.root / "app-wt" / "demo" / name

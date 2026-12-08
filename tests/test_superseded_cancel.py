@@ -20,7 +20,7 @@ from typing import Any
 from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, Result, campaign_module
 
 STALE = 10.0  # the harness's CAMPAIGN_STALE_SECONDS
 
@@ -52,9 +52,26 @@ class Superseded(CampaignCase):
             f.touch()
         super().tearDown()
 
-    def commit(self, repo: Path, files: dict[str, str], message: str = "change") -> str:
-        time.sleep(1 - time.time() % 1)  # a second after the jobs queued before it: `ran_at` tells them apart
-        return super().commit(repo, files, message)
+    dated = 0  # the newest commit's date: a job queued after it is dated from that second on
+
+    def commit(self, repo: Path, files: dict[str, str], message: str = "change", after: float = 0.0) -> str:
+        """Dated a second after every job queued before it, so `ran_at` tells them apart."""
+        jobs = self.root / "jobs"
+        newest = max((self.submitted(d.name) for d in jobs.glob("*") if (d / "spec.json").exists()), default=after)
+        sha = super().commit(repo, files, message, after=max(after, newest))
+        self.dated = int(self.git(repo, "log", "-1", "--format=%ct", sha))
+        return sha
+
+    def run_cli(self, cwd: Path, *args: str, timeout: float = 120) -> Result:
+        """The tool; a job it queued in a second before the newest commit's date is dated in that
+        second, as it was queued after that commit."""
+        jobs = self.root / "jobs"
+        before = {d.name for d in jobs.glob("*")}
+        r = super().run_cli(cwd, *args, timeout=timeout)
+        for d in sorted(jobs.glob("*")):
+            if d.name not in before and (d / "spec.json").exists() and self.submitted(d.name) < self.dated:
+                self.queued_at(d.name, self.dated + 0.5)
+        return r
 
     @contextlib.contextmanager
     def tool(self) -> Iterator[tuple[Any, Any]]:
@@ -600,8 +617,15 @@ class Landing(CampaignCase):
         self.gate = self.submit(self.home, "--", f"while [ ! -e {self.go} ]; do sleep 0.1; done")
         self.wait_until(lambda: self.job(self.gate)["state"] == "running")
 
+    def leftover(self) -> str:
+        """Ship's job queued before the landing, dated in the second before it: a landing's stamp is
+        the tool's own now, in whole seconds."""
+        jid = self.submit(self.ship, "--quest", "ship", "--after", self.gate, "--", "true leftover")
+        self.queued_at(jid, int(self.submitted(jid)) - 0.5)
+        return jid
+
     def test_landing_cancels_the_quests_queued_jobs_but_its_deferred_checks(self) -> None:
-        leftover = self.submit(self.ship, "--quest", "ship", "--after", self.gate, "--", "true leftover")
+        leftover = self.leftover()
         out = self.ok(self.home, "verify", "ship", "--all").out
         soak = next(x.split()[1] for x in out.splitlines() if x.startswith("soak"))
         self.assertEqual(self.job(soak)["state"], "queued")
@@ -619,7 +643,7 @@ class Landing(CampaignCase):
 
     def test_a_recorded_landing_cancels_the_quests_queued_jobs(self) -> None:
         """The lead's ruling on review N3: `land --record` retires after the landing is saved."""
-        leftover = self.submit(self.ship, "--quest", "ship", "--after", self.gate, "--", "true leftover")
+        leftover = self.leftover()
         head = self.git(self.ship, "rev-parse", "HEAD")
         self.git(self.home, "merge", "-q", "--no-ff", "-m", "by hand", head)
         r = self.ok(self.home, "land", "ship", "--record", head, "--reason", "merged by hand")
