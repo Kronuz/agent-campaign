@@ -207,9 +207,10 @@ class Campaigns(CampaignCase):
         self.assertLess(self.job(second)["started"], self.job(theirs)["started"], "light work cut into the turn")
         self.assertIn("window open until", self.ok(self.home, "window").out)
 
-    def test_light_work_queued_before_a_turns_drains_goes_ahead_of_them(self) -> None:
-        """A priority-1 light job queued before the drains of a turn goes ahead of them once the slot frees,
-        whatever its length, and never runs beside a drain."""
+    def test_light_work_queued_before_a_turns_drains_waits_for_the_due_ones(self) -> None:
+        """A priority-1 light job queued before the drains of a turn: once its slot frees the drains are due,
+        so it goes after the first of them (no unstarted light job goes ahead of a due drain), and it
+        never runs beside a drain."""
         self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT="8", CAMPAIGN_DRAIN_TURN="6")
         go = self.root / "go"  # ours holds the only light slot until the turn opens, however slow submits are
         ours = self.submit(self.home, "--level", "light", "--force", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
@@ -221,8 +222,10 @@ class Campaigns(CampaignCase):
         go.touch()
         self.ok(self.home, "wait", ours, first, second, "--timeout", "120", timeout=150)
         self.ok(self.other, "wait", gate, "--timeout", "120", timeout=150)
-        self.assertLess(self.job(gate)["started"], self.job(first)["started"], "drains queued after it went first")
-        self.assertGreaterEqual(self.job(first)["started"], self.job(gate)["ended"], "a drain beside light work")
+        g = self.job(gate)
+        self.assertGreaterEqual(g["started"], self.job(first)["ended"], "light work went ahead of a due drain")
+        for d in (self.job(first), self.job(second)):
+            self.assertTrue(d["started"] >= g["ended"] or g["started"] >= d["ended"], "a drain beside light work")
 
     def test_a_window_runs_drains_back_to_back(self) -> None:
         """Inside a window, queued drains go before light work; without one, light work goes first."""

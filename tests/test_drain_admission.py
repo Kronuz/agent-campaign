@@ -177,10 +177,11 @@ class Admission(unittest.TestCase):
         start, _, after = self.module.plan([drain, soak, nxt], NOW, turn)
         self.assertEqual((after, [j["id"] for j in start]), (turn, ["000002"]))
 
-    def test_light_work_that_waited_a_turn_for_the_machine_goes_in_readiness_order(self) -> None:
+    def test_light_work_that_waited_a_turn_for_the_machine_waits_at_most_the_turn(self) -> None:
         """A3, the bound the starved rule kept: light work queued two hours in no slot, and in a slot its drain
-        freed over a turn ago, waits only for the drain queued before it, then goes ahead of the drain
-        queued after it; no light stretch is cut, and the turn stays."""
+        freed over a turn ago, waits for the open turn's due drains (no unstarted light job goes ahead of a
+        due drain), then starts within a tick of the last one's end and within DRAIN_TURN of the turn's
+        opening; no light stretch is cut, and the turn stays."""
         specs: list[dict[str, Any]] = [{}, {"commit": "c0ffee", "slot": "s"}]
         for spec in specs:
             with self.subTest(spec=spec):
@@ -193,8 +194,10 @@ class Admission(unittest.TestCase):
                 seen, turns = self.run_plan([drain, old, waited, before, after], turn, until=NOW + 1800)
                 self.assertEqual({t.get("for") for t in turns}, {"drain turn"})
                 self.assertEqual(seen[before["id"]]["hold"], NOW, "the drain queued before it waited")
-                self.assertLessEqual(seen[waited["id"]]["hold"], seen[before["id"]]["ended"] + TICK, "it starved")
-                self.assertGreaterEqual(seen[after["id"]]["hold"], seen[waited["id"]]["ended"], "a later drain cut in")
+                last = max(seen[before["id"]]["ended"], seen[after["id"]]["ended"])
+                self.assertGreaterEqual(seen[waited["id"]]["hold"], last, "it went ahead of a due drain")
+                self.assertLessEqual(seen[waited["id"]]["hold"], last + TICK, "it starved")
+                self.assertLessEqual(seen[waited["id"]]["hold"], turn["until"], "it waited past the turn")
 
     def test_eight_built_drains_beside_light_work_drain_within_one_turn(self) -> None:
         """A2: tests/queue_sim.py's eight built drains (queue_sim.built_drains), each with two light jobs in

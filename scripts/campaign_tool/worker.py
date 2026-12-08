@@ -540,14 +540,16 @@ def plan(
     (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
     drain (priority below 0) is due only a DRAIN_WAIT after work of higher priority last waited.
 
-    One order by readiness: a drain ready at R (its submit, or its `--after` jobs' end) is due at
-    D = R + DRAIN_WAIT, whatever drain ran since. Light work ready before R (`free_since`) goes ahead of it
-    whatever its length, and the drain waits for it; work ready after R starts only if expected to end by
-    max(D, E), E the expected end of the work running (from D, by E). So a drain takes its hold by
-    max(D, the end of the work ready before it), after the due drains ahead of it in drain order, plus what
-    work overruns its expectation by, plus the batch cap: after BATCH_JOBS drains back to back, the light
-    work one tick starts goes first whatever its readiness; and a light job waits at most for the drains
-    ready before it."""
+    One order by readiness until a drain is due: a drain ready at R (its submit, or its `--after` jobs'
+    end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
+    (`free_since`) goes ahead of it whatever its length; work ready after R starts only if expected to end
+    by max(D, E), E the expected end of the work running. From D no light job that has not started goes
+    ahead of a due drain. The two ceilings:
+    - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
+      by), after the due drains ahead of it in drain order, plus the batch cap's one yield: after a batch
+      of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes first;
+    - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
+      run of back-to-back drains, and the light work queued before them starts then."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
     pending = [  # the drains not yet admitted to their hold
         j
@@ -709,9 +711,11 @@ def plan(
         window = True
 
     def ends_by(j: Json) -> float:
-        """When work J started now must end: by the due of a ready drain that became ready before it (now,
-        once due) or the running work's end, whichever is later; inf when it was ready before them all."""
-        dues = [now if d["id"] in overdue else due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
+        """When work J started now must end: by the due of a ready drain that became ready before it, or now
+        once any drain is due, or the running work's end, whichever is later; inf when no drain bounds it."""
+        if overdue:
+            return max(now, free_at)
+        dues = [due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
         return max(min(dues), free_at) if dues else math.inf
 
     # while the last heavy job's drain holds and its batch has room, the next heavy job goes first, so
@@ -734,7 +738,7 @@ def plan(
         """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
         fewer drains admitted in the turn, then submit order; the rest keep their order."""
         of = j.get("job", j)
-        if not mine(j) and free_since(j) < first_ready:
+        if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
             return (1,)

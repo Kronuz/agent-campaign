@@ -148,11 +148,11 @@ class Bound(unittest.TestCase):
         for j in long:
             self.assertGreaterEqual(seen[j["id"]].get("hold", 0.0), seen[drain["id"]]["ended"], j["id"])
 
-    def test_the_2026_12_07_shape_runs_work_in_readiness_order(self) -> None:
-        """A1, msg-295: a drain turn is open and its first drain just ended. A priority-1 job queued before
-        the next drain (Detent's, queued since 17:49) goes ahead of it; a 56-minute suite queued after it
-        (34dc63) waits for it. The drain takes its hold when the job before it ends, and the suite after
-        the drain; no light stretch is cut."""
+    def test_the_2026_12_07_shape_runs_the_due_drain_first(self) -> None:
+        """A1, msg-295, round 5: a drain turn is open and its first drain just ended. The next drain
+        (Detent's, queued since 17:49) is due, so no unstarted light job goes ahead of it: it takes its
+        hold at once; a priority-1 job queued before it and a 56-minute suite queued after it (34dc63)
+        start when it ends. No light stretch is cut."""
         ran = self.ended(self.job(1, "exclusive", "d", NOW - 15_000, 3), NOW - 4)
         nxt = self.built(self.job(2, "exclusive", "d", NOW - 14_995, 3), NOW - 200)
         before = self.job(3, "light", "d", NOW - 16_000, 5, priority=1)
@@ -160,23 +160,29 @@ class Bound(unittest.TestCase):
         turn = {"until": NOW + 3400, "for": "drain turn", "opened": NOW - 200, "since": NOW - 200}
         seen, turns = simulate(self.module, [ran, nxt, before, suite], turn, (NOW, NOW + 7200))
         self.assertNotIn("light stretch", {t.get("for") for t in turns})
-        self.assertEqual(seen[before["id"]]["hold"], NOW, "the job queued before the drain waited")
-        hold = seen[nxt["id"]].get("hold", float("inf"))
-        self.assertLessEqual(hold, seen[before["id"]]["ended"] + TICK, f"drain held {hold - NOW:+.0f} s")
-        self.assertGreaterEqual(seen[suite["id"]].get("hold", 0.0), seen[nxt["id"]]["ended"], "the suite went first")
+        self.assertEqual(seen[nxt["id"]].get("hold"), NOW, "the due drain waited")
+        end = seen[nxt["id"]]["ended"]
+        for j in (before, suite):
+            self.assertGreaterEqual(seen[j["id"]].get("hold", 0.0), end, f"{j['id']} went ahead of the due drain")
+            self.assertLessEqual(seen[j["id"]].get("hold", float("inf")), end + TICK, f"{j['id']} starved")
 
-    def test_a_long_suite_waits_only_for_the_drains_queued_before_it(self) -> None:
-        """The ruling's other bound: a 56-minute suite queued after one drain (due in 10 minutes) and before a
-        stream of drains, one every 5 minutes. It waits for the first drain only: it starts once that
-        drain ends, and every drain queued after it waits for it."""
+    def test_a_long_suite_waits_at_most_one_drain_turn(self) -> None:
+        """The light ceiling: a 56-minute suite queued after one drain (due in 10 minutes) and with a stream
+        of drains, one every 5 minutes. It cannot end by the first drain's due, so it waits; once that
+        drain is due no unstarted light job goes ahead of the due drains, and the suite starts within one
+        DRAIN_TURN of that due, after the first drain. Every drain queued after it took its hold waits
+        for it."""
         first = self.job(1, "exclusive", "x", NOW - 600, 5)
         suite = self.job(2, "light", "c", NOW - 60, 56)
         stream = [self.job(10 + k, "exclusive", "y", NOW - 30 + 300 * k, 5) for k in range(12)]
         seen, _ = simulate(self.module, [first, suite, *stream], {}, (NOW, NOW + 10_800))
-        self.assertGreaterEqual(seen[suite["id"]]["hold"], seen[first["id"]]["ended"])
-        self.assertLessEqual(seen[suite["id"]]["hold"], seen[first["id"]]["ended"] + TICK, "the suite starved")
+        hold = seen[suite["id"]].get("hold", float("inf"))
+        due = float(first["spec"]["submitted"]) + self.drain_wait
+        self.assertGreaterEqual(hold, seen[first["id"]]["ended"])
+        self.assertLessEqual(hold, due + 3600 + TICK, f"the suite starved: {hold - NOW:+.0f} s")  # DRAIN_TURN
         for d in stream:
-            self.assertGreaterEqual(seen[d["id"]].get("hold", float("inf")), seen[suite["id"]]["ended"], d["id"])
+            if float(d["spec"]["submitted"]) > hold:
+                self.assertGreaterEqual(seen[d["id"]].get("hold", float("inf")), seen[suite["id"]]["ended"], d["id"])
 
     def test_a_drain_ending_does_not_restart_another_campaigns_wait(self) -> None:
         """A2, one tick: X's drain ended ten seconds ago; Y's, ready 1300 s ago, is due: it is claimed now,
@@ -206,6 +212,22 @@ class Bound(unittest.TestCase):
             before = seen[d["id"]]["ended"]
             after = [j for j in stream if float(j["spec"]["submitted"]) >= float(d["spec"]["submitted"])]
             self.assertEqual(self.outlasting(seen, after, hold, max(due, NOW)), [], d["id"])
+
+    def test_light_work_waits_at_most_one_drain_turn_under_a_drain_backlog(self) -> None:
+        """Round 5, the light ceiling: a 60-minute light job queued before a stream of 10-minute drains (one
+        every 5 minutes, more than the host runs) waits for its slot's running job until after the first
+        drain is due, then for the due drains. It starts within one DRAIN_TURN of the first drain's due,
+        after at least one of them."""
+        slot = {"commit": "c0ffee", "slot": "s"}
+        holder = self.running(self.job(1, "light", "c", NOW - 2400, 20, **slot), NOW - 600)
+        long = self.job(2, "light", "c", NOW - 1800, 60, **slot)
+        stream = [self.job(10 + k, "exclusive", "d", NOW - 1500 + 300 * k, 10) for k in range(24)]
+        seen, _ = simulate(self.module, [holder, long, *stream], {}, (NOW, NOW + 7200))
+        due = float(stream[0]["spec"]["submitted"]) + self.drain_wait
+        turn = 3600.0  # DRAIN_TURN, CAMPAIGN_DRAIN_TURN's default
+        hold = seen[long["id"]].get("hold", float("inf"))
+        self.assertLessEqual(hold, due + turn + TICK, f"held {hold - NOW:+.0f} s, first due {due - NOW:+.0f} s")
+        self.assertGreaterEqual(hold, seen[stream[0]["id"]].get("ended", float("inf")), "the due drain waited")
 
 
 def store_job(path: Path) -> dict[str, Any] | None:
