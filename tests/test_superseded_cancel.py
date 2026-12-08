@@ -26,6 +26,11 @@ from harness import CampaignCase, Result, campaign_module
 STALE = 10.0  # the harness's CAMPAIGN_STALE_SECONDS
 
 
+def unknown(_pid: int) -> str:
+    """`core.started` of a process whose start time no reaper can know."""
+    return ""
+
+
 @contextlib.contextmanager
 def silent(_beat: Path, limit: float | None = None) -> Iterator[None]:
     """`runner.beating` of a process that beats no more."""
@@ -86,7 +91,7 @@ class Superseded(CampaignCase):
                 tool = campaign_module()
                 with contextlib.ExitStack() as stack:
                     if not known:
-                        stack.enter_context(mock.patch.object(tool.jobs, "started", lambda _pid: ""))
+                        stack.enter_context(mock.patch.object(tool.jobs, "started", unknown))
                     yield tool, tool.campaign.find_campaign(self.home)
             finally:
                 os.chdir(cwd)
