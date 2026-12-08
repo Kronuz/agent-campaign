@@ -100,7 +100,8 @@ bounds; tests/test_drain_starve.py tests them):
   light work ready after R starts only if expected to end by max(D, the running work's end).
 - From D, no light job that has not started goes ahead of a due drain. A due drain waits at most for
   the work running at D to end, plus the batch cap's one yield: after BATCH_JOBS drains or
-  BATCH_MINUTES back to back, the light work one tick starts goes first.
+  BATCH_MINUTES back to back, the light work one tick starts goes first, each job expected to end
+  within YIELD_SECONDS (2 h) of the running work's end.
 - Light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
   run of back-to-back drains, and the light work queued before them starts then.
 

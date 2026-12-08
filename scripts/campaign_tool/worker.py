@@ -461,6 +461,7 @@ def stalls(jobs: list[Json], now: float) -> list[tuple[str, str]]:
 # gets the machine: the queue history's batches (12 h, 2026-11-18) ran a median of 2.7 minutes per job
 BATCH_JOBS = int(os.environ.get("CAMPAIGN_BATCH_JOBS") or 6)
 BATCH_MINUTES = float(os.environ.get("CAMPAIGN_BATCH_MINUTES") or 30)
+YIELD_SECONDS = 2 * 3600.0  # a full batch's yield starts light work expected to end within this of the running work
 
 
 def batch_of(jobs: list[Json]) -> Json:
@@ -548,7 +549,7 @@ def plan(
     - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
       by), after the due drains ahead of it in drain order, plus the batch cap's one yield: after a batch
       of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes first,
-      each job expected to end by max(now, E) + DRAIN_TURN;
+      each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
     - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
       run of back-to-back drains, and the light work queued before them starts then."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
@@ -786,9 +787,9 @@ def plan(
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        by = max(ends_by(j), max(now, free_at) + drain_turn) if full else ends_by(j)
+        by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
         if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
-            continue  # a drain would wait past its due (a full batch's yield: past a turn more): it waits
+            continue  # a drain would wait past its due (a full batch's yield: past YIELD_SECONDS more)
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
         if is_late and not is_heavy and late >= max(1, slots // 2):
