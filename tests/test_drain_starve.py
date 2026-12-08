@@ -1,6 +1,7 @@
-"""A built drain runs within a bound, whatever light work is queued: a drain is due DRAIN_WAIT after it
-became ready, whatever drain ran since, and no light job starts before it is due that would end past it
-(or past the running work's end, when later). The bound is `plan`'s docstring's."""
+"""A built drain runs within a bound, whatever light work is queued, and light work within one, whatever
+drains are queued: one order by readiness. A drain is due DRAIN_WAIT after it became ready, whatever drain
+ran since; light work ready before it goes ahead of it, and light work ready after it starts only if it
+ends by its due (or the running work's end, when later). The bounds are `plan`'s docstring's."""
 
 from __future__ import annotations
 
@@ -118,19 +119,21 @@ class Bound(unittest.TestCase):
         j["state"] = {"state": "running", "phase": "built", "claimed": claimed}
         return j
 
-    def outlasting(self, seen: dict[str, dict[str, float]], since: float, until: float, by: float) -> list[str]:
-        """The light jobs that took their hold from SINCE to UNTIL expected to end past BY."""
+    def outlasting(
+        self, seen: dict[str, dict[str, float]], after: list[dict[str, Any]], until: float, by: float
+    ) -> list[str]:
+        """The jobs of AFTER (ready after a drain) that took their hold before UNTIL expected to end past BY."""
         return [
-            f"{jid} at {s['hold'] - NOW:+.0f} s, ends {s['hold'] + s['expect'] - NOW:+.0f} s"
-            for jid, s in seen.items()
-            if "hold" in s and since <= s["hold"] < until and s["hold"] + s["expect"] > by
+            f"{j['id']} at {s['hold'] - NOW:+.0f} s, ends {s['hold'] + s['expect'] - NOW:+.0f} s"
+            for j in after
+            if "hold" in (s := seen[j["id"]]) and s["hold"] < until and s["hold"] + s["expect"] > by
         ]
 
     def test_light_work_longer_than_the_drains_wait_waits_for_it(self) -> None:
         """A1: a drain ready 5 minutes ago (due in 15) beside a light job ending in 9, with light jobs queued
-        that run 20 and 30 minutes and a stream of 5-minute ones. The drain takes its hold at its due;
-        no light job started after it became ready ends past max(its due, the running job's end); the
-        long ones start after it."""
+        after it that run 20 and 30 minutes and a stream of 5-minute ones. The drain takes its hold at its
+        due; no light job queued after it ends past max(its due, the running job's end); the long ones
+        start after it."""
         ready = NOW - 300
         drain = self.job(1, "exclusive", "d", ready, 5)
         due = ready + self.drain_wait
@@ -141,27 +144,39 @@ class Bound(unittest.TestCase):
         seen, _ = simulate(self.module, [drain, running, *long, *stream], {}, (NOW, NOW + 7200))
         hold = seen[drain["id"]].get("hold", float("inf"))
         self.assertLessEqual(hold, max(due, end) + TICK, f"drain held {hold - NOW:+.0f} s, due {due - NOW:+.0f} s")
-        self.assertEqual(self.outlasting(seen, ready, hold, max(due, end)), [])
+        self.assertEqual(self.outlasting(seen, [*long, *stream], hold, max(due, end)), [])
         for j in long:
             self.assertGreaterEqual(seen[j["id"]].get("hold", 0.0), seen[drain["id"]]["ended"], j["id"])
 
-    def test_the_2026_12_07_shape_keeps_a_suite_out_of_the_light_stretch(self) -> None:
-        """A1, msg-295: the starved rule cut a drain turn when its drain ended (a priority-1 job queued two
-        hours), so the drain kept behind it is due when the light stretch ends, DRAIN_WAIT later. A 56-minute
-        suite queued beside it (34dc63) waits for that drain instead of starting in the stretch, and the
-        drain takes its hold when the stretch ends; the starved job still runs in it."""
+    def test_the_2026_12_07_shape_runs_work_in_readiness_order(self) -> None:
+        """A1, msg-295: a drain turn is open and its first drain just ended. A priority-1 job queued before
+        the next drain (Detent's, queued since 17:49) goes ahead of it; a 56-minute suite queued after it
+        (34dc63) waits for it. The drain takes its hold when the job before it ends, and the suite after
+        the drain; no light stretch is cut."""
         ran = self.ended(self.job(1, "exclusive", "d", NOW - 15_000, 3), NOW - 4)
-        kept = self.built(self.job(2, "exclusive", "d", NOW - 14_995, 3), NOW - 200)
-        starved = self.job(3, "light", "d", NOW - 7200, 5, priority=1)
+        nxt = self.built(self.job(2, "exclusive", "d", NOW - 14_995, 3), NOW - 200)
+        before = self.job(3, "light", "d", NOW - 16_000, 5, priority=1)
         suite = self.job(4, "light", "c", NOW - 1700, 56)
-        until = NOW - 4 + self.drain_wait
         turn = {"until": NOW + 3400, "for": "drain turn", "opened": NOW - 200, "since": NOW - 200}
-        seen, turns = simulate(self.module, [ran, kept, starved, suite], turn, (NOW, NOW + 7200))
-        self.assertEqual(turns[0].get("for"), "light stretch", "the starved rule cut the turn")
-        self.assertEqual(seen[starved["id"]]["hold"], NOW)
-        hold = seen[kept["id"]].get("hold", float("inf"))
-        self.assertLessEqual(hold, until + TICK, f"kept drain held {hold - NOW:+.0f} s, due {until - NOW:+.0f} s")
-        self.assertGreaterEqual(seen[suite["id"]].get("hold", 0.0), seen[kept["id"]]["ended"], "the suite went first")
+        seen, turns = simulate(self.module, [ran, nxt, before, suite], turn, (NOW, NOW + 7200))
+        self.assertNotIn("light stretch", {t.get("for") for t in turns})
+        self.assertEqual(seen[before["id"]]["hold"], NOW, "the job queued before the drain waited")
+        hold = seen[nxt["id"]].get("hold", float("inf"))
+        self.assertLessEqual(hold, seen[before["id"]]["ended"] + TICK, f"drain held {hold - NOW:+.0f} s")
+        self.assertGreaterEqual(seen[suite["id"]].get("hold", 0.0), seen[nxt["id"]]["ended"], "the suite went first")
+
+    def test_a_long_suite_waits_only_for_the_drains_queued_before_it(self) -> None:
+        """The ruling's other bound: a 56-minute suite queued after one drain (due in 10 minutes) and before a
+        stream of drains, one every 5 minutes. It waits for the first drain only: it starts once that
+        drain ends, and every drain queued after it waits for it."""
+        first = self.job(1, "exclusive", "x", NOW - 600, 5)
+        suite = self.job(2, "light", "c", NOW - 60, 56)
+        stream = [self.job(10 + k, "exclusive", "y", NOW - 30 + 300 * k, 5) for k in range(12)]
+        seen, _ = simulate(self.module, [first, suite, *stream], {}, (NOW, NOW + 10_800))
+        self.assertGreaterEqual(seen[suite["id"]]["hold"], seen[first["id"]]["ended"])
+        self.assertLessEqual(seen[suite["id"]]["hold"], seen[first["id"]]["ended"] + TICK, "the suite starved")
+        for d in stream:
+            self.assertGreaterEqual(seen[d["id"]].get("hold", float("inf")), seen[suite["id"]]["ended"], d["id"])
 
     def test_a_drain_ending_does_not_restart_another_campaigns_wait(self) -> None:
         """A2, one tick: X's drain ended ten seconds ago; Y's, ready 1300 s ago, is due: it is claimed now,
@@ -189,7 +204,8 @@ class Bound(unittest.TestCase):
             due = float(d["spec"]["submitted"]) + self.drain_wait
             self.assertLessEqual(hold, max(due, before) + TICK, f"{d['id']} held {hold - NOW:+.0f} s")
             before = seen[d["id"]]["ended"]
-            self.assertEqual(self.outlasting(seen, float(d["spec"]["submitted"]), hold, max(due, NOW)), [], d["id"])
+            after = [j for j in stream if float(j["spec"]["submitted"]) >= float(d["spec"]["submitted"])]
+            self.assertEqual(self.outlasting(seen, after, hold, max(due, NOW)), [], d["id"])
 
 
 def store_job(path: Path) -> dict[str, Any] | None:
@@ -222,11 +238,11 @@ def at(record: dict[str, Any], t0: float) -> dict[str, Any] | None:
 @unittest.skipUnless(STORE and Path(STORE).is_dir(), "DRAIN_STARVE_STORE names no job store")
 class Replay(unittest.TestCase):
     """A4: the store's queue from 22:23:32 on 2026-12-07, when Detent's drains were built, through the
-    worker's plan to 23:25, every job running as long as it ran (one that never ran, its expectation;
+    worker's plan for two hours, every job running as long as it ran (one that never ran, its expectation;
     one cancelled while queued leaves at its cancel), each claim taking its hold at once."""
 
     T0 = 1796711012.6  # e3f3d0's build ended 22:23:32.53
-    END = T0 + 3700
+    END = T0 + 7200
     DETENT = ("261207-181332-0daa62", "261207-181337-e3f3d0", "261207-181342-d4e046", "261207-181347-1847a1")
     SUITE = "261207-220142-34dc63"
 
@@ -274,50 +290,66 @@ class Replay(unittest.TestCase):
                 gone[r["id"]] = ended
         return jobs, gone, real
 
-    def test_the_2026_12_07_queue_admits_detents_drain_by_its_due(self) -> None:
+    def test_the_2026_12_07_queue_runs_in_readiness_order(self) -> None:
+        """The light work queued after e3f3d0 that the replay starts while it waits ends by its due or the
+        running work's end; the light work queued before it (the starved rule's) needs no stretch."""
         jobs, gone, real = self.queue()
         turn = {"until": 1796714587.0, "for": "drain turn", "opened": 1796710987.0, "since": 1796709660.868243}
         seen, turns = simulate(self.module, jobs, turn, (self.T0, self.END), tick=10.0, gone=gone)
         first = self.DETENT[1]  # e3f3d0: the drain that waited
+        ready = float(real[first]["spec"]["submitted"])
+        due = ready + 2 * self.module.SHORT_RUN * 60
         hold = seen[first].get("hold", float("inf"))
-        stretches = [t for t in turns if t.get("for") == "light stretch"]
-        submitted = float(real[first]["spec"]["submitted"])
-        kept = [float(t["until"]) for t in stretches if float(t["opened"]) >= submitted and float(t["opened"]) < hold]
-        due = kept[0] if kept else max(self.T0, submitted + 2 * self.module.SHORT_RUN * 60)
-        late = [
-            (jid, s["hold"] + s["expect"] - s["ended"])
-            for jid, s in seen.items()
-            if "hold" in s
-            and "ended" in s
-            and s["hold"] < due < s["ended"]
-            and real[jid]["spec"].get("level") == "light"
-        ]
-        overrun = max((max(0.0, -d) for _, d in late), default=0.0)
-        self.table(seen, real, due, hold)
-        self.assertLessEqual(hold, due + overrun + 10.0, f"e3f3d0 held at {clock(hold)}, due {clock(due)}")
+        light = {jid: s for jid, s in seen.items() if "hold" in s and real[jid]["spec"].get("level") == "light"}
+
+        def running_end(t: float) -> float:  # the expected end of the light work running at T, as plan saw it
+            return max(
+                (s["hold"] + s["expect"] for s in light.values() if s["hold"] < t < s.get("ended", 1e12)), default=t
+            )
+
         outlast = [
             f"{jid} {clock(s['hold'])} ends {clock(s['hold'] + s['expect'])}"
-            for jid, s in seen.items()
-            if "hold" in s
-            and self.T0 <= s["hold"] < hold
-            and real[jid]["spec"].get("level") == "light"
-            and s["hold"] + s["expect"] > due
+            for jid, s in light.items()
+            if self.T0 <= s["hold"] < hold
+            and float(real[jid]["spec"]["submitted"]) > ready
+            and s["hold"] + s["expect"] > max(due, running_end(s["hold"])) + 1.0
         ]
-        self.assertEqual(outlast, [], f"light work outlasting e3f3d0's due {clock(due)}")
+        self.table(seen, real, due, hold, turns)
+        self.assertLess(hold, self.END, "e3f3d0 never took its hold")
+        self.assertNotIn("light stretch", {t.get("for") for t in turns})
+        self.assertEqual(outlast, [], f"light work queued after e3f3d0 outlasting its due {clock(due)}")
 
     def table(
-        self, seen: dict[str, dict[str, float]], real: dict[str, dict[str, Any]], due: float, hold: float
+        self,
+        seen: dict[str, dict[str, float]],
+        real: dict[str, dict[str, Any]],
+        due: float,
+        hold: float,
+        turns: list[dict[str, Any]],
     ) -> None:
-        print(f"\ne3f3d0 due {clock(due)}, held {clock(hold)}")
-        print("| job | level | real hold | replay hold | replay end | expected end |")
-        print("|---|---|---|---|---|---|")
-        for jid in (*self.DETENT, self.SUITE):
+        print(
+            f"\ne3f3d0 due {clock(due)}, held {clock(hold)}; turn records: {sorted({str(t.get('for')) for t in turns})}"
+        )
+        # the starved rule's candidates: priority-1 light work queued over DRAIN_TURN at T0
+        starved = sorted(
+            jid
+            for jid, r in real.items()
+            if r["spec"].get("level") == "light"
+            and int(r["spec"].get("priority", 0)) >= 1
+            and float(r["spec"].get("submitted") or 0) < self.T0 - 3600
+            and float(r["state"].get("ended") or 1e12) > self.T0
+        )
+        print("| job | level | prio | submitted | real hold | replay hold | replay end | expected end |")
+        print("|---|---|---|---|---|---|---|---|")
+        for jid in (*self.DETENT, self.SUITE, *starved):
             s, st = seen.get(jid, {}), real[jid]["state"]
             real_hold = st.get("admitted") if real[jid]["spec"].get("level") in HEAVY else st.get("started")
             expected = clock(s["hold"] + s["expect"]) if "hold" in s else "-"
             row = (
                 jid,
                 real[jid]["spec"]["level"],
+                real[jid]["spec"].get("priority", 0),
+                clock(real[jid]["spec"].get("submitted")),
                 clock(real_hold),
                 clock(s.get("hold")),
                 clock(s.get("ended")),

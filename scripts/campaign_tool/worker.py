@@ -540,16 +540,16 @@ def plan(
     (one they run after did not succeed), and the drain turn's record ({} for none). A heavy job with a
     build starts it as light work (state phase "build"); once built, it waits in the heavy queue's order
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
-    every due one; a drain holds no one up until it is due, and takes its hold once no light job runs
+    every due one; a drain takes its hold once it is due (or in a lull) and no light job runs
     (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
     drain (priority below 0) is due only a DRAIN_WAIT after work of higher priority last waited.
 
-    The bound: a drain ready at R (its submit, or its `--after` jobs' end) is due at D = R + DRAIN_WAIT,
-    whatever drain ran since; one queued when the starved rule cut its turn, at the light stretch's end
-    (DRAIN_WAIT after the drain that ended the turn). While a drain is ready, light work starts only if
-    expected to end by max(D, E), E the expected end of the work running (from D, by E). So the drain
-    takes its hold by max(D, E), after the due drains ahead of it in drain order, plus what running work
-    overruns its expectation by, and plus a full batch's one light-first yield (within DRAIN_HOLD of D)."""
+    One order by readiness: a drain ready at R (its submit, or its `--after` jobs' end) is due at
+    D = R + DRAIN_WAIT, whatever drain ran since. Light work ready before R (`free_since`) goes ahead of it
+    whatever its length, and the drain waits for it; work ready after R starts only if expected to end by
+    max(D, E), E the expected end of the work running (from D, by E). So a drain takes its hold by
+    max(D, the end of the work ready before it), after the due drains ahead of it in drain order, plus what
+    work overruns its expectation by; and a light job waits at most for the drains ready before it."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
     pending = [  # the drains not yet admitted to their hold
         j
@@ -567,8 +567,6 @@ def plan(
     drain_wait = float(os.environ.get("CAMPAIGN_DRAIN_WAIT", str(2 * SHORT_RUN * 60)))
     drain_slack = float(os.environ.get("CAMPAIGN_DRAIN_SLACK", "600"))
     drain_turn = float(os.environ.get("CAMPAIGN_DRAIN_TURN", "3600"))
-    # light work started while a drain is queued ends by its due plus this: soaks wait, builds and suites do not
-    drain_hold = float(os.environ.get("CAMPAIGN_DRAIN_HOLD", "14400"))
     age = float(os.environ.get("CAMPAIGN_AGE", "3600"))  # seconds before a queued job outranks shorter ones
     states = {j["id"]: j["state"].get("state") for j in jobs}
     queued = [j for j in jobs if states[j["id"]] == "queued"]
@@ -614,12 +612,6 @@ def plan(
             return min(60.0 * LIGHT_RUN, max(last))
         return expected_seconds(spec, took)
 
-    # the last drain that ran ends the light stretch a cut turn gives: one cancelled or skipped while
-    # queued never held the machine
-    last_drain = max(
-        (float(j["state"].get("ended") or 0) for j in jobs if drains(j) and j["state"].get("started")),
-        default=0.0,
-    )
     # when each slot's last job, and each job, ended: the work behind them waited for them
     freed: dict[str, float] = {}
     finished: dict[str, float] = {}
@@ -627,9 +619,8 @@ def plan(
         finished[v["id"]] = stop = float(v["state"].get("ended") or 0)
         if slot := slot_of(v["spec"]):
             freed[slot] = max(freed.get(slot, 0.0), stop)
-    # the starved rule's light stretch: DRAIN_WAIT from the drain that ended its turn, after which the
-    # drains queued before it are due, whatever drain ends inside it
-    stretch: Json = turn if turn.get("for") == "light stretch" else {}
+    if turn.get("for") == "light stretch":
+        turn = {}  # a record of the starved rule's stretch, which the readiness order replaced: no turn
 
     # deferred drains wait for work of higher priority: the priorities waiting now, and when each last did
     def prio(j: Json) -> int:
@@ -645,24 +636,26 @@ def plan(
             stop = float(j["state"].get("claimed") or j["state"].get("ended") or 0)
             waited[prio(j)] = max(waited.get(prio(j), 0.0), stop)
 
-    def kept(j: Json) -> bool:
-        """Whether drain J was queued when the light stretch began: it is due when the stretch ends."""
-        return bool(stretch) and float(j["spec"].get("submitted") or 0) <= float(stretch["opened"])
-
     def eligible(j: Json) -> bool:
         """Whether drain J may be claimed: a deferred one only while no work of higher priority waits."""
         return prio(j) >= 0 or top is None or top <= prio(j)
 
-    def due_at(j: Json) -> float:
-        """When drain J falls due: DRAIN_WAIT after it became ready (its submit, or its `--after` jobs' end),
-        whatever drain ran since; one kept by a light stretch when the stretch ends; a deferred one
-        DRAIN_WAIT after work of higher priority last waited."""
+    def became_ready(j: Json) -> float:
+        """When drain J became ready: its submit, or its `--after` jobs' end (its own build does not count)."""
         afters = (finished.get(x, 0.0) for x in j["spec"].get("after", []))
-        since = max([float(j["spec"].get("submitted") or 0), *afters])
+        return max([float(j["spec"].get("submitted") or 0), *afters])
+
+    def free_since(j: Json) -> float:
+        """When light view J could first take the machine: its submit, its slot's and its afters' last end."""
+        afters = (finished.get(x, 0.0) for x in j["spec"].get("after", []))
+        return max(float(j["spec"].get("submitted") or now), freed.get(slot_of(j["spec"]), 0.0), *afters)
+
+    def due_at(j: Json) -> float:
+        """When drain J falls due: DRAIN_WAIT after it became ready, whatever drain ran since; a deferred
+        one DRAIN_WAIT after work of higher priority last waited."""
+        since = became_ready(j)
         if prio(j) < 0:  # a stretch with no work of higher priority waiting
             since = max([since, *(t for p, t in waited.items() if p > prio(j))])
-        elif kept(j):
-            return float(stretch["until"])
         return since + drain_wait
 
     # one drain at a time in a lull, from its claim (its build, or its wait for admission) to its end; a deferred
@@ -677,12 +670,8 @@ def plan(
     # an admitted drain holds the machine: quiet keeps new light holds out until it ends, and one
     # started before its hold is granted would cut ahead of it
     holding = any(j not in pending for j in claimed)
-    # when the first drain falls due: light work running far past it would hold it for hours
-    due = min((due_at(j) for j in ready_drains), default=0.0)
-
-    def outlasts(j: Json) -> bool:
-        """Whether light job J would run past the queued drain's due by more than DRAIN_HOLD."""
-        return bool(due) and now + expect(j) > max(due, now) + drain_hold
+    # one order by readiness: the work ready before the first ready drain goes ahead of it
+    first_ready = min((became_ready(j) for j in ready_drains), default=math.inf)
 
     def mine(j: Json) -> bool:
         """Whether view J is a drain's: its build, or its hold."""
@@ -690,8 +679,8 @@ def plan(
 
     def waits_for_host(j: Json) -> bool:
         """Whether light view J waits for the machine: not a drain's build, not held by its slot (a built
-        drain's, a running job's), and not kept back because it would outlast a queued drain (a soak)."""
-        return j["spec"].get("level") not in (*HEAVY, "none") and not mine(j) and not held(j) and not outlasts(j)
+        drain's, a running job's)."""
+        return j["spec"].get("level") not in (*HEAVY, "none") and not mine(j) and not held(j)
 
     wanting = {camp(j) for j in queued if waits_for_host(j)}
     sharing = max(1, len(wanting | {c for c, n in holds.items() if n}))
@@ -712,60 +701,32 @@ def plan(
     # an overdue drain also waits for a running strict job, which light work may share
     free_at = max([lights_end, *(ends(r) for r in running if r["spec"].get("level") == "strict")])
     drain_ok = lights_end - now <= drain_slack
-
-    def free_since(j: Json) -> float:
-        """When light view J could first take the machine: its submit, its slot's and its afters' last end."""
-        afters = (finished.get(x, 0.0) for x in j["spec"].get("after", []))
-        return max(float(j["spec"].get("submitted") or now), freed.get(slot_of(j["spec"]), 0.0), *afters)
-
-    # direct-path work that waited a turn for the machine; work its slot, its afters or a queued drain
-    # hold waits for them, and cutting the drains' turn for it would only make it wait longer
-    starved = [
-        j
-        for j in queued
-        if waits_for_host(j)
-        and int(j["spec"].get("priority", 0)) >= 1
-        and now - free_since(j) > drain_turn
-        and all(states.get(x) == "done" for x in j["spec"].get("after", []))
-        and now + expect(j) <= max(last_drain + drain_wait, free_at)  # the stretch a cut gives can run it
-    ]
     if turn.get("for") == "drain turn" and window_until(turn, now) <= 0:
-        turn = {}  # the turn is over: nothing for the starved rule to cut, no count to carry
-    if (
-        starved
-        and turn.get("for") == "drain turn"
-        and not any(drains(j) for j in running)
-        and last_drain >= float(turn.get("opened") or now)
-    ):
-        # direct-path work that waited a whole turn ends it once its running drain ends: light work has
-        # a stretch of DRAIN_WAIT from that drain's end, so a long drain queue cannot hold it for hours;
-        # the turn's fair share carries over to the turn after it
-        since = turn.get("since") or turn.get("opened")
-        cut: Json = {"until": last_drain + drain_wait, "for": "light stretch", "opened": last_drain, "since": since}
-        turn = stretch = cut
-    # an open window, not a light stretch: every ready drain is due, back to back
-    window = turn.get("for") != "light stretch" and window_until(turn, now) > 0
+        turn = {}  # the turn is over: no count to carry
+    # an open window: every ready drain is due, back to back
+    window = window_until(turn, now) > 0
     # a drain waiting for its build slot, or a deferred one behind work of higher priority, holds no one up
     overdue = {j["id"] for j in ready_drains if window or now >= due_at(j)}
     if overdue and not window:
-        # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN, then light
-        # work has DRAIN_WAIT again, so a queue of drains takes turns, not one per hour
-        since = stretch.get("since")
-        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": since or now}
+        # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN
+        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
         window = True
-    elif stretch and now >= float(stretch["until"]):
-        turn = {}  # the stretch is over and none of the drains it gave way to is overdue
-    # before a ready drain is due, work started now ends by its due (a cut's stretch counted)
-    by = 0.0 if overdue else min((due_at(j) for j in ready_drains), default=0.0)
+
+    def ends_by(j: Json) -> float:
+        """When work J started now must end: by the due of a ready drain that became ready before it (now,
+        once due) or the running work's end, whichever is later; inf when it was ready before them all."""
+        dues = [now if d["id"] in overdue else due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
+        return max(min(dues), free_at) if dues else math.inf
+
     # while the last heavy job's drain holds and its batch has room, the next heavy job goes first, so
-    # light work is not readmitted between them; a full batch lets light work go first once, even past
-    # an overdue drain, and the drains behind it wait for their turn
+    # light work is not readmitted between them; a full batch lets the light work the readiness order
+    # admits go first once, and the drains behind it wait for their turn
     batch = batch_of(jobs)
     room = bool(batch) and batch["jobs"] < BATCH_JOBS and now - batch["since"] < 60 * BATCH_MINUTES
     if batch:
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
-    # drains admitted by campaign in the turn, and in the turns before it that the starved rule cut
+    # drains admitted by campaign in the turn
     since = float(turn.get("since") or turn.get("opened") or now)
     taken = Counter(
         camp(j)
@@ -774,9 +735,11 @@ def plan(
     )
 
     def drain_order(j: Json) -> tuple[Any, ...]:
-        """Overdue drains first: by priority, then the campaign with fewer drains admitted in the turn, then
-        submit order; the rest keep their order."""
+        """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
+        fewer drains admitted in the turn, then submit order; the rest keep their order."""
         of = j.get("job", j)
+        if not mine(j) and free_since(j) < first_ready:
+            return (-1,)
         if not (mine(j) and of["id"] in overdue):
             return (1,)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
@@ -822,12 +785,10 @@ def plan(
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        if (overdue or by) and (weight or is_heavy) and not full and not mine(j) and now + expect(j) > max(by, free_at):
-            continue  # a ready drain waits: only work that ends by its due, or before the running work, starts
+        if (weight or is_heavy) and not mine(j) and now + expect(j) > ends_by(j):
+            continue  # a drain ready before it would wait past its due: it waits for that drain
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
-        if weight and outlasts(j):
-            continue  # it would run past a queued drain's due by more than DRAIN_HOLD: it waits for the drains
         if is_late and not is_heavy and late >= max(1, slots // 2):
             continue  # deferred work never takes every slot from the direct path
         if not is_heavy and not is_bare and not mine(j) and len(wanting) > 1 and holds[camp(j)] >= share:
