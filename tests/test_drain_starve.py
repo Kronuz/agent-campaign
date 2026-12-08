@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
 from harness import campaign_module
 
