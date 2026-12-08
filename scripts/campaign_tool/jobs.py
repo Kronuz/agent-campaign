@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -566,7 +566,7 @@ def fails_without_shown(code: int, log: Path | None) -> str:
 def claim(job: Json, retiring: bool = False) -> bool:
     """Takes queued JOB, once. RETIRING claims it to cancel it (`retiring`: the holder's pid), a claim
     like a runner's: its holder beats the heartbeat while it judges, and the reaper takes it back once
-    the beat is stale. `claim_holds` fences the cancel, `unclaim` may undo it, and a submit handed the
+    the beat is stale. `fenced` guards the cancel and `unclaim`, which may undo it, and a submit handed the
     job waits for the verdict (`settled`)."""
     try:
         (job["dir"] / "claim").mkdir()
@@ -585,17 +585,30 @@ def claim_holds(job: Json, token: Json) -> bool:
     return read_json(job["dir"] / "state.json") == token
 
 
-def unclaim(job: Json, token: Json) -> bool:
-    """Returns JOB, claimed retiring (TOKEN, its state then), to the queued state it was claimed from,
-    while that claim still holds; else leaves it alone."""
-    if not claim_holds(job, token):
-        return False
+@contextlib.contextmanager
+def fenced(job: Json, token: Json) -> Iterator[bool]:
+    """Holds JOB's `reaping` lock, the one `reap` takes, so no reaper takes the claim meanwhile, and
+    yields whether the claim is still TOKEN (`claim_holds`): the block writes only when it is. Yields
+    False while a reaper holds the lock."""
+    lock = job["dir"] / "reaping"
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        yield False
+        return
+    try:
+        yield claim_holds(job, token)
+    finally:
+        shutil.rmtree(lock, ignore_errors=True)
+
+
+def unclaim(job: Json) -> None:
+    """Returns JOB, claimed retiring, to the queued state it was claimed from; under `fenced`."""
     write_json(job["dir"] / "state.json", job["state"])
     with contextlib.suppress(FileNotFoundError):
         (job["dir"] / "heartbeat").unlink()
     with contextlib.suppress(FileNotFoundError):
         (job["dir"] / "claim").rmdir()
-    return True
 
 
 RETIRE_WAIT = 30.0  # seconds a submit handed a job being retired waits for the verdict

@@ -69,10 +69,14 @@ class Superseded(CampaignCase):
                 os.chdir(cwd)
 
     def retire(
-        self, hook: Callable[[Any, Any, dict[str, Any], str], None], stopped: bool = False
+        self,
+        hook: Callable[[Any, Any, dict[str, Any], str], None],
+        stopped: bool = False,
+        patch: Callable[[Any, contextlib.ExitStack], None] | None = None,
     ) -> list[tuple[str, str]]:
         """Fix's `retire`, run here, HOOK called after each `superseded` verdict. STOPPED: it beats no
-        heartbeat while it judges, as a stopped (Ctrl-Z) or hung process beats none."""
+        heartbeat while it judges, as a stopped (Ctrl-Z) or hung process beats none. PATCH(tool, stack)
+        patches more of the tool."""
         with self.tool() as (tool, c):
             real = tool.jobcmds.superseded
 
@@ -85,6 +89,8 @@ class Superseded(CampaignCase):
                 stack.enter_context(mock.patch.object(tool.jobcmds, "superseded", judged))
                 if stopped:
                     stack.enter_context(mock.patch.object(tool.jobcmds, "beating", silent))
+                if patch is not None:
+                    patch(tool, stack)
                 return list(tool.jobcmds.retire(c, [(c.ident, "fix")]))
 
     def queued(self, *args: str, cwd: str = "") -> str:
@@ -237,7 +243,13 @@ class Superseded(CampaignCase):
     def test_a_submit_handed_a_job_being_retired_gets_it_when_retire_keeps_it(self) -> None:
         """C2's other side, and review R2-4: the submit asks first, then waits for retire's verdict; a
         kept job is handed, not twinned."""
-        mine, theirs = self.handed_while_retiring(lambda tool, job, token: tool.jobs.unclaim(job, token))
+
+        def keep(tool: Any, job: dict[str, Any], token: dict[str, Any]) -> None:
+            with tool.jobs.fenced(job, token) as ours:
+                self.assertTrue(ours)
+                tool.jobs.unclaim(job)
+
+        mine, theirs = self.handed_while_retiring(keep)
         self.assertEqual(theirs, mine)
         self.assert_queued(mine)
         askers = [json.loads(f.read_text())[1] for f in (self.root / "jobs" / mine / "askers").iterdir()]
@@ -245,8 +257,9 @@ class Superseded(CampaignCase):
 
     def test_a_submit_handed_a_job_retire_cancels_queues_its_own(self) -> None:
         def cancel(tool: Any, job: dict[str, Any], token: dict[str, Any]) -> None:
-            self.assertTrue(tool.jobs.claim_holds(job, token))
-            tool.jobs.finish(tool.jobs.load_job(job["dir"]), -1, "cancelled", note="superseded")
+            with tool.jobs.fenced(job, token) as ours:
+                self.assertTrue(ours)
+                tool.jobs.finish(tool.jobs.load_job(job["dir"]), -1, "cancelled", note="superseded")
 
         mine, theirs = self.handed_while_retiring(cancel)
         self.assertNotEqual(theirs, mine)
@@ -329,6 +342,75 @@ class Superseded(CampaignCase):
         self.assertFalse(seen.get("runner"), f"a worker started the job a live retire held: {seen}")
         self.assertEqual([jid for jid, _ in done], [mine])
         self.assertFalse((self.root / "jobs" / mine / "a1" / "began").exists())
+
+    def raced(self, mine: str, *, keep: bool) -> tuple[list[tuple[str, str]], dict[str, Any]]:
+        """Review R4a/R4b: fix's retire, with a reaper that finds MINE's claim stale right inside retire's
+        fence (between its check and its write), the gate ended so a worker could run MINE. KEEP: an
+        asker appeared first, so retire unclaims. Returns retire's cancels and MINE's state then."""
+        seen: dict[str, Any] = {}
+        calls: list[str] = []
+
+        def judged(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
+            calls.append(job["id"])
+            if keep and job["id"] == mine and calls.count(mine) == 1:
+                tool.jobs.ask(mine, c.ident, "other")
+
+        def reaper_inside(tool: Any, stack: contextlib.ExitStack) -> None:
+            real = tool.jobs.claim_holds
+
+            def holds(job: dict[str, Any], token: dict[str, Any]) -> bool:
+                ok = bool(real(job, token))
+                if job["id"] == mine and not seen:
+                    beat = self.root / "jobs" / mine / "heartbeat"
+                    os.utime(beat, (time.time() - 100, time.time() - 100))
+                    tool.runner.reap()
+                    self.go.touch()
+                    time.sleep(2)  # a worker's tick, to start MINE if the reaper had freed it
+                    seen.update(self.job(mine))
+                return ok
+
+            stack.enter_context(mock.patch.object(tool.jobs, "claim_holds", holds))
+
+        return self.retire(judged, patch=reaper_inside), seen
+
+    def test_a_reaper_inside_retires_fence_never_frees_the_job_it_cancels(self) -> None:
+        """Review R4a: the check and the cancel are one step under the reaper's lock."""
+        mine = self.queued("--commit", self.c1, "--", "sleep 4; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        done, seen = self.raced(mine, keep=False)
+        self.assertEqual((seen["state"], seen.get("runner")), ("running", None), seen)
+        self.assertEqual([jid for jid, _ in done], [mine])
+        self.assertEqual(self.job(mine)["state"], "cancelled")
+        self.assertFalse(any((self.root / "jobs" / mine).glob("a*/began")), "a cancelled job ran")
+
+    def test_a_reaper_inside_retires_fence_never_starts_a_second_runner(self) -> None:
+        """Review R4b: the check and the unclaim are one step; the kept job runs once."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "sleep 4; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        done, seen = self.raced(mine, keep=True)
+        self.assertEqual((seen["state"], seen.get("runner")), ("running", None), seen)
+        self.assertEqual(done, [])
+        self.assert_ran_once(mine, 1)
+
+    def test_a_reaper_holding_the_lock_has_retire_leave_the_job(self) -> None:
+        """Review R4-1's other order: a reaper holds the job's lock at retire's verdict, so retire
+        writes nothing; the stale claim is reaped and the job runs once."""
+        mine = self.queued("--commit", self.c1, "--", "true mine")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        lock = self.root / "jobs" / mine / "reaping"
+        calls: list[str] = []
+
+        def reaping(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
+            calls.append(job["id"])
+            if job["id"] == mine and calls.count(mine) == 2:
+                lock.mkdir()
+
+        self.assertEqual(self.retire(reaping), [])
+        self.assertTrue(self.job(mine).get("retiring"), "retire wrote past a reaper's lock")
+        lock.rmdir()
+        self.go.touch()
+        self.assert_ran_once(mine, 2)
 
     def held_by(self, jid: str, pid: int) -> None:
         """JID claimed to cancel, as `retire` claims it, by a retire that then beat no more; PID holds it."""

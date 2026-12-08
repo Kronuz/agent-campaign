@@ -65,7 +65,7 @@ from .jobs import (
     askers,
     attempt_dir,
     claim,
-    claim_holds,
+    fenced,
     finish,
     guards,
     load_job,
@@ -771,9 +771,9 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
     """Cancels C's own queued jobs of QUESTS that are `superseded`, NEWER (the jobs just queued) aside,
     each with its reason on its record; one a kept pending job runs --after is kept. Each is judged
     again once claimed (askers and Evidence read afresh), so an asker recorded meanwhile
-    (`reuse.handed`) keeps it; both writes need the claim still retire's (`claim_holds`). Prints each
-    and the count, and returns (job, reason) per cancel. Running jobs finish: their result may serve
-    reuse."""
+    (`reuse.handed`) keeps it; both writes need the claim still retire's, checked and written under
+    the reaper's lock (`fenced`). Prints each and the count, and returns (job, reason) per cancel.
+    Running jobs finish: their result may serve reuse."""
     jobs = all_jobs()
     fresh = [j for j in jobs if j["id"] in newer]
     cited: dict[Asker, set[str]] = {}
@@ -806,16 +806,18 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
         token = load_job(j["dir"])["state"]
         with beating(j["dir"] / "heartbeat", limit=4 * STALE):  # a claim like a runner's: stale, it is reaped
             again = superseded({**load_job(j["dir"]), "state": j["state"]}, c, {}, fresh)
-        if not again:  # an asker or a row since
+        with fenced(j, token) as ours:  # the reaper's lock: its check and write are one step
+            if ours and not again:  # an asker or a row since
+                unclaim(j)
+            elif ours:
+                finish(load_job(j["dir"]), -1, "cancelled", note=why)
+        if not ours or not again:  # a reaper took the claim, or holds it: it decides
             waited.update(j["spec"].get("after", []))
-            kept = "kept" if unclaim(j, token) else "left (its claim was taken meanwhile)"
-            print(f"{kept} {jid}: asked for while it was judged", file=sys.stderr)
+            kept = "kept" if ours else "left (a reaper took its claim)"
+            print(
+                f"{kept} {jid}: " + ("asked for while it was judged" if not again else "not cancelled"), file=sys.stderr
+            )
             continue
-        if not claim_holds(j, token):  # the reaper took the claim: whoever holds it now decides
-            waited.update(j["spec"].get("after", []))
-            print(f"left {jid}: its claim was taken while it was judged", file=sys.stderr)
-            continue
-        finish(load_job(j["dir"]), -1, "cancelled", note=why)
         done.append((jid, why))
         print(f"superseded {jid} ({j['spec'].get('what', '')[:60]}): cancelled, {why}", file=sys.stderr)
     if done:
