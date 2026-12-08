@@ -777,7 +777,7 @@ def plan(
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        if (weight or is_heavy) and not mine(j) and now + expect(j) > ends_by(j):
+        if (weight or is_heavy) and not full and not mine(j) and now + expect(j) > ends_by(j):
             continue  # a drain ready before it would wait past its due: it waits for that drain
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
