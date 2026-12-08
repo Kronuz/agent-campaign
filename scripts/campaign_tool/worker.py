@@ -675,8 +675,8 @@ def plan(
         return j["spec"].get("level") not in (*HEAVY, "none") and not mine(j) and not held(j)
 
     wanting = {camp(j) for j in queued if waits_for_host(j)}
-    # one order by readiness: a drain waits for the light work that became ready before it
-    light_first = min((free_since(j) for j in queued if waits_for_host(j) and ready(j)), default=math.inf)
+    # one order by readiness: the work ready before the first ready drain goes ahead of it
+    first_ready = min((became_ready(j) for j in ready_drains), default=math.inf)
     sharing = max(1, len(wanting | {c for c, n in holds.items() if n}))
     slots = light_slots(heavy)
     share = math.ceil(slots / sharing)  # no slot idles while every campaign has its share
@@ -729,9 +729,11 @@ def plan(
     )
 
     def drain_order(j: Json) -> tuple[Any, ...]:
-        """Overdue drains first: by priority, then the campaign with fewer drains admitted in the turn, then
-        submit order; the rest keep their order."""
+        """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
+        fewer drains admitted in the turn, then submit order; the rest keep their order."""
         of = j.get("job", j)
+        if not mine(j) and free_since(j) < first_ready:
+            return (-1,)
         if not (mine(j) and of["id"] in overdue):
             return (1,)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
@@ -787,12 +789,12 @@ def plan(
             continue  # its campaign has its share while another campaign waits
         if held(j):
             continue  # its slot's job runs: it waits its turn, and the jobs behind it go on
-        if is_heavy and drains(j) and (light or light_first < became_ready(of)):
+        if is_heavy and drains(j) and light:
             if of["state"].get("state") == "queued":  # claimed now, it holds nothing until it is admitted
                 start.append({**of, "state": {**of["state"], "phase": "built"}})
                 busy |= {slot_of(j["spec"])} - {""}
                 drain_busy = True
-            continue  # its hold waits for the running work, and the light work ready before it
+            continue  # its hold waits for the running work: quiet would keep new light work out meanwhile
         yielded = yielded or (full and bool(weight))
         drain_busy = drain_busy or mine(j)
         if is_heavy:
