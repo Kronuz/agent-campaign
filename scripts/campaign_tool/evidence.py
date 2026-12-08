@@ -65,6 +65,7 @@ from .reuse import (
     job_at,
     job_for_check,
     job_with_key,
+    quest_globs,
     raced,
     shape,
     tested_docs,
@@ -549,19 +550,32 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
             views = [{**job, "spec": {**spec, **spec["refs"][k], "refs": alone}} for k in pins] or [job]
             held = fails_without_met(job) and any(mutant_holds(v, commits, quest) for v in views)
             return "" if held else stale_mutant(views[0], commits, quest)
+        files = (quest or {}).get("files")
         for commit in commits:
             with contextlib.suppress(CampaignError, KeyError):
-                if pins:  # the same job rerun with the quest's code at COMMIT
-                    refs = {k: {**r, "commit": commit} if k in pins else r for k, r in spec["refs"].items()}
-                    twin = job_with_key({**spec, "refs": refs})
-                else:
-                    twin = job_at(spec, commit, merged=True, files=(quest or {}).get("files"))
+                twin = (
+                    pinned_twin(spec, pins, commit, files) if pins else job_at(spec, commit, merged=True, files=files)
+                )
                 if twin and twin["state"].get("state") == "done":
                     return ""
         why = raced(job)
         return f"{jid} raced: {why}" if why else f"{jid} ran other code"
 
     return problem
+
+
+def pinned_twin(spec: Json, pins: Collection[str], commit: str, files: Sequence[str] | None) -> Json | None:
+    """The job with SPEC's identity whose refs PINS hold the quest's code at COMMIT, or at the nearest
+    ancestor whose evidence carries there (`carried_ancestors`), as `job_at` finds a same-repo job."""
+    repo = Path(spec["refs"][next(iter(pins))]["repo"])
+    scope = quest_globs(spec) if files is None else files
+    carried = [k for k, _, _ in carried_ancestors(repo, commit, spec, tested_docs(spec), merged=True, files=scope)]
+    for k in [commit, *carried]:
+        refs = {n: {**r, "commit": k} if n in pins else r for n, r in spec["refs"].items()}
+        twin = job_with_key({**spec, "refs": refs})
+        if twin is not None and twin["state"].get("state") == "done":
+            return twin
+    return None
 
 
 def ci_named(c: Campaign, p: Json, commits: list[str], name: str) -> str:

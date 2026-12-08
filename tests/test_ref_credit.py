@@ -22,7 +22,9 @@ class RefCredit(CampaignCase):
         super().setUp()
         self.other = self.repo("other", {"t.py": "print('a test')\n"})
         self.third = self.repo("third", {"x.py": "print(3)\n"})
+        self.git(self.home, "checkout", "-q", "-b", "feat")  # the quest's line, off main
         self.fix = self.commit(self.home, {"app.py": "print(2)\n"}, "the quest's code")
+        self.docs = self.commit(self.home, {"README.md": "documented\n"}, "docs only")
         self.later = self.commit(self.home, {"app.py": "print(2)\nprint('later')\n"}, "another commit of its line")
 
     def tool(self) -> Any:
@@ -46,6 +48,12 @@ class RefCredit(CampaignCase):
         self.assertEqual(tool.job_problem(self.home, [self.fix])(jid), "")
         self.assertEqual(tool.job_problem(self.home, [self.later])(jid), f"{jid} ran other code")
         self.assertEqual(tool.job_problem(self.home, [self.later, self.fix])(jid), "")
+
+    def test_a_docs_only_commit_after_the_ref_keeps_the_credit(self) -> None:
+        tool = self.tool()
+        jid = self.run_in(self.other, *self.pin(self.fix))
+        self.assertEqual(tool.job_problem(self.home, [self.docs])(jid), "")
+        self.assertEqual(tool.job_problem(self.home, [self.later])(jid), f"{jid} ran other code")
 
     def test_the_same_job_rerun_at_the_commit_credits_it(self) -> None:
         tool = self.tool()
