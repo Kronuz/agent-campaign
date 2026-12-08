@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -20,6 +21,14 @@ from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 from harness import CampaignCase, campaign_module
+
+STALE = 10.0  # the harness's CAMPAIGN_STALE_SECONDS
+
+
+@contextlib.contextmanager
+def silent(_beat: Path, limit: float | None = None) -> Iterator[None]:
+    """`runner.beating` of a process that beats no more."""
+    yield
 
 
 class Superseded(CampaignCase):
@@ -59,8 +68,11 @@ class Superseded(CampaignCase):
             finally:
                 os.chdir(cwd)
 
-    def retire(self, hook: Callable[[Any, Any, dict[str, Any], str], None]) -> list[tuple[str, str]]:
-        """Fix's `retire`, run here, HOOK called after each `superseded` verdict."""
+    def retire(
+        self, hook: Callable[[Any, Any, dict[str, Any], str], None], stopped: bool = False
+    ) -> list[tuple[str, str]]:
+        """Fix's `retire`, run here, HOOK called after each `superseded` verdict. STOPPED: it beats no
+        heartbeat while it judges, as a stopped (Ctrl-Z) or hung process beats none."""
         with self.tool() as (tool, c):
             real = tool.jobcmds.superseded
 
@@ -69,7 +81,10 @@ class Superseded(CampaignCase):
                 hook(tool, c, job, why)
                 return why
 
-            with mock.patch.object(tool.jobcmds, "superseded", judged):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(tool.jobcmds, "superseded", judged))
+                if stopped:
+                    stack.enter_context(mock.patch.object(tool.jobcmds, "beating", silent))
                 return list(tool.jobcmds.retire(c, [(c.ident, "fix")]))
 
     def queued(self, *args: str, cwd: str = "") -> str:
@@ -254,69 +269,100 @@ class Superseded(CampaignCase):
         self.assertEqual(self.retire(cite), [])
         self.assert_queued(mine)
 
-    def slow_retire(self, mine: str, *, ask: bool) -> list[tuple[str, str]]:
-        """Review R2a/R2b: fix's retire, whose second verdict on MINE comes only after the reaper took
-        its claim for dead (as it may past the stale limit, a holder it cannot see) and a worker started
-        MINE; with ASK, an asker appeared meanwhile."""
+    def slow_retire(self, mine: str, *, ask: bool, stopped: bool) -> tuple[list[tuple[str, str]], dict[str, Any]]:
+        """Fix's retire, whose second verdict on MINE comes after the gate ended (a worker could run
+        MINE): STOPPED, once the reaper took its stale claim and a worker started MINE (review R2a,
+        R2b); else after 1.5 stale limits of judging, beating. With ASK, an asker appeared meanwhile.
+        Returns retire's cancels and MINE's state when the verdict came."""
         calls: list[str] = []
+        seen: dict[str, Any] = {}
 
-        def dead(_pid: int) -> bool:
-            return False
-
-        def reaped(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
+        def slow(tool: Any, c: Any, job: dict[str, Any], why: str) -> None:
             calls.append(job["id"])
             if job["id"] != mine or calls.count(mine) != 2:
                 return
-            beat = self.root / "jobs" / mine / "heartbeat"
-            os.utime(beat, (time.time() - 3600, time.time() - 3600))
-            with mock.patch.object(tool.runner, "alive", dead):
-                tool.runner.reap()
             self.go.touch()
-            self.wait_until(lambda: bool(self.job(mine).get("runner")), timeout=60)
+            if stopped:
+                self.wait_until(lambda: bool(self.job(mine).get("runner")), timeout=90)
+            else:
+                end = time.time() + 1.5 * STALE
+                while time.time() < end and not self.job(mine).get("runner"):
+                    time.sleep(0.2)
+            seen.update(self.job(mine))
             if ask:
                 tool.jobs.ask(mine, c.ident, "other")
 
-        return self.retire(reaped)
+        return self.retire(slow, stopped=stopped), seen
 
-    def assert_started_once(self, mine: str) -> None:
+    def assert_ran_once(self, mine: str, attempt: int) -> None:
+        self.wait_until(lambda: self.job(mine)["state"] not in ("queued", "running"), timeout=90)
+        attempts = sorted(x.name for x in (self.root / "jobs" / mine).iterdir() if re.fullmatch(r"a\d+", x.name))
         state = self.job(mine)
-        self.assertEqual((state["state"], state["attempt"]), ("running", 2), state)
-        self.assertTrue((self.root / "jobs" / mine / "claim").exists(), "the running attempt lost its claim")
-        self.wait_until(lambda: self.job(mine)["state"] != "running", timeout=60)
-        self.assertEqual((self.job(mine)["state"], self.job(mine)["attempt"]), ("done", 2), "a second runner ran it")
+        self.assertEqual((state["state"], state["attempt"]), ("done", attempt), state)
+        self.assertEqual(len([x for x in attempts if (self.root / "jobs" / mine / x / "began").exists()]), 1, attempts)
 
     def test_a_slow_verdict_never_cancels_a_job_a_worker_started(self) -> None:
-        """Review R2a: the cancel is fenced on retire's own claim."""
+        """Review R2a: a stopped retire's claim goes stale and is reaped; its late cancel is fenced."""
         mine = self.queued("--commit", self.c1, "--", "sleep 5; python3 app.py")
         self.commit(self.fix, {"app.py": "print(22)\n"})
-        self.assertEqual(self.slow_retire(mine, ask=False), [])
-        self.assert_started_once(mine)
+        done, seen = self.slow_retire(mine, ask=False, stopped=True)
+        self.assertEqual(done, [])
+        self.assertEqual((seen["state"], seen["attempt"]), ("running", 2), seen)
+        self.assert_ran_once(mine, 2)
 
     def test_a_slow_keep_never_requeues_a_job_a_worker_started(self) -> None:
-        """Review R2b: unclaim is fenced on retire's own claim."""
+        """Review R2b: a stopped retire's late unclaim is fenced."""
         self.started("other", files="docs/**")
         mine = self.queued("--commit", self.c1, "--", "sleep 5; python3 app.py")
         self.commit(self.fix, {"app.py": "print(22)\n"})
-        self.assertEqual(self.slow_retire(mine, ask=True), [])
-        self.assert_started_once(mine)
+        done, _ = self.slow_retire(mine, ask=True, stopped=True)
+        self.assertEqual(done, [])
+        self.assertTrue((self.root / "jobs" / mine / "claim").exists(), "the running attempt lost its claim")
+        self.assert_ran_once(mine, 2)
 
-    def test_the_reaper_leaves_a_live_retires_claim(self) -> None:
-        """Review R2-2: past the stale limit, a claim to cancel whose holder runs stays; a dead holder's
-        is requeued (R2-3: one unstarted attempt)."""
-        mine = self.queued("--commit", self.c1, "--", "python3 app.py")
-        beat = self.root / "jobs" / mine / "heartbeat"
+    def test_a_live_retire_keeps_its_claim_while_it_judges(self) -> None:
+        """Review R3-1: a retire judging past the stale limit beats its claim's heartbeat, as a runner
+        does; no worker starts the job meanwhile, and its cancel lands on a job that never began."""
+        mine = self.queued("--commit", self.c1, "--", "sleep 5; python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        done, seen = self.slow_retire(mine, ask=False, stopped=False)
+        self.assertFalse(seen.get("runner"), f"a worker started the job a live retire held: {seen}")
+        self.assertEqual([jid for jid, _ in done], [mine])
+        self.assertFalse((self.root / "jobs" / mine / "a1" / "began").exists())
+
+    def held_by(self, jid: str, pid: int) -> None:
+        """JID claimed to cancel, as `retire` claims it, by a retire that then beat no more; PID holds it."""
         with self.tool() as (tool, _):
-            job = tool.jobs.load_job(self.root / "jobs" / mine)
-            self.assertTrue(tool.jobs.claim(job, retiring=True))
-            os.utime(beat, (time.time() - 3600, time.time() - 3600))
-            tool.runner.reap()
-            self.assertEqual(self.job(mine)["retiring"], os.getpid())
-            gone = subprocess.Popen(["true"])
-            gone.wait()
-            state = self.root / "jobs" / mine / "state.json"
-            state.write_text(json.dumps({**self.job(mine), "retiring": gone.pid}))
-            tool.runner.reap()
-        self.assertEqual((self.job(mine)["state"], self.job(mine)["attempt"]), ("queued", 2))
+            self.assertTrue(tool.jobs.claim(tool.jobs.load_job(self.root / "jobs" / jid), retiring=True))
+        path = self.root / "jobs" / jid / "state.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "retiring": pid}))
+
+    def other_process(self, stop: bool) -> int:
+        p = subprocess.Popen(["sleep", "300"])
+        if stop:
+            os.kill(p.pid, signal.SIGSTOP)
+        self.addCleanup(lambda: (os.kill(p.pid, signal.SIGKILL), p.wait()))
+        return p.pid
+
+    def test_a_dead_retire_whose_pid_was_reused_strands_nothing(self) -> None:
+        """Review R3a: the claim's pid now runs another program; the stale claim is reaped and the job
+        runs (R3-2: as its second attempt)."""
+        mine = self.queued("--commit", self.c1, "--", "true mine")
+        self.held_by(mine, self.other_process(stop=False))
+        self.go.touch()
+        self.assert_ran_once(mine, 2)
+
+    def test_a_stopped_retire_strands_nothing(self) -> None:
+        """Review R3b: a stopped retire's claim is reaped and the job runs; a submit handed it waits at
+        most until its heartbeat is stale."""
+        self.started("other", files="docs/**")
+        mine = self.queued("--commit", self.c1, "--", "python3 app.py")
+        self.held_by(mine, self.other_process(stop=True))
+        t0 = time.time()
+        self.queued("--quest", "other", "--commit", self.c1, "--", "python3 app.py", cwd="other")
+        self.assertLess(time.time() - t0, STALE + 10, "the handed submit waited past the stale heartbeat")
+        self.go.touch()
+        self.assert_ran_once(mine, 2)
 
     def shared(self) -> str:
         """Fix's job at c1, handed to quest other's identical submit."""

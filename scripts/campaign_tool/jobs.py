@@ -18,15 +18,16 @@ from typing import Any
 
 from .core import (
     HOST,
+    STALE,
     TERMINAL,
     CampaignError,
     Json,
-    alive,
     atomic_write,
     die,
     fingerprint,
     git,
     jobs_dir,
+    mtime,
     read_json,
     stamp,
     write_json,
@@ -563,9 +564,10 @@ def fails_without_shown(code: int, log: Path | None) -> str:
 
 
 def claim(job: Json, retiring: bool = False) -> bool:
-    """Takes queued JOB, once. RETIRING claims it to cancel it, marked with this process's pid (the
-    reaper leaves it while that runs): `claim_holds` fences the cancel, `unclaim` may undo it, and a submit
-    handed the job waits for the verdict (`settled`)."""
+    """Takes queued JOB, once. RETIRING claims it to cancel it (`retiring`: the holder's pid), a claim
+    like a runner's: its holder beats the heartbeat while it judges, and the reaper takes it back once
+    the beat is stale. `claim_holds` fences the cancel, `unclaim` may undo it, and a submit handed the
+    job waits for the verdict (`settled`)."""
     try:
         (job["dir"] / "claim").mkdir()
     except FileExistsError:
@@ -576,12 +578,6 @@ def claim(job: Json, retiring: bool = False) -> bool:
         job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST, **mark}
     )
     return True
-
-
-def retiring_holder(state: Json) -> int:
-    """The pid of the process holding STATE's claim to cancel it, on this host, else 0."""
-    pid = state.get("retiring")
-    return pid if isinstance(pid, int) and not isinstance(pid, bool) and state.get("host") == HOST else 0
 
 
 def claim_holds(job: Json, token: Json) -> bool:
@@ -606,10 +602,16 @@ RETIRE_WAIT = 30.0  # seconds a submit handed a job being retired waits for the 
 
 
 def settled(d: Path) -> Json:
-    """Job directory D's state once no live claim to cancel it stands, or as it is after RETIRE_WAIT."""
+    """Job directory D's state once no claim to cancel it with a fresh heartbeat stands, or as it is
+    after RETIRE_WAIT."""
     end = time.time() + RETIRE_WAIT
+
+    def judging(state: Json) -> bool:
+        fresh = time.time() - (mtime(d / "heartbeat") or 0.0) < STALE
+        return state.get("state") == "running" and bool(state.get("retiring")) and fresh
+
     state = read_json(d / "state.json") or {}
-    while state.get("state") == "running" and (pid := retiring_holder(state)) and alive(pid) and time.time() < end:
+    while judging(state) and time.time() < end:
         time.sleep(0.1)
         state = read_json(d / "state.json") or {}
     return state

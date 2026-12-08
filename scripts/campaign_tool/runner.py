@@ -56,7 +56,6 @@ from .jobs import (
     finish,
     load_job,
     read_stamp,
-    retiring_holder,
     shown,
     slot_code,
     slot_moved,
@@ -774,8 +773,8 @@ def reap() -> None:
             continue
         beat = d / "heartbeat"
         last = mtime(beat) or 0.0
-        if time.time() - last < STALE or ((pid := retiring_holder(st)) and alive(pid)):
-            continue  # a live retire judges its claim past the stale limit
+        if time.time() - last < STALE:
+            continue
         lock = d / "reaping"
         try:
             lock.mkdir()

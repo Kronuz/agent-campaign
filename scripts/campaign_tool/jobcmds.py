@@ -21,6 +21,7 @@ from .core import (
     LIGHT_RUN,
     LONG_RUN,
     SHORT_RUN,
+    STALE,
     TERMINAL,
     CampaignError,
     Json,
@@ -82,7 +83,7 @@ from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, code_tree, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
 from .reuse import placed_at, raced, replaces, submit
 from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
-from .runner import ensure_worker, reap, spawn
+from .runner import beating, ensure_worker, reap, spawn
 from .state import branches, campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
@@ -803,7 +804,9 @@ def retire(c: Campaign | None, quests: Collection[Asker], newer: Collection[str]
                 print(f"kept {jid}: a job kept meanwhile waits on it", file=sys.stderr)
             continue
         token = load_job(j["dir"])["state"]
-        if not superseded({**load_job(j["dir"]), "state": j["state"]}, c, {}, fresh):  # an asker or a row since
+        with beating(j["dir"] / "heartbeat", limit=4 * STALE):  # a claim like a runner's: stale, it is reaped
+            again = superseded({**load_job(j["dir"]), "state": j["state"]}, c, {}, fresh)
+        if not again:  # an asker or a row since
             waited.update(j["spec"].get("after", []))
             kept = "kept" if unclaim(j, token) else "left (its claim was taken meanwhile)"
             print(f"{kept} {jid}: asked for while it was judged", file=sys.stderr)

@@ -55,10 +55,12 @@ Each cancel claims the job with a `retiring` mark holding the retiring process's
 cancel` claims, so a worker cannot start it in between), then judges it again, askers and Evidence
 read afresh: an asker or a row recorded since its first verdict returns it to the queue (`unclaim`),
 and the jobs it runs after stay. Both writes, the cancel and the `unclaim`, happen only while
-`state.json` still holds that claim (`claim_holds`: the same claimed stamp and attempt); the reaper
-leaves a retiring claim whose holder runs, however long it judges, and requeues a dead holder's (one
-unstarted attempt). A reuse writes its asker first, then reads the job's state once any live claim
-to cancel it settles (`settled`, at most 30 s): it is handed the job retire kept, and queues its own
+`state.json` still holds that claim (`claim_holds`: the same claimed stamp and attempt). The claim
+is a claim like a runner's: retire beats its heartbeat while it judges (`runner.beating`), and the
+reaper takes back any claim whose heartbeat is stale, whoever holds it, as one unstarted attempt; a
+retire that died, stopped or hung then finds its fence gone and leaves the job alone. A reuse
+writes its asker first, then reads the job's state once any claim to cancel it with a fresh
+heartbeat settles (`settled`, at most 30 s): it is handed the job retire kept, and queues its own
 when retire cancelled it. Each side writes before it reads, so one of the two always sees the
 other: a job a submit was handed is never cancelled under it. `land --record` retires after the landing is saved; a failure there is a warning. Each
 cancel prints `superseded J (what): cancelled, REASON` and the count to the submitter's stderr;
