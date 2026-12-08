@@ -333,6 +333,55 @@ class Superseded(CampaignCase):
         self.assertIn("which ended (cancelled) ", note)
         self.assertTrue(note.endswith(f"; 1 job cancelled: {mine} (fix's head moved to {c2[:12]})"), note)
 
+    # Off the head's line: a head move tells nothing about a job cut from another line, which the head
+    # may yet merge, nor about a run at main's code
+
+    def test_a_mutant_cut_from_a_side_branch_is_kept(self) -> None:
+        """A revert whose parent is off the head's line (test_evidence's MutantLines, queued)."""
+        self.git(self.fix, "checkout", "-q", "--detach")
+        self.commit(self.fix, {"app.py": "print(2)\nprint('side')\n"}, "side")
+        mutant = self.commit(self.fix, {"app.py": "print(1)\nprint('side')\n"}, "revert the fix, on the side")
+        self.git(self.fix, "checkout", "-q", "quest/demo/fix")
+        reverted = self.queued("--commit", mutant, "--for", "A1", "--fails-without", "--", "python3 app.py")
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        self.worker_ticked()
+        self.assert_queued(reverted)
+
+    def test_a_mutant_at_mains_code_with_side_code_by_ref_is_kept(self) -> None:
+        """A run at main's code with the quest's code from a ref to a commit off the head's line."""
+        side = self.staged({"app.py": "print(2)\nprint('side')\n"})
+        args = ("--commit", self.base, "--ref", f"NEW={side}", "--for", "A1", "--fails-without")
+        ref = self.queued(*args, "--", "python3 app.py --with-ref")
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        self.worker_ticked()
+        self.assert_queued(ref)
+
+    def test_a_job_at_a_sibling_or_a_revert_commit_is_kept(self) -> None:
+        """Plain runs at a sibling of the next round and at a revert (a probe, not --fails-without)."""
+        sibling = self.staged({"app.py": "print(3)\n"})
+        revert = self.staged({"app.py": "print(1)\n"})
+        jobs = [self.queued("--commit", x, "--", f"python3 app.py --at {x[:7]}") for x in (sibling, revert)]
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        self.worker_ticked()
+        self.assert_queued(*jobs)
+
+    def test_a_tasks_job_is_kept_when_the_quests_head_moves(self) -> None:
+        """A task's job is judged on the task's own line."""
+        self.ok(self.home, "start", "fix", "--task", "lib", "--files", "lib/**")
+        task = self.queued("--task", "lib", "--", "true task job", cwd="fix--lib")
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        self.worker_ticked()
+        self.assert_queued(task)
+
+    def test_a_tagged_run_at_mains_code_is_kept(self) -> None:
+        """A reference at main's code, tagged for a criterion, with the quest's code by ref, asked for
+        before the quest's first commit (so no C1 keep: only `main_code` decides)."""
+        ref = self.queued("--commit", self.base, "--ref", f"NEW={self.c1}", "--for", "A1", "--", "python3 app.py --b")
+        self.queued_at(ref, int(self.git(self.fix, "log", "-1", "--format=%ct", self.c1)) - 0.5)
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+        self.worker_ticked()
+        self.assert_queued(ref)
+
     # A2
 
     def test_an_asker_recorded_as_the_worker_cancels_returns_the_job_to_the_queue(self) -> None:

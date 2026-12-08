@@ -53,7 +53,7 @@ from .evidence import (
 )
 from .jobs import _jobs, all_jobs, askers, claim, finish, guards, load_job, slot_of
 from .journals import journal_text
-from .repo import ancestor, code_tree
+from .repo import ancestor, code_tree, same_repo
 from .reuse import placed_at, replaces, what_stem
 from .runner import admit, reap, spawn, worker_alive
 from .state import branches
@@ -863,8 +863,8 @@ def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) 
     """Why quest ASKER, whose latest ask for queued JOB was at AT, can no longer use it, or "" while it
     may, or when nothing tells: no quest, a quest no campaign here holds, or one not started. A landed
     quest is done with what it asked for before its landing; a live one with a job its current
-    Evidence rows do not cite whose result cannot count at its head: by evidence's rule for a
-    fails-without job (`mutant_moved`), else its code, on the head's own line, short of main's code
+    Evidence rows do not cite whose result cannot count at its head: for a fails-without job cut from
+    the head's line (`cut_from`), by evidence's rule (`mutant_moved`); else its code, on the head's own line, short of main's code
     (`main_code`, a reference), not behind the head the line had at AT, and not carried to the head
     (`placed_at`). CITED caches each quest's cited jobs."""
     ident, pid = asker
@@ -889,6 +889,8 @@ def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) 
         if not head:
             return ""
         if spec.get("fails_without"):
+            if not all(ancestor(repo, x, head) for x in cut_from(spec, head, p)):
+                return ""  # cut from another line, which the head may yet merge
             moved = mutant_moved(spec, head, p)
             return (
                 f"the code its mutation reverts, or its test, changed by {head[:12]} ({', '.join(moved[:4])})"
@@ -902,6 +904,16 @@ def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) 
             return ""  # queued behind the head on purpose: an A/B side, a bisect step, a reviewed commit
         return "" if placed(spec, head, p) else f"{pid}'s head moved to {head[:12]}"
     return ""
+
+
+def cut_from(spec: Json, head: str, quest: Json) -> list[str]:
+    """The quest's code a fails-without job was cut from, as evidence judges it (`mutant_moved`): for a
+    run at main's code, its refs' commits in its repository; for a run on HEAD's line, its commit; for
+    a revert, its parent."""
+    repo, commit = Path(spec["repo"]), spec["commit"]
+    if main_code(repo, commit, head, quest):
+        return [r["commit"] for r in spec.get("refs", {}).values() if same_repo(Path(r["repo"]), repo)]
+    return [commit if ancestor(repo, commit, head) else f"{commit}^"]
 
 
 def placed(spec: Json, commit: str, quest: Json) -> bool:
