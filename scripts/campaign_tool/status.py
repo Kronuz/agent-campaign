@@ -56,6 +56,7 @@ from .state import (
     gates,
     most_waited_on,
     release_of,
+    release_quests,
     scope_of,
     starved,
     unstarted_waits,
@@ -852,7 +853,7 @@ def show_status(a: argparse.Namespace) -> int:
 def release_line(c: Campaign, views: list[Json]) -> str:
     """The release first: its quests landed out of all, and its criteria with evidence."""
     release = release_of(c)
-    mine = [v for v in views if v["status"] != "dropped" and c.quests[v["id"]].get("milestone", "") in release]
+    mine = [v for v in views if v["id"] in release_quests(c)]
     landed = sum(1 for v in mine if v["status"] == "landed")
     wanted = {v["id"]: len(criteria(c, v["id"])) for v in mine}
     met = sum(
@@ -860,7 +861,8 @@ def release_line(c: Campaign, views: list[Json]) -> str:
     )
     return (
         f"  {mark('🚢')}{paint('release ' + ', '.join(release), 'bold')}: {landed} of {plural(len(mine), 'quest')} landed"
-        f"; {met} of {sum(wanted.values())} criteria with evidence"
+        + (f", {size} when set" if (size := c.state.get("release_size", len(mine))) != len(mine) else "")
+        + f"; {met} of {sum(wanted.values())} criteria with evidence"
     )
 
 

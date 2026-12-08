@@ -125,6 +125,8 @@ def validate(data: Json) -> list[str]:
         errors.append("tested_docs must be a list of path globs")
     if not isinstance(data.get("release", []), list):
         errors.append("release must be a list of milestone names")
+    if not isinstance(data.get("release_size", 0), int):
+        errors.append("release_size must be the number of quests in the release when it was set")
     quests = data.get("quests")
     if not isinstance(quests, dict):
         return [*errors, "quests must be an object"]
@@ -242,6 +244,12 @@ def release_of(c: Campaign) -> list[str]:
     return list(c.state.get("release", []))
 
 
+def release_quests(c: Campaign) -> list[str]:
+    """The quests (not dropped) whose milestone is in the release, landed or not."""
+    release = release_of(c)
+    return [k for k, p in c.quests.items() if p["status"] != "dropped" and p.get("milestone", "") in release]
+
+
 def scope_of(c: Campaign, p: Json) -> str:
     """A quest not landed, under a release: release (its milestone is in it), finishing (in flight
     with commits ahead of main when the release was set) or after release; "" without a release."""
@@ -265,7 +273,8 @@ def record_scopes(c: Campaign) -> None:
 
 
 def clear_scopes(c: Campaign) -> None:
-    """Forgets every mark and off-release reason: the campaign has no release."""
+    """Forgets every mark, off-release reason and the release's size: the campaign has no release."""
+    c.state.pop("release_size", None)
     for p in c.quests.values():
         p.pop("scope", None)
         p.pop("off_release", None)

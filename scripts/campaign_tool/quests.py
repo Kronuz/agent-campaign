@@ -60,6 +60,7 @@ from .state import (
     refuse_dead,
     register,
     release_of,
+    release_quests,
     scope_of,
     starved,
     weakening,
@@ -137,6 +138,7 @@ def cmd_config(a: argparse.Namespace) -> int:
                         clear_scopes(c)
                     elif not was:
                         record_scopes(c)  # the quests in flight now finish; only a lead narrows that
+                        c.state["release_size"] = len(release_quests(c))  # status shows its growth
                 elif key == "tested_docs" and sep:
                     c.state["tested_docs"] = csv(value)
                 elif key == "env" and sep and all(re.fullmatch(r"[A-Za-z_]\w*=\S*", x) for x in csv(value)):

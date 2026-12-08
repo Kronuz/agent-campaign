@@ -268,6 +268,28 @@ class ReleaseScope(CampaignCase):
         self.assertEqual(unlocked, ["unlocks: g"])
         self.assertEqual(self.scopes()["b"], "after release")
 
+    def test_the_release_line_shows_growth_and_never_refuses_it(self) -> None:
+        self.plan("a", "app.py", "R")
+        self.plan("a2", "lib/**", "R")
+        self.plan("e", "notes/**")
+        self.plan("g", "docs/**", "Later")
+        self.ok(self.home, "config", "release=R")
+        self.assertEqual(self.state()["release_size"], 2)
+        line = self.ok(self.home, "status").out.splitlines()[1]
+        self.assertIn("release R: 0 of 2 quests landed; 0 of 0 criteria with evidence", line)
+        self.ok(self.home, "set", "e", "milestone=R")  # free, never refused
+        line = self.ok(self.home, "status").out.splitlines()[1]
+        self.assertIn("release R: 0 of 3 quests landed, 2 when set; 0 of 0 criteria with evidence", line)
+        self.assertEqual(self.scopes()["e"], "release")
+        self.ok(self.home, "config", "release=R,Later")  # a re-set keeps the size recorded
+        self.assertEqual(self.state()["release_size"], 2)
+        self.assertIn("0 of 4 quests landed, 2 when set;", self.ok(self.home, "status").out.splitlines()[1])
+        self.ok(self.home, "config", "release=")
+        self.assertNotIn("release_size", self.state())
+        self.ok(self.home, "config", "release=R")  # a new release records its own size
+        self.assertEqual(self.state()["release_size"], 3)
+        self.assertIn("0 of 3 quests landed;", self.ok(self.home, "status").out.splitlines()[1])
+
     def test_the_map_shows_each_scope(self) -> None:
         self.flight()
         self.ok(self.home, "config", "release=R")
