@@ -181,16 +181,30 @@ class Batches(unittest.TestCase):
         before, after = self.replay(staged=False), self.replay()
         self.assertAlmostEqual(before["heavy"] - after["heavy"], 94, delta=1)
 
-    def test_a_replayed_queue_keeps_the_admission_bounds_across_ticks(self) -> None:
-        """The staged replay at twelve ticks (2-60 s) keeps what plan's admission promises, against the plan
+    def test_a_replayed_queue_keeps_the_admission_bounds_at_a_2_s_tick(self) -> None:
+        self.keeps_the_admission_bounds((2,))
+
+    def test_a_replayed_queue_keeps_the_admission_bounds_at_3_and_5_s_ticks(self) -> None:
+        self.keeps_the_admission_bounds((3, 5))
+
+    def test_a_replayed_queue_keeps_the_admission_bounds_at_8_to_20_s_ticks(self) -> None:
+        self.keeps_the_admission_bounds((8, 10, 15, 20))
+
+    def test_a_replayed_queue_keeps_the_admission_bounds_at_25_to_60_s_ticks(self) -> None:
+        self.keeps_the_admission_bounds((25, 30, 40, 50, 60))
+
+    def keeps_the_admission_bounds(self, ticks: tuple[int, ...]) -> None:
+        """The staged replay at TICKS (twelve across the tests, 2-60 s; split so each stays
+        well within the runner's timeout) keeps what plan's admission promises, against the plan
         before the readiness order (BASE_REPLAY): the queue ends no later, heavy slots are held no longer,
         light work waits at most 1.25x as long in total, and a due exclusive drain waits past its ceiling
         (its due, the end of the work running then, its build's end), less the other heavy holds in that
         wait, no longer than at base. What remains of that wait is the batch cap's yield and work that
         overruns its expectation, which the replay does not record."""
-        for tick, (makespan, light, excess) in BASE_REPLAY.items():
+        for tick in ticks:
+            makespan, light, excess = BASE_REPLAY[tick]
             with self.subTest(tick=tick):
-                got = self.replay(tick=tick)
+                got = self.replay(tick=float(tick))
                 self.assertLessEqual(got["makespan"], makespan)
                 self.assertLessEqual(got["heavy"], BASE_HEAVY + 0.1)
                 self.assertLessEqual(got["light_total"], 1.25 * light)
