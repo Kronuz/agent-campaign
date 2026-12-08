@@ -143,7 +143,8 @@ class Campaigns(CampaignCase):
         self.assertLess(self.job(ab)["started"], self.job(long)["started"], "a long job held the drain past its turn")
 
     def test_drains_and_light_work_take_turns(self) -> None:
-        """With no drain turn, light work queued between two drains runs between them, whatever its length."""
+        """With no drain turn, light work queued between two drains runs between them while the second is not
+        yet due: the overdue first drain goes first, then the light work ready before the second drain."""
         wait = 20  # the first drain's wait: ours holds the slot until it is overdue
         self.env.update(CAMPAIGN_LIGHT_JOBS="1", CAMPAIGN_DRAIN_WAIT=str(wait), CAMPAIGN_DRAIN_TURN="0")
         go = self.root / "go"  # ours holds the slot until the first drain is overdue, however slow submits are
@@ -151,9 +152,10 @@ class Campaigns(CampaignCase):
         self.wait_until(lambda: self.job(ours)["state"] == "running")
         first = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--", "true")
         theirs = self.submit(self.other, "--level", "light", "--", "true")
-        second = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--force", "--", "true")
         queued = json.loads((self.root / "jobs" / first / "spec.json").read_text())["submitted"]
         time.sleep(max(queued + wait + 1 - time.time(), 0))
+        # queued once the first is overdue, the second is due a DRAIN_WAIT later, after the light work
+        second = self.submit(self.home, "--level", "exclusive", "--minutes", "1", "--force", "--", "true")
         go.touch()
         self.ok(self.home, "wait", ours, first, second, "--timeout", "90", timeout=120)
         self.ok(self.other, "wait", theirs, "--timeout", "90", timeout=120)
