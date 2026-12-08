@@ -2,9 +2,11 @@
 
 A quest's queued job that no quest asking for it can use any more is cancelled, with its reason on
 its record (`state.json`'s `note`). Detent's owner, 2026-11-25 (detent msg-110): "superseded jobs
-should automatically be canceled; we never want to waste resources". The code is `retire`,
-`superseded` and `done_with` in `scripts/campaign_tool/jobcmds.py`; the A4 replay over the job
-store of 2026-11-24/25 is `docs/v3/superseded-replay.py`.
+should automatically be canceled; we never want to waste resources". The worker does it, in its
+tick, before it starts any job: it is the one process that starts queued jobs, so it is the one
+that cancels them, and no other process writes a cancel. The code is `cancel_superseded`,
+`superseded`, `done_with` and `watched` in `scripts/campaign_tool/worker.py`; the A4 replay over
+the job store of 2026-11-24/25 is `docs/v3/superseded-replay.py`.
 
 ## Who asks for a job
 
@@ -12,7 +14,8 @@ A job's askers are the quest that queued it (its spec's campaign and quest), eac
 tagged for (`--for`), and each submit `submit` handed it to while it was pending (`askers/`, one
 file per asker, written by `reuse.handed`). A submit with no quest is an asker too. A missing
 `askers/` means none; any other read error, or a record that is not a `[campaign, quest]` pair,
-means the tool cannot tell, and the job is kept.
+means the tool cannot tell, and the job is kept. Each asker is read in its own campaign's
+`state.json`: one worker serves every campaign on the host.
 
 ## What a lookup answers
 
@@ -29,52 +32,52 @@ means the tool cannot tell, and the job is kept.
 | live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "Q's head moved to C" |
 
 A git error (a head whose tree git cannot read), a missing branch or an unreadable state answers ""
-(keep). `superseded(job)` is the
-reason when every asker is done, else "": "superseded by J" when a job just queued replaces it
-(`replaces`: the same shape or tagged role at newer code), else its own quest's answer. A job with
-no quest, a `--long` job and a deferred landing check (`<quest> deferred check <name> at <commit>`)
-never are. `retire` looks only at the calling campaign's own jobs: another campaign's job is never
-one home's to cancel.
+(keep). `superseded(job)` is the reason when every asker is done, else "": "superseded by J" when
+a job of its quest replaces it (`replaces`: the same shape or tagged role at newer code; the newest
+such job queued, running or done), else its own quest's answer. A job with no quest, a `--long` job
+and a deferred landing check (`<quest> deferred check <name> at <commit>`) never are.
 
-## States and events
+## What a tick judges, and what the cache watches
 
-A job's states as this mechanism sees them, and what each event does. The head's moving is seen
-only when the quest queues a job or lands: a commit alone cancels nothing.
+Each tick, `cancel_superseded` looks at every queued job with a quest. `watched(job)` is what can
+turn its verdict: its askers and, for each, its quest's record in `state.json` (status, landings,
+file set) and head. A job whose watched value is the one its last verdict was given at keeps that
+verdict; any other is judged (`superseded`). A tick with nothing moved therefore judges nothing and
+reads no journal. An Evidence row is not watched: a row added to a kept job changes nothing, and a
+row removed keeps it until something watched moves (the safe side). A verdict is dropped once its
+job leaves the queue.
 
-| State \ event | its quest queues a job (`job submit`, `job rerun`) | its quest lands (`land`, `land --record`) | another quest is handed it (reuse) | an Evidence row names it | a pending job runs after it |
-|---|---|---|---|---|---|
-| queued, a quest's | cancelled when `superseded` (the jobs just queued aside) | cancelled when `superseded` ("quest landed") | records the asker: kept while that quest may use it | kept while named | kept while that job is kept |
-| queued, no quest | never looked at | never looked at | (a quest job handed to it is kept for good) | - | - |
-| queued, deferred landing check or `--long` | kept | kept | - | - | - |
-| queued, another campaign's | never looked at | never looked at | - | - | - |
-| retiring (claimed to cancel) | - | - | the submit waits for the verdict: handed the kept job, else queues its own | kept when named by the re-judge | - |
-| running | finishes: its result may serve reuse | finishes | - | - | - |
-| ended | - | - | - | - | - |
+| Job \ event | its quest's head moves | its quest lands (`land`, `land --record`) | another quest is handed it (reuse) | an Evidence row names it | a pending job runs after it | nothing watched moved |
+|---|---|---|---|---|---|---|
+| queued, a quest's | judged: cancelled when `superseded` | judged: cancelled when `superseded` ("quest landed") | its asker recorded: judged again, kept while that quest may use it | kept, when judged | kept while that job is kept | its last verdict stands |
+| queued, no quest | never looked at | never looked at | (a quest job handed to it is kept for good) | - | - | - |
+| queued, deferred landing check or `--long` | kept | kept | - | - | - | - |
+| running | finishes: its result may serve reuse | finishes | - | - | - | - |
+| ended | - | - | - | - | - | - |
 
-Each cancel claims the job with a `retiring` mark holding the retiring process's identity (its
-pid, `boot` and start time, `pstart`, as `job cancel` claims, so a worker cannot start it in
-between), then judges it again, askers and Evidence read afresh: an asker or a row recorded since
-its first verdict returns it to the queue (`unclaim`), and the jobs it runs after stay. Both writes,
-the cancel and the `unclaim`, happen only while `state.json` still holds that claim (`claim_holds`:
-the same claimed stamp and attempt), checked and written under the job's `reaping` lock, the one
-`reap` takes (`fenced`): no reaper takes the claim between the check and the write, and while
-another holds the lock retire writes nothing. The claim is a claim like a runner's: retire beats its
-heartbeat while it judges (`runner.beating`); the reaper takes back a claim whose heartbeat is
-stale, and a lock older than the same stale limit, whoever holds them, as one unstarted attempt, and
-first kills the holder when it still runs (`stop_retire`, as it sweeps a live stale runner's
-session), so a stopped or hung retire never writes after it:
+`job submit`, `job rerun` and `land` cancel nothing: they record what they did (the job, the head,
+the landing), and the worker acts on its next tick. A queued job means a worker lives (it exits only
+with nothing queued or running), so no command needs to start one.
 
-| Holder of a claim to cancel \ the reaper's pass | its beat is fresh | its beat is stale, lock free | it holds the lock, under the stale limit | it holds the lock, past the stale limit |
-|---|---|---|---|---|
-| judging, running | left alone | - (it beats) | left alone (check and write are one step) | - |
-| stopped or hung, verified (pid, boot and start match) | - | killed, then the claim is requeued | left alone | killed, then the lock and the claim are taken |
-| dead, or its pid reused (the start differs) | - | the claim is requeued, nothing killed | - | the lock and the claim are taken, nothing killed |
+## A cancel
 
-A holder the reaper cannot verify (no start recorded, another boot) reads as gone; its late write,
-if it ever runs, is still fenced by `claim_holds`. A reuse
-writes its asker first, then reads the job's state once any claim to cancel it with a fresh
-heartbeat settles (`settled`, at most 30 s): it is handed the job retire kept, and queues its own
-when retire cancelled it. Each side writes before it reads, so one of the two always sees the
-other: a job a submit was handed is never cancelled under it. `land --record` retires after the landing is saved; a failure there is a warning. Each
-cancel prints `superseded J (what): cancelled, REASON` and the count to the submitter's stderr;
-stdout keeps only the submitted id.
+A superseded job is cancelled in one step of the worker's tick, never judged while claimed:
+1. Its askers are read, then it is judged afresh (its Evidence read now, whatever the cache said),
+   so a row written since the tick's first verdict keeps it.
+2. It is claimed from the queue (the `claim` mkdir a skip, a runner and `job cancel` take: no other
+   process can take it meanwhile) and finished "cancelled" with its reason at once.
+3. Its askers are read again. One recorded since step 1 returns it to the queue: the queued state it
+   had, the claim removed, a note "kept at T: asked for as it was cancelled". The next tick judges
+   it with that asker.
+
+The jobs a kept job runs after (`--after`) stay queued. A reuse (`reuse.handed`) writes its asker
+first, then reads the job's state: a cancelled job is not handed, and the submit queues its own.
+Each side writes before it reads, so one of the two sees the other: a job a submit was handed is
+never left cancelled under it. Residual: a reader that lists the store in the microseconds between
+steps 2 and 3 sees the cancel (a `wait` on that job returns it cancelled; the job then runs for the
+submit that asked).
+
+The worker holds no claim beyond that step and never signals a process: a running job is never
+cancelled, and no command is killed by a cancel. Each cancel is printed to the worker's log
+(`superseded J (what): cancelled, REASON`), and the to-do note of a journal that waits on jobs names
+the cancelled ones with their reasons (`todo.jobs_note`: "N jobs cancelled: J (REASON)").

@@ -74,10 +74,11 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `disk.py` (526 lines): Disk: pruning the job store, sweeping merged worktrees, and warning before
   the disk fills. Boundary: reclaiming space, with the plans that decide what is safe to delete.
   Opened alone when prune or sweep deletes too much or too little.
-- `worker.py` (780 lines): The worker: its plan of which jobs run each tick, CPU metering, queue
-  health, and its loop, which also mails each lead its to-do. Boundary: scheduling, one unit: the plan, the charges it reads and the loop
-  that runs it only make sense together. Opened alone to change who runs next, or to read why the
-  queue is slow.
+- `worker.py` (1,147 lines): The worker: its plan of which jobs run each tick, CPU metering, queue
+  health, the cancel of a quest's superseded queued jobs (`cancel_superseded`), and its loop, which
+  also mails each lead its to-do. Boundary: scheduling, one unit: the plan, the charges it reads,
+  which queued jobs never run, and the loop that runs it only make sense together. Opened alone to
+  change who runs next, which queued jobs a quest's move cancels, or to read why the queue is slow.
 - `todo.py` (329 lines): The lead's to-do list: what nothing moves without, critical path first,
   each item with its command, which status, brief and every wait end with, and the worker mails to
   the lead until each item is done. Boundary: turning the
@@ -99,10 +100,9 @@ cycle; a name a module needs only for its annotations, from a module below it, i
 - `wait.py` (288 lines): Waiting: sleeping until a quest branch moves, a job ends, a message
   arrives, or the lead's to-do list has an item it has not been shown. Boundary: the wait command and what wakes it. Opened alone when a wait wakes too late or
   not at all.
-- `jobcmds.py` (807 lines): The job commands (submit, list, show, log, rerun, cancel, prune),
-  `message`, and the cancel of a quest's superseded queued jobs (`retire`, run by submit, rerun and
-  `land`). Boundary: the `job` and `message` command lines over the job store and mail. Opened
-  alone to change a job command's options or output, or which queued jobs a quest's move cancels.
+- `jobcmds.py` (653 lines): The job commands (submit, list, show, log, rerun, cancel, prune) and
+  `message`. Boundary: the `job` and `message` command lines over the job store and mail. Opened
+  alone to change a job command's options or output.
 - `checks.py` (254 lines): `check` and `verify`: the campaign's consistency, housekeeping, and a
   quest's gate checks as jobs. Boundary: the two commands that audit a campaign and queue its gates.
   Opened alone to add a consistency check or change what verify queues.
@@ -125,6 +125,11 @@ that reads any module's names (`tool.all_jobs`) and refuses to set one: a patch 
 whose code reads the name (`mock.patch.object(tool.jobs, "read_json", ...)`).
 
 ## Files over 1,000 lines kept whole
+
+- `scripts/campaign_tool/worker.py` (1,147 lines): the cancel of superseded jobs is a pass of the
+  worker's tick, before its plan starts any job: the one process that starts queued jobs is the one
+  that cancels them (the lead's ruling on superseded-cancel's review round 6). Its judging (about
+  200 lines) could move to a module of its own between `evidence.py` and `worker.py`.
 
 - `scripts/quiet.py` (1,150 lines): one tool whose candidate pieces were each under 100 lines
   (lead's decision, 2026-11-21).
