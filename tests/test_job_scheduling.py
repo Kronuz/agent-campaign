@@ -526,6 +526,7 @@ class Scheduling(CampaignCase):
         wt = self.started("fix", files="app.py")
         go = self.root / "go"
         gate = self.submit(wt, "--quest", "fix", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
+        self.wait_until(lambda: self.job(gate)["state"] == "running")  # queued, the head's moves supersede it
         m0 = self.commit(wt, {"app.py": "print('m0')\n"})
         self.git(wt, "reset", "-q", "--hard", "HEAD~1")
         m1 = self.commit(wt, {"app.py": "print('m1')\n"})

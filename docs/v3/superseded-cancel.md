@@ -30,8 +30,9 @@ queued job, or "" while it may:
 | no quest, or a quest no campaign on the host holds, or one planned or dropped | "" (never done) |
 | landed quest | "quest landed" when it last asked before its final landing; "" when after |
 | live quest (active, review, blocked) whose journals' Evidence sections name the job | "" |
-| live quest, fails-without job | evidence's own rule at the quest's head (`mutant_moved`): done once the code its mutation reverts, or its test, changed |
-| live quest, other job at the head, off the head's line (a sibling, a mutant probe) or at main's code (`main_code`, a reference) | "" |
+| live quest, fails-without job cut from another line (`cut_from`: a revert's parent, or a main-code run's refs, not in the head's history: a side branch the head may yet merge) | "" |
+| live quest, fails-without job cut from the head's line | evidence's own rule at the quest's head (`mutant_moved`): done once the code its mutation reverts, or its test, changed |
+| live quest, other job at the head, off the head's line (a sibling, a side branch, a revert run as a probe; a task's job is judged on its task's line) or at main's code (`main_code`, a reference, the quest's code by ref or not) | "" |
 | live quest, other job asked for behind its line's head on purpose (its code did not count at the head the line had at AT, `ran_at`: an A/B side, a bisect step, a reviewer's run at the reviewed commit) | "" |
 | live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "Q's head moved to C" |
 
