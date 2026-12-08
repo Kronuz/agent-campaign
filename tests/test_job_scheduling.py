@@ -37,7 +37,8 @@ REPLAY_BOUNDS = {
     50: (927.5, 76150.06999998093, 82.32666666905085),
     60: (913.0, 72099.99333331586, 82.49333333571752),
 }
-BASE_HEAVY = 297.2350000023842  # heavy hold minutes at base, the same at every tick
+BASE_HEAVY = 297.2350000023842  # heavy hold minutes at base (56bfc9), the same at every tick
+SUM_TOLERANCE = 1e-6  # minutes: the replay sums the same holds in another order (head reads 297.23500000238425)
 EXCESS_MARGIN = 1.25  # a drain's wait past its ceiling may grow 25% over the readiness order's own
 
 
@@ -207,13 +208,13 @@ class Batches(unittest.TestCase):
         wait, at most EXCESS_MARGIN times the readiness order's own measure. What remains of that wait is
         the batch cap's yield and work that overruns its expectation, which the replay does not record;
         the rounds before the final rule (agent-campaign:115b01c, 76dad2c) waited 61-125 minutes there,
-        twice the readiness order's 35-37 at ticks 2-40."""
+        1.7-3.0x the readiness order's 35-37 at ticks 2-40."""
         for tick in ticks:
             makespan, light, excess = REPLAY_BOUNDS[tick]
             with self.subTest(tick=tick):
                 got = self.replay(tick=float(tick))
                 self.assertLessEqual(got["makespan"], makespan)
-                self.assertLessEqual(got["heavy"], BASE_HEAVY)
+                self.assertLessEqual(got["heavy"], BASE_HEAVY + SUM_TOLERANCE)
                 self.assertLessEqual(got["light_total"], 1.25 * light)
                 self.assertLessEqual(got["drain_excess"], EXCESS_MARGIN * excess)
 
