@@ -404,6 +404,17 @@ class CampaignCase(unittest.TestCase):
             time.sleep(0.2)
         self.fail("condition not reached in time")
 
+    def worker_ticked(self) -> None:
+        """Waits until the worker ran a whole tick that began after now: its heartbeat, touched as each
+        tick begins, moved twice."""
+        beat = self.root / "jobs" / ".worker" / "heartbeat"
+
+        def since(t: float) -> float:
+            self.wait_until(lambda: beat.exists() and beat.stat().st_mtime > t)
+            return beat.stat().st_mtime
+
+        since(since(time.time()))
+
     def started(
         self, pid: str, files: str = "", risk: str = "low", check: str = "unit=python3 app.py", **extra: str
     ) -> Path:

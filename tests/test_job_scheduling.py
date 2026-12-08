@@ -479,29 +479,31 @@ class Scheduling(CampaignCase):
         self.assertEqual(self.job(queued)["state"], "done")
 
     def test_a_job_at_new_code_cancels_its_queued_older_instance(self) -> None:
-        """A rerun, or a submit identical up to its commit, cancels the quest's queued older instance
-        and says so; one a kept pending job (here one with no quest) waits on is kept."""
+        """Once the head moves past it, the worker cancels the quest's queued older instance with its
+        reason (the rerun, or the identical submit, that replaces it, when the worker sees it first);
+        one a kept pending job (here one with no quest) waits on is kept."""
         wt = self.started("fix", files="app.py")
         go = self.root / "go"
         hold = f"while [ ! -e {go} ]; do sleep 0.1; done"
         gate = self.submit(wt, "--quest", "fix", "--", hold)
         self.wait_until(lambda: self.job(gate)["state"] == "running")
+
+        def replaced(old: str, new: str, head: str) -> None:
+            self.wait_until(lambda: self.job(old)["state"] == "cancelled")
+            self.assertIn(self.job(old).get("note"), (f"superseded by {new}", f"fix's head moved to {head[:12]}"))
+
         old = self.submit(wt, "--quest", "fix", "--after", gate, "--", "python3 app.py")
-        self.commit(wt, {"app.py": "print(2)\n"}, after=self.submitted(old))
+        c2 = self.commit(wt, {"app.py": "print(2)\n"}, after=self.submitted(old))
         r = self.ok(self.home, "job", "rerun", old)
         new = next(line.split(":")[0] for line in r.out.splitlines() if f": {old} at" in line)
-        self.assertIn(f"superseded {old}", r.err)
-        self.assertEqual(self.job(old)["state"], "cancelled")
-        self.commit(wt, {"app.py": "print(3)\n"}, after=self.submitted(new))
-        r = self.ok(wt, "job", "submit", "--quest", "fix", "--after", gate, "--", "python3 app.py")
-        third = r.out.split()[0]
-        self.assertIn(f"superseded {new}", r.err)
-        self.assertEqual(self.job(new)["state"], "cancelled")
+        replaced(old, new, c2)
+        c3 = self.commit(wt, {"app.py": "print(3)\n"}, after=self.submitted(new))
+        third = self.submit(wt, "--quest", "fix", "--after", gate, "--", "python3 app.py")
+        replaced(new, third, c3)
         waiter = self.submit(wt, "--after", third, "--", "true waiter")
         self.commit(wt, {"app.py": "print(4)\n"}, after=self.submitted(waiter))
-        r = self.ok(wt, "job", "submit", "--quest", "fix", "--after", gate, "--", "python3 app.py")
-        self.assertIn(f"kept {third}: {waiter} waits on it", r.err)
-        self.assertEqual(self.job(third)["state"], "queued")
+        self.worker_ticked()
+        self.assertEqual(self.job(third)["state"], "queued", f"{waiter} waits on it")
         go.touch()
         self.ok(self.home, "wait", "--quest", "fix", "--timeout", "60")
 
@@ -528,12 +530,12 @@ class Scheduling(CampaignCase):
         self.git(wt, "reset", "-q", "--hard", "HEAD~1")
         m1 = self.commit(wt, {"app.py": "print('m1')\n"})
         a = self.submit(wt, "--quest", "fix", "--commit", m0, "--after", gate, "--", "python3 app.py")
-        r = self.ok(wt, "job", "submit", "--quest", "fix", "--commit", m1, "--after", gate, "--", "python3 app.py")
-        self.assertNotIn("superseded", r.text)
+        b = self.submit(wt, "--quest", "fix", "--commit", m1, "--after", gate, "--", "python3 app.py")
+        self.worker_ticked()
         self.assertEqual(self.job(a)["state"], "queued", "a mutant cancelled its sibling")
-        m2 = self.commit(wt, {"app.py": "print('m2')\n"}, after=self.submitted(r.out.split()[0]))
-        r2 = self.ok(wt, "job", "submit", "--quest", "fix", "--commit", m2, "--after", gate, "--", "python3 app.py")
-        self.assertIn(f"superseded {r.out.split()[0]}", r2.err)
+        m2 = self.commit(wt, {"app.py": "print('m2')\n"}, after=self.submitted(b))
+        self.submit(wt, "--quest", "fix", "--commit", m2, "--after", gate, "--", "python3 app.py")
+        self.wait_until(lambda: self.job(b)["state"] == "cancelled")
         self.assertEqual(self.job(a)["state"], "queued")
         go.touch()
         self.ok(self.home, "wait", "--quest", "fix", "--timeout", "60")

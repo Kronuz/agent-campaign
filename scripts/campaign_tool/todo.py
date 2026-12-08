@@ -264,6 +264,9 @@ def jobs_note(state: str, jobs: list[Json], now: float) -> str:
     how = "passed" if states == {"done"} else "ended (" + ", ".join(sorted(states)) + ")"
     names = " and ".join(ids) if len(ids) < 3 else f"{', '.join(ids[:-1])} and {ids[-1]}"
     note = f"its journal waits on jobs {names}, which {how} {duration(now - max(float(x['ended']) for x in ended))} ago"
+    cancels = {x: known[x]["state"].get("note") for x in ids if known[x]["state"].get("state") == "cancelled"}
+    if why := [f"{x} ({n})" for x, n in cancels.items() if n]:  # the worker's cancels give their reason
+        note += f"; {plural(len(why), 'job')} cancelled: {', '.join(why)}"
     if unmeasured := [x for x in ids if never_measured(known[x])]:
         note += f"; {' and '.join(unmeasured)}: its build failed, the measurement never ran"
     return note

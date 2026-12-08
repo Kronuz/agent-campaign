@@ -12,26 +12,22 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
 from .core import (
     HOST,
-    STALE,
     TERMINAL,
     CampaignError,
     Json,
     atomic_write,
-    boot_id,
     die,
     fingerprint,
     git,
     jobs_dir,
-    mtime,
     read_json,
     stamp,
-    started,
     write_json,
 )
 from .repo import _heads, _listed, code_tree, is_meta, on_commits
@@ -565,72 +561,14 @@ def fails_without_shown(code: int, log: Path | None) -> str:
     return log_lines(log)[2] or f"the test crashed: {crash(code)}"
 
 
-def claim(job: Json, retiring: bool = False) -> bool:
-    """Takes queued JOB, once. RETIRING claims it to cancel it, a claim like a runner's: it records its
-    holder (`retiring`, its pid, with its `boot` and start, `pstart`), which beats the heartbeat while
-    it judges, and the reaper kills a live holder whose beat is stale before it takes the claim back.
-    `fenced` guards the cancel and `unclaim`, which may undo it, and a submit handed the job waits for
-    the verdict (`settled`)."""
+def claim(job: Json) -> bool:
     try:
         (job["dir"] / "claim").mkdir()
     except FileExistsError:
         return False
     (job["dir"] / "heartbeat").touch()
-    mark = {"retiring": os.getpid(), "boot": boot_id(), "pstart": started(os.getpid())} if retiring else {}
-    write_json(
-        job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST, **mark}
-    )
+    write_json(job["dir"] / "state.json", {**job["state"], "state": "running", "claimed": time.time(), "host": HOST})
     return True
-
-
-def claim_holds(job: Json, token: Json) -> bool:
-    """Whether JOB's state is still TOKEN, the state a claim wrote: no reaper or worker took it since."""
-    return read_json(job["dir"] / "state.json") == token
-
-
-@contextlib.contextmanager
-def fenced(job: Json, token: Json) -> Iterator[str]:
-    """Holds JOB's `reaping` lock, the one `reap` takes, so no reaper takes the claim meanwhile, and
-    yields why the block may not write: "" while the claim is still TOKEN (`claim_holds`). A reaper
-    that finds the lock stale kills its holder first (`runner.reap`), so the block never writes late."""
-    lock = job["dir"] / "reaping"
-    try:
-        lock.mkdir()
-    except FileExistsError:
-        yield "its lock is held (a reaper, or one that died holding it)"
-        return
-    try:
-        yield "" if claim_holds(job, token) else "a reaper took its claim"
-    finally:
-        shutil.rmtree(lock, ignore_errors=True)
-
-
-def unclaim(job: Json) -> None:
-    """Returns JOB, claimed retiring, to the queued state it was claimed from; under `fenced`."""
-    write_json(job["dir"] / "state.json", job["state"])
-    with contextlib.suppress(FileNotFoundError):
-        (job["dir"] / "heartbeat").unlink()
-    with contextlib.suppress(FileNotFoundError):
-        (job["dir"] / "claim").rmdir()
-
-
-RETIRE_WAIT = 30.0  # seconds a submit handed a job being retired waits for the verdict
-
-
-def settled(d: Path) -> Json:
-    """Job directory D's state once no claim to cancel it with a fresh heartbeat stands, or as it is
-    after RETIRE_WAIT."""
-    end = time.time() + RETIRE_WAIT
-
-    def judging(state: Json) -> bool:
-        fresh = time.time() - (mtime(d / "heartbeat") or 0.0) < STALE
-        return state.get("state") == "running" and bool(state.get("retiring")) and fresh
-
-    state = read_json(d / "state.json") or {}
-    while judging(state) and time.time() < end:
-        time.sleep(0.1)
-        state = read_json(d / "state.json") or {}
-    return state
 
 
 def slot_of(spec: Json) -> str:

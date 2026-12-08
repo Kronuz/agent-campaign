@@ -157,14 +157,6 @@ def alive(pid: int) -> bool:
     return bool(stat) and not stat.startswith("Z")  # "": reaped since the kill
 
 
-def started(pid: int) -> str:
-    """When process PID started, as ps says it in UTC (any reader's zone): with the boot, the
-    process's identity, which a reused pid does not share; "" when it is gone."""
-    env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
-    p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env)
-    return " ".join(p.stdout.split())
-
-
 def template(name: str, **fields: str) -> str:
     text = (TEMPLATES / name).read_text()
     for k, v in fields.items():
