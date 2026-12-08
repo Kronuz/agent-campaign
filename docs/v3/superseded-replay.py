@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""superseded-cancel A4: replays the job store's submits and landings of a time window through the
-tool's own predicate (jobcmds.py's `superseded`), as if it had run then, and compares what it would
-have cancelled with what the leads cancelled by hand and with what served evidence. Read-only.
+"""superseded-cancel A4: replays the job store's submits, quest head moves and landings of a time
+window through the tool's own predicate (worker.py's `superseded`), as if the worker had run then,
+and compares what it would have cancelled with what the leads cancelled by hand and with what served
+evidence. Read-only.
 
-At each event, in time order, the queued jobs of the quest it names are judged as `retire` judges
-them: a submit (`job submit`, `job rerun`) with the job it queued as the newer one, and a final
-landing. A job is queued at time T when it was submitted before T and claimed after it (its record's
+At each event, in time order, the queued jobs of the quest it names are judged as the worker's tick
+judges them: a submit (`job submit`, `job rerun`), a commit on the quest's first-parent line (its
+head moved), and a final landing; the quest's jobs submitted by then are the ones that may replace a
+job ("superseded by"). The worker judges every tick, but nothing it reads moves between these events.
+A job is queued at time T when it was submitted before T and claimed after it (its record's
 `claimed`, else `ended`), and the replay has not cancelled it. What the quest looked like at T comes
 from git and its campaign's state.json, the inputs `done_with` reads, swapped in:
 - its head: the newest first-parent commit at or before T on its line's tip (the branch, or the
@@ -39,7 +42,7 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from campaign_tool import jobcmds
+from campaign_tool import worker
 from campaign_tool.core import CampaignError, stamp_time
 from campaign_tool.evidence import mutant_holds
 from campaign_tool.jobs import read_job
@@ -88,6 +91,14 @@ class Quests:
         found = git(repo, "rev-parse", "--verify", "--quiet", p.get("branch") or "-")
         landed = [x for x in p.get("landed", []) if x.get("final")]
         return found or (landed[-1].get("tested") or landed[-1]["commit"] if landed else "")
+
+    def moves(self, ident: str, pid: str, begin: float, end: float) -> list[float]:
+        """When the quest's head moved within [BEGIN, END): its line's commit times."""
+        tip = self.tip(ident, pid)
+        if not tip:
+            return []
+        out = git(self.repo(ident, pid), "log", "--first-parent", "--format=%ct", f"--since={int(begin)}", tip)
+        return [float(x) for x in out.split() if begin <= float(x) < end]
 
     def head(self, ident: str, pid: str, at: float) -> str:
         key = (ident, pid, int(at))
@@ -167,7 +178,14 @@ def main() -> int:
             t = quests.landed_at(p)
             if begin <= t < end:
                 events.append((t, "land", ident, pid, ""))
+    asked = {(str(j["spec"].get("campaign") or ""), str(j["spec"]["quest"])) for j in jobs.values()}
+    for ident, pid in sorted(asked):
+        if ident in idents and quests.quest(ident, pid):
+            events += [(t, "commit", ident, pid, "") for t in quests.moves(ident, pid, begin, end)]
     events.sort()
+    by_quest: dict[tuple[str, str], list[Json]] = defaultdict(list)
+    for j in sorted(jobs.values(), key=lambda j: float(j["spec"].get("submitted") or 0)):
+        by_quest[(str(j["spec"].get("campaign") or ""), str(j["spec"]["quest"]))].append(j)
 
     def started(j: Json) -> float:
         st = j["state"]
@@ -185,15 +203,15 @@ def main() -> int:
         commit = quests.head(h.ident, pid, now[0])
         return git(quests.repo(h.ident, pid), "show", f"{commit}:.campaign/{Path(h.ident).name}/journal/{name}.md")
 
-    judge = jobcmds.done_with
+    judge = worker.done_with
     verdicts: dict[tuple[Any, ...], str] = {}
 
-    def done_with(job: Json, who: tuple[str, str], c: Any, cited: dict[Any, set[str]]) -> str:
+    def done_with(job: Json, who: tuple[str, str], cited: dict[Any, set[str]]) -> str:
         """`done_with`, once per job, asker, head and landed state: nothing else it reads moves."""
         q = quests.quest(*who) if who[1] else None
         key = (job["id"], who, quests.head(*who, now[0]) if q else "", q and quests.landed_at(q) <= now[0])
         if key not in verdicts:
-            verdicts[key] = judge(job, who, c, cited)
+            verdicts[key] = judge(job, who, cited)
         return verdicts[key]
 
     def campaign(ident: str, c: Any) -> Any:
@@ -204,12 +222,12 @@ def main() -> int:
         return sliced[(ident, now[0])]
 
     with (
-        mock.patch.object(jobcmds, "mutant_head", head),
-        mock.patch.object(jobcmds, "journal_text", journal),
-        mock.patch.object(jobcmds, "campaign_at", campaign),
-        mock.patch.object(jobcmds, "branches", lambda h, pid: [(pid, "", "", "")]),
-        mock.patch.object(jobcmds, "askers", lambda job: []),
-        mock.patch.object(jobcmds, "done_with", done_with),
+        mock.patch.object(worker, "mutant_head", head),
+        mock.patch.object(worker, "journal_text", journal),
+        mock.patch.object(worker, "campaign_at", campaign),
+        mock.patch.object(worker, "branches", lambda h, pid: [(pid, "", "", "")]),
+        mock.patch.object(worker, "askers", lambda job: []),
+        mock.patch.object(worker, "done_with", done_with),
     ):
         for n, (t, _kind, ident, pid, jid) in enumerate(events):
             if n % 100 == 0:
@@ -220,7 +238,6 @@ def main() -> int:
                 )
             now[0] = t
             sliced.clear()
-            newer = [{**jobs[jid], "state": {"state": "queued"}}] if jid else []
             cited: dict[Any, set[str]] = {}
             for j in jobs.values():
                 spec = j["spec"]
@@ -231,7 +248,15 @@ def main() -> int:
                 queued = float(spec.get("submitted") or 0) < t < started(j) and j["id"] not in cancelled
                 if j["id"] == jid or not queued or (ident, pid) not in mine:
                     continue
-                why = jobcmds.superseded({**j, "state": {"state": "queued"}}, None, cited, newer)
+                why = worker.superseded({**j, "state": {"state": "queued"}}, cited)
+                if why and why != "quest landed":  # then the job that replaces it, if one does
+                    own = (str(spec.get("campaign") or ""), str(spec["quest"]))
+                    newer = [
+                        {**x, "state": {"state": "queued"}}
+                        for x in by_quest[own]
+                        if float(x["spec"].get("submitted") or 0) <= t and x["id"] not in cancelled
+                    ]
+                    why = worker.superseded({**j, "state": {"state": "queued"}}, cited, newer)
                 if why:
                     cancelled[j["id"]] = (t, why)
     hand = {
