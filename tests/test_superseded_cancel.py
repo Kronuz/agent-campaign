@@ -106,7 +106,7 @@ class Superseded(CampaignCase):
             self.assertEqual(self.job(jid)["state"], "queued", f"{jid} was cancelled: {self.note(jid)}")
 
     def assert_cancelled(self, jid: str, reason: str) -> None:
-        self.wait_until(lambda: self.job(jid)["state"] != "queued")
+        self.wait_until(lambda: self.job(jid)["state"] not in ("queued", "running"))  # running: claimed to cancel
         self.assertEqual((self.job(jid)["state"], self.note(jid)), ("cancelled", reason))
 
     def shared(self) -> str:
@@ -132,6 +132,7 @@ class Superseded(CampaignCase):
         self.advance(c2)
         self.assert_cancelled(probe, f"superseded by {new}")
         self.assert_cancelled(scratch, f"fix's head moved to {c2[:12]}")
+        self.worker_ticked()
         self.assert_queued(new)
 
     def test_a_head_move_that_keeps_the_code_keeps_them(self) -> None:
@@ -150,6 +151,7 @@ class Superseded(CampaignCase):
         )
         c2 = self.commit(self.fix, {"app.py": "print(22)\n", rel: journal})
         self.assert_cancelled(other, f"fix's head moved to {c2[:12]}")
+        self.worker_ticked()
         self.assert_queued(cited)
 
     def test_a_fails_without_job_is_kept_while_its_mutation_holds(self) -> None:
@@ -168,6 +170,7 @@ class Superseded(CampaignCase):
         self.assert_queued(reverted, reference)
         c3 = self.commit(self.fix, {"app.py": "print(3)\n"}, "the code the mutant reverts")
         self.assert_cancelled(reverted, f"the code its mutation reverts, or its test, changed by {c3[:12]} (app.py)")
+        self.worker_ticked()
         self.assert_queued(reference)
 
     def test_a_job_queued_behind_the_head_on_purpose_is_kept(self) -> None:
@@ -264,6 +267,7 @@ class Superseded(CampaignCase):
         self.assertTrue(any((self.root / "jobs" / mine / "askers").iterdir()), "the asker was not recorded first")
         theirs = self.queued("--quest", "other", "--commit", self.c1, "--", "python3 app.py", cwd="other")
         self.assertNotEqual(theirs, mine)
+        self.worker_ticked()
         self.assert_queued(theirs)
 
     def test_an_evidence_row_written_before_the_cancel_keeps_the_job(self) -> None:
@@ -338,6 +342,7 @@ class Superseded(CampaignCase):
         q2 = self.commit(qb, {"app.py": "print(6)\n"})
         self.commit(self.fix, {"app.py": "print(22)\n"})
         self.assert_cancelled(own, f"qb's head moved to {q2[:12]}")
+        self.worker_ticked()
         self.assert_queued(theirs)
 
     def test_a_head_git_cannot_read_keeps_the_job(self) -> None:
@@ -383,6 +388,7 @@ class Superseded(CampaignCase):
         alone = self.queued("--commit", self.c1, "--", "python3 app.py --alone")
         c2 = self.commit(self.fix, {"app.py": "print(22)\n"})
         self.assert_cancelled(alone, f"fix's head moved to {c2[:12]}")
+        self.worker_ticked()
         self.assert_queued(mine)
 
     def test_a_job_with_no_quest_is_never_cancelled(self) -> None:
@@ -427,7 +433,7 @@ class Landing(CampaignCase):
         return bool(state["quests"]["ship"]["status"] == "landed")
 
     def assert_cancelled(self, jid: str, reason: str) -> None:
-        self.wait_until(lambda: self.job(jid)["state"] != "queued")
+        self.wait_until(lambda: self.job(jid)["state"] not in ("queued", "running"))  # running: claimed to cancel
         state = self.job(jid)
         self.assertEqual((state["state"], state.get("note")), ("cancelled", reason))
 

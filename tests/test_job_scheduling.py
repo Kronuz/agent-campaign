@@ -536,6 +536,7 @@ class Scheduling(CampaignCase):
         m2 = self.commit(wt, {"app.py": "print('m2')\n"}, after=self.submitted(b))
         self.submit(wt, "--quest", "fix", "--commit", m2, "--after", gate, "--", "python3 app.py")
         self.wait_until(lambda: self.job(b)["state"] == "cancelled")
+        self.worker_ticked()
         self.assertEqual(self.job(a)["state"], "queued")
         go.touch()
         self.ok(self.home, "wait", "--quest", "fix", "--timeout", "60")
