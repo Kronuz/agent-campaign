@@ -547,9 +547,9 @@ def plan(
     by max(D, E), E the expected end of the work running. From D no light job that has not started goes
     ahead of a due drain. The two ceilings:
     - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
-      by), after the due drains ahead of it in drain order, plus the batch cap's one yield: after a batch
-      of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes first,
-      each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
+      by), after the due drains ahead of it in drain order, plus one batch cap's yield per BATCH_JOBS
+      drains ahead of it: after a batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light
+      work one tick starts goes first, each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
     - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
       run of back-to-back drains, and the light work queued before them starts then."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
