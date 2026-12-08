@@ -43,6 +43,10 @@ class ReleaseScope(CampaignCase):
         self.commit(c, {"README.md": "changed\n"})
         self.started("d", files="extra/**")
 
+    def launchable(self, text: str) -> set[str]:
+        (line,) = [x for x in text.splitlines() if x.strip().startswith("launchable now:")]
+        return {x.strip() for x in line.split(":", 1)[1].split(",")} - {"none"}
+
     def land(self, pid: str) -> None:
         """Records a quest as landed (the landing gate has its own tests)."""
         path = self.home / ".campaign/demo/state.json"
@@ -150,7 +154,7 @@ class ReleaseScope(CampaignCase):
         self.criteria("a2", "- A1 one thing\n")
         self.land("a")
         before = self.ok(self.home, "status").out
-        self.assertIn("launchable now: a2, b, e", before)
+        self.assertEqual(self.launchable(before), {"a2", "b", "e"})
         self.ok(self.home, "config", "release=R")
         out = self.ok(self.home, "status").out
         lines = out.splitlines()
@@ -170,7 +174,7 @@ class ReleaseScope(CampaignCase):
         self.ok(self.home, "start", "a2")
         self.assertIn("launchable now: none", self.ok(self.home, "status").out)
         self.ok(self.home, "config", "release=")
-        self.assertIn("launchable now: b, e", self.ok(self.home, "status").out)
+        self.assertEqual(self.launchable(self.ok(self.home, "status").out), {"b", "e"})
 
     def test_the_map_shows_each_scope(self) -> None:
         self.flight()
@@ -190,7 +194,7 @@ class ReleaseScope(CampaignCase):
         out = self.ok(self.home, "status").out
         self.assertNotIn("release", out)
         self.assertNotIn("scope", out)
-        self.assertIn("launchable now: a, a2, b, e", out)
+        self.assertEqual(self.launchable(out), {"a", "a2", "b", "e"})
         self.assertNotIn("[", self.ok(self.home, "brief").out)
         self.ok(self.home, "start", "a")  # no reason asked for
         self.ok(self.home, "start", "b")
