@@ -785,8 +785,6 @@ def plan(
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-            if not is_heavy and overdue and of["id"] not in overdue and now + expect(j) > max(now, free_at):
-                continue  # EXPERIMENT: a later drain's build waits for the due drains as light work does
         if (weight or is_heavy) and not full and not mine(j) and now + expect(j) > ends_by(j):
             continue  # a drain ready before it would wait past its due: it waits for that drain
         if weight and holding:
