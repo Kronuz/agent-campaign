@@ -67,7 +67,7 @@ def window_until(info: Json | None = None, now: float = 0.0) -> float:
     return 0.0
 
 
-WORKER_TURNS = ("drain turn", "light stretch")  # the turn records the worker writes, by their `for`
+WORKER_TURNS = ("drain turn",)  # the turn records the worker writes, by their `for`
 
 
 def cmd_window(a: argparse.Namespace) -> int:
@@ -84,12 +84,8 @@ def cmd_window(a: argparse.Namespace) -> int:
         atomic_write(path, json.dumps({"until": until, "for": a.purpose, "opened": time.time()}) + "\n")
         print(f"window open until {stamp(until)}: queued drains run in batches, light work between them")
         return 0
-    info = window_info()
-    until = window_until(info)
-    if info.get("for") == "light stretch":  # the worker ends it on its next tick once its time is up
-        print(f"light stretch until {stamp(float(info['until']))}: light work runs, then the drains queued before it")
-    else:
-        print(f"window open until {stamp(until)}" if until else "no window open")
+    until = window_until(window_info())
+    print(f"window open until {stamp(until)}" if until else "no window open")
     return 0
 
 
@@ -619,8 +615,6 @@ def plan(
         finished[v["id"]] = stop = float(v["state"].get("ended") or 0)
         if slot := slot_of(v["spec"]):
             freed[slot] = max(freed.get(slot, 0.0), stop)
-    if turn.get("for") == "light stretch":
-        turn = {}  # a record of the starved rule's stretch, which the readiness order replaced: no turn
 
     # deferred drains wait for work of higher priority: the priorities waiting now, and when each last did
     def prio(j: Json) -> int:
@@ -670,8 +664,6 @@ def plan(
     # an admitted drain holds the machine: quiet keeps new light holds out until it ends, and one
     # started before its hold is granted would cut ahead of it
     holding = any(j not in pending for j in claimed)
-    # one order by readiness: the work ready before the first ready drain goes ahead of it
-    first_ready = min((became_ready(j) for j in ready_drains), default=math.inf)
 
     def mine(j: Json) -> bool:
         """Whether view J is a drain's: its build, or its hold."""
@@ -683,6 +675,8 @@ def plan(
         return j["spec"].get("level") not in (*HEAVY, "none") and not mine(j) and not held(j)
 
     wanting = {camp(j) for j in queued if waits_for_host(j)}
+    # one order by readiness: a drain waits for the light work that became ready before it
+    light_first = min((free_since(j) for j in queued if waits_for_host(j) and ready(j)), default=math.inf)
     sharing = max(1, len(wanting | {c for c, n in holds.items() if n}))
     slots = light_slots(heavy)
     share = math.ceil(slots / sharing)  # no slot idles while every campaign has its share
@@ -701,8 +695,8 @@ def plan(
     # an overdue drain also waits for a running strict job, which light work may share
     free_at = max([lights_end, *(ends(r) for r in running if r["spec"].get("level") == "strict")])
     drain_ok = lights_end - now <= drain_slack
-    if turn.get("for") == "drain turn" and window_until(turn, now) <= 0:
-        turn = {}  # the turn is over: no count to carry
+    if turn and window_until(turn, now) <= 0:
+        turn = {}  # the turn or window is over: no count to carry
     # an open window: every ready drain is due, back to back
     window = window_until(turn, now) > 0
     # a drain waiting for its build slot, or a deferred one behind work of higher priority, holds no one up
@@ -735,11 +729,9 @@ def plan(
     )
 
     def drain_order(j: Json) -> tuple[Any, ...]:
-        """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
-        fewer drains admitted in the turn, then submit order; the rest keep their order."""
+        """Overdue drains first: by priority, then the campaign with fewer drains admitted in the turn, then
+        submit order; the rest keep their order."""
         of = j.get("job", j)
-        if not mine(j) and free_since(j) < first_ready:
-            return (-1,)
         if not (mine(j) and of["id"] in overdue):
             return (1,)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
@@ -795,12 +787,12 @@ def plan(
             continue  # its campaign has its share while another campaign waits
         if held(j):
             continue  # its slot's job runs: it waits its turn, and the jobs behind it go on
-        if is_heavy and drains(j) and light:
+        if is_heavy and drains(j) and (light or light_first < became_ready(of)):
             if of["state"].get("state") == "queued":  # claimed now, it holds nothing until it is admitted
                 start.append({**of, "state": {**of["state"], "phase": "built"}})
                 busy |= {slot_of(j["spec"])} - {""}
                 drain_busy = True
-            continue  # its hold waits for the running work: quiet would keep new light work out meanwhile
+            continue  # its hold waits for the running work, and the light work ready before it
         yielded = yielded or (full and bool(weight))
         drain_busy = drain_busy or mine(j)
         if is_heavy:

@@ -1,17 +1,15 @@
 """Drains take turns by campaign and keep their due, and no queued job starves behind newer work: inside
-a drain turn the campaign with fewer drains admitted goes next, by priority first; a drain queued when the
-starved rule ends its turn is due when the light stretch ends; a built drain is not held back by a later
-drain's build; a job queued past AGE goes before newer work of any priority."""
+a drain turn the campaign with fewer drains admitted goes next, by priority first; light work and drains
+go in readiness order (light work waits only for the drains queued before it); a built drain is not held
+back by a later drain's build; a job queued past AGE goes before newer work of any priority."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import io
-import json
 import os
 import tempfile
-import time
 import unittest
 from typing import Any
 from unittest import mock
@@ -169,40 +167,44 @@ class Fairness(unittest.TestCase):
                 order = self.simulated(queue)
                 self.assertLess(order.index("x1"), order.index("y20"), order)
 
-    def test_a_turn_the_starved_rule_cut_keeps_its_fair_share(self) -> None:
-        """C2, ruling 1: X's drain ran in a turn the starved rule then cut. In the turn after the light
-        stretch Y's drain goes before X's older one: the cut turn's count carries over."""
+    def test_light_work_that_waited_a_turn_waits_only_for_the_drains_queued_before_it(self) -> None:
+        """C2, the bound the starved rule kept, under the readiness order: X's drain ran in the turn, so Y's
+        drain goes before X's older one; a priority-1 job queued over an hour, after both drains, starts the
+        tick the second one ends, ahead of the stream of light work queued after it."""
         x1 = self.job(1, "exclusive", "x", NOW - 7300, 300)
         x1["state"] = {"state": "done", "claimed": NOW - 300, "admitted": NOW - 300, "started": NOW - 300}
         x1["state"]["ended"] = NOW - 1
         x2 = self.job(2, "exclusive", "x", NOW - 7200, 300)
         y1 = self.job(3, "exclusive", "y", NOW - 7000, 300)
-        starved = self.job(4, "light", "x", NOW - 4000, 300, priority=1)
+        waited = self.job(4, "light", "x", NOW - 4000, 300, priority=1)
         busy = self.stream(100, "w", start=NOW + 30, end=NOW + 1500, every=20, took=240)
-        seen = self.run_plan([x1, x2, y1, starved, *busy], self.turn(NOW - 900))
-        self.assertEqual(seen[starved["id"]]["hold"], NOW, "the starved rule cut the turn")
-        self.assertLess(seen[y1["id"]]["hold"], seen[x2["id"]]["hold"])
+        seen = self.run_plan([x1, x2, y1, waited, *busy], self.turn(NOW - 900))
+        self.assertLess(seen[y1["id"]]["hold"], seen[x2["id"]]["hold"], "the turn's count")
+        last = max(seen[x2["id"]]["ended"], seen[y1["id"]]["ended"])
+        self.assertGreaterEqual(seen[waited["id"]]["hold"], last, "it went ahead of a drain queued before it")
+        self.assertLessEqual(seen[waited["id"]]["hold"], last + TICK, "it starved")
+        self.assertLessEqual(seen[waited["id"]]["hold"], min(seen[j["id"]]["hold"] for j in busy))
 
-    def test_a_drain_queued_when_the_starved_rule_ends_its_turn_is_due_when_the_stretch_ends(self) -> None:
-        """A2, N4: the starved rule ends a turn at a drain's end E, and light work has its stretch, DRAIN_WAIT
-        from E. Inside it another campaign's drain C runs in a lull and ends; B, queued before the stretch
-        (its slot was busy), is due when the stretch ends, not a DRAIN_WAIT after C: it takes its hold once
-        the light work running then ends, and never before the stretch is over."""
+    def test_a_drain_waiting_for_its_slot_holds_no_one_up_then_goes_in_readiness_order(self) -> None:
+        """A2, N4, under the readiness order: B waits for its slot, held by a light job ending in 9 minutes.
+        Meanwhile a priority-1 job queued after B starts at once (B holds no one up), and C, another
+        campaign's drain, arrives in the turn. Once the slot frees, B goes first, C after it, and the stream
+        of light work queued after both waits for them."""
         ran = self.job(1, "exclusive", "x", NOW - 7300, 300)
         ran["state"] = {"state": "done", "claimed": NOW - 300, "admitted": NOW - 300, "started": NOW - 300}
-        ran["state"]["ended"] = end = NOW - 1
+        ran["state"]["ended"] = NOW - 1
         slot = {"commit": "c0ffee", "slot": "s"}
         b = self.job(2, "exclusive", "y", NOW - 7200, 300, **slot)
         m = self.job(3, "light", "x", NOW - 600, 560, **slot)
         m["state"] = {"state": "running", "claimed": NOW - 60, "started": NOW - 60}
-        starved = self.job(4, "light", "x", NOW - 4000, 300, priority=1)
+        waited = self.job(4, "light", "x", NOW - 4000, 300, priority=1)
         c = self.job(5, "exclusive", "z", NOW + 310, 300)
         busy = self.stream(100, "w", start=NOW + 520, end=NOW + 2700, every=60, took=120, minutes=2)
-        seen = self.run_plan([ran, b, m, starved, c, *busy], self.turn(NOW - 900))
-        self.assertEqual(seen[starved["id"]]["hold"], NOW, "the starved rule cut the turn")
-        self.assertLess(seen[c["id"]]["ended"], end + self.drain_wait, "C ran inside the stretch")
-        self.assertGreaterEqual(seen[b["id"]]["hold"], end + self.drain_wait, "the stretch is light work's")
-        self.assertLessEqual(seen[b["id"]]["hold"], end + self.drain_wait + 120 + TICK)
+        seen = self.run_plan([ran, b, m, waited, c, *busy], self.turn(NOW - 900))
+        self.assertEqual(seen[waited["id"]]["hold"], NOW, "a drain waiting for its slot held it up")
+        self.assertLessEqual(seen[b["id"]]["hold"], seen[m["id"]]["ended"] + TICK)
+        self.assertGreaterEqual(seen[c["id"]]["hold"], seen[b["id"]]["ended"])
+        self.assertGreaterEqual(min(seen[j["id"]]["hold"] for j in busy), seen[c["id"]]["ended"])
 
     def test_a_built_drain_is_admitted_before_a_build_that_would_hold_it_back(self) -> None:
         """A3: a built, due drain waits for a running light job; a later drain's build, expected to end
@@ -260,11 +262,10 @@ class Fairness(unittest.TestCase):
         start, _, _ = self.module.plan([*running, old, landing], NOW, {})
         self.assertEqual([j["id"] for j in start], [landing["id"]])
 
-    def test_a_light_stretch_ends_at_its_until_though_a_drain_it_kept_cannot_run(self) -> None:
-        """C10 (stale_since): the starved rule cuts X's turn after X's four drains; W's deferred drain, queued
-        before the cut, waits behind priority-1 light work for hours. The stretch's record still ends at
-        its until, so the turn X9 and Y's three newer drains fall due in counts from its own opening, and
-        X9, submitted first, is held first."""
+    def test_a_deferred_drain_behind_light_work_holds_no_later_turn_back(self) -> None:
+        """C10 (stale_since): W's deferred drain waits behind priority-1 light work for hours after X's four
+        drains. The turn X9 and Y's three newer drains fall due in counts from its own opening, and X9,
+        submitted first, is held first."""
         queue = light_stream(1000, "z", (0, 60), 1, took=240, minutes=5, priority=1)
         queue += light_stream(100, "z", (60, 6 * 3600), 60, took=240, minutes=5, priority=1)
         queue += [q(1 + i, "exclusive", "x", i, 600) for i in range(4)]
@@ -273,10 +274,11 @@ class Fairness(unittest.TestCase):
         held = self.held(queue)
         self.assertEqual(min((9, 31, 32, 33), key=lambda n: held[n][0]), 9, {n: held[n] for n in (9, 31, 32, 33)})
 
-    def test_a_drain_kept_by_a_stretch_long_over_waits_a_drain_wait_after_the_last_drain(self) -> None:
-        """C10 (stale_due): X7, queued before the starved rule cut X's turn, runs after a job that ends at
-        152 minutes; Q's drain runs at 140 in a lull of light work. The stretch ended an hour before, so X7
-        is due a DRAIN_WAIT after Q's end, not at once: light work arriving after Q has its stretch."""
+    def test_a_drain_ready_late_is_due_a_drain_wait_after_it_became_ready(self) -> None:
+        """C10 (stale_due), under readiness: X7, queued at the start, runs after a job that ends at 152
+        minutes; Q's drain runs at 140 in a lull of light work. X7 is due a DRAIN_WAIT after it became ready
+        (152), not after Q's end: the light work queued after it runs until then, and X7 takes its hold
+        by its due plus one light job's run."""
         queue = light_stream(1000, "z", (0, 60), 1, took=240, minutes=5, priority=1)
         queue += light_stream(100, "z", (60, 130 * 60), 120, took=240, minutes=5, priority=1)
         queue += light_stream(400, "z", (151 * 60, 300 * 60), 60, took=240, minutes=5, priority=1)
@@ -284,7 +286,8 @@ class Fairness(unittest.TestCase):
         queue += [q(50, "none", "x", 0, 152 * 60, minutes=240), q(7, "exclusive", "x", 6, 600, after=[50])]
         queue.append(q(40, "exclusive", "q", 140 * 60, 600))
         held = self.held(queue)
-        self.assertGreaterEqual(held[7][0] - held[40][1], self.drain_wait, f"X7 {held[7]}, Q {held[40]}")
+        self.assertGreaterEqual(held[7][0], 152 * 60, f"X7 {held[7]}")
+        self.assertLessEqual(held[7][0], 152 * 60 + self.drain_wait + 240 + 2 * TICK, f"X7 {held[7]}")
 
     def test_a_long_deferred_job_ages_within_its_priority(self) -> None:
         """C11 (deferred_aging): a deferred job (priority -1, 60 minutes declared) behind a stream of shorter
@@ -294,18 +297,6 @@ class Fairness(unittest.TestCase):
         queue += light_stream(100, "a", (0, 6 * 3600), 90, took=480, minutes=10, priority=-1)
         held = self.held(queue, known=False)
         self.assertLessEqual(held[1][0] - 1800, 3600 + 480 + TICK)
-
-    def test_a_turn_cut_after_its_stretch_was_over_keeps_its_fair_share(self) -> None:
-        """N13 (reopen_resets): X1 runs in a turn; Y1's 28-minute build then holds X2 and X3, built, back.
-        Light work waits past DRAIN_TURN: the starved rule cuts the turn when its stretch (DRAIN_WAIT from
-        X1's end) is already over, and the same tick opens the next turn. That turn keeps the cut turn's
-        count (X 1, Y 0), so once Y1 is built it goes before X2."""
-        queue = [q(100 + i, "light", "z", i, 1500, minutes=25, priority=1) for i in range(8)]
-        queue += [q(108 + i, "light", "z", 8 + i, 2700, minutes=45, priority=1) for i in range(16)]
-        queue += [q(1, "exclusive", "x", 300, 600), q(2, "exclusive", "x", 301, 600)]
-        queue += [q(3, "exclusive", "y", 302, 600, build=28 * 60.0), q(4, "exclusive", "x", 303, 600)]
-        held = self.held(queue)
-        self.assertLess(held[3][0], held[2][0], {n: held[n] for n in (1, 2, 3, 4)})
 
     def test_gate_checks_go_before_aged_evidence(self) -> None:
         """N12: evidence (priority 1) queued two hours and a gate check (`verify`'s, GATE_PRIORITY) submitted
@@ -322,10 +313,9 @@ class Fairness(unittest.TestCase):
         self.assertEqual([j["id"] for j in start], [gate["id"]])
 
     def test_an_expired_drain_turn_is_not_cut_and_carries_no_count(self) -> None:
-        """C16 (expired_since): X's turn opens at 20 minutes and ends at 80; X5-X7 run later in lulls. L, a
-        starved priority-1 job held by its build slot, would have the starved rule cut that long-expired
-        turn at X7's end and carry its count (X 7, Y 0) into the turn X8 and Y1 open. The expired turn is
-        cleared instead, so the new turn counts from its own opening, and X8, submitted first, goes first."""
+        """C16 (expired_since): X's turn opens at 20 minutes and ends at 80; X5-X7 run later in lulls, beside
+        L, a priority-1 job held by its build slot. The expired turn is cleared, so the turn X8 and Y1 open
+        counts from its own opening (not X's 7), and X8, submitted first, goes first."""
         queue = light_stream(1000, "z", (0, 40), 1, took=600, minutes=10, priority=0)
         queue += [q(1 + i, "exclusive", "x", i, 600) for i in range(4)]
         queue += [q(5, "exclusive", "x", 100 * 60, 600), q(6, "exclusive", "x", 120 * 60, 600)]
@@ -354,7 +344,7 @@ class Fairness(unittest.TestCase):
     def test_campaign_window_refuses_a_purpose_the_worker_writes(self) -> None:
         """N29: `campaign window --for` with a turn record's own purpose would open that record, not a window:
         it refuses, names the purpose, and writes nothing."""
-        for purpose in ("light stretch", "drain turn"):
+        for purpose in self.module.WORKER_TURNS:
             with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": d}):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
@@ -362,19 +352,7 @@ class Fairness(unittest.TestCase):
                 self.assertEqual((code, os.path.exists(os.path.join(d, ".window"))), (2, False))
                 self.assertIn(repr(purpose), err.getvalue())
 
-    def test_campaign_window_shows_a_light_stretch_until_the_worker_ends_it(self) -> None:
-        """N15: `campaign window` names the light stretch while its record sets dues, past its until too."""
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": d}):
-            ended = time.time() - 60
-            stretch = {"until": ended, "for": "light stretch", "opened": ended - 1200, "since": ended - 4800}
-            with open(os.path.join(d, ".window"), "w") as f:
-                json.dump(stretch, f)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.module.cmd_window(argparse.Namespace(close=False, minutes=None, purpose=None))
-            self.assertIn("light stretch until", out.getvalue())
-
-    def test_the_2026_11_30_queue_admits_xapiands_drain_after_one_drain_and_the_stretch(self) -> None:
+    def test_the_2026_11_30_queue_admits_xapiands_drain_after_one_drain(self) -> None:
         """A4: the 2026-11-30 queue (tests/queue_sim.py INCIDENT) at the worker's 2 s tick, the plan knowing
         what it knew that morning: xapiand's drain 1ce080, due at 08:52:35 (its submit plus DRAIN_WAIT),
         takes its hold within 40 minutes of its due (18.9 in the replay), second in its turn: the turn's
