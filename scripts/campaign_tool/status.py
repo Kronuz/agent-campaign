@@ -55,6 +55,9 @@ from .state import (
     foreign,
     gates,
     most_waited_on,
+    release_of,
+    release_quests,
+    scope_of,
     starved,
     unstarted_waits,
 )
@@ -357,6 +360,15 @@ def quest_view(c: Campaign, pid: str, jobs: list[Json], brief: bool = False, tab
     unmet = unstarted_waits(c, p)
     clash: list[str] = clashes(c, pid) if p["status"] == "planned" and not unmet else []
     view["launchable"] = p["status"] == "planned" and not unmet and not clash
+    if scope := scope_of(c, p):
+        view["scope"] = scope
+        if p.get("off_release"):
+            view["off_release"] = p["off_release"]
+        if scope == "after release" and view["launchable"] and not p.get("off_release"):
+            view["launchable"] = False
+            view["missing"] = [
+                f"after the release ({', '.join(release_of(c))}): `start --off-release REASON` to launch it now"
+            ]
     if p["status"] == "planned" and unmet:
         view["missing"] = [waits_line(c, unmet)]
     elif clash:
@@ -545,6 +557,9 @@ def print_quest(v: Json, full: bool) -> None:
             + paint(f"weakened {h['at'][:16]}: {'; '.join(h['weakened'])}", "yellow")
             + f" ({h['reason']}{voided})"
         )
+    if scope := v.get("scope"):
+        why = f": started anyway, {v['off_release']}" if v.get("off_release") else ""
+        print(f"  {mark('🚢')}scope: " + paint(scope, "yellow" if scope == "after release" else "dim") + why)
     g = v.get("progress")
     if g and (g["criteria"] or g["tasks"]):
         tasks = f"{g['tasks_done']} of {plural(g['tasks'], 'task')} complete" if g["tasks"] else ""
@@ -640,6 +655,8 @@ def brief(c: Campaign, views: list[Json], queue: dict[str, int], scoped: bool) -
         if v["status"] in ("landed", "dropped") and not scoped:
             continue
         q: Json = {"id": v["id"], "status": v["status"], "risk": v["risk"]}
+        if "scope" in v:
+            q["scope"] = v["scope"]
         if "branch" in v:
             q.update(branch=v["branch"], head=v["head"], ahead=v["ahead"])
         if scoped:
@@ -682,7 +699,7 @@ def print_brief(b: Json) -> None:
         print("nothing in flight or planned (`campaign new ID --title T` plans a quest)")
     for q in b["quests"]:
         where = f": {q['branch']} at {q['head']}, {plural(q['ahead'], 'commit')} ahead" if "branch" in q else ""
-        print(f"{q['id']} {q['status']} {q['risk']}{where}")
+        print(f"{q['id']} {q['status']} {q['risk']}{where}" + (f" [{q['scope']}]" if "scope" in q else ""))
         if "files" in q:
             print(f"  files: {', '.join(q['files']) or '(none)'}")
         if q["next"]:
@@ -769,6 +786,8 @@ def show_status(a: argparse.Namespace) -> int:
         return 0
     n = o["counts"]
     print(f"{mark('🏰')}{paint('campaign ' + c.state['campaign'], 'bold')} ({c.home})")
+    if release_of(c) and not a.id:
+        print(release_line(c, views))
     print(f"  quests: {n['landed']} landed, {in_flight(n)}, {n['planned']} planned")
     if n["planned"]:
         print(f"  launchable now: {', '.join(o['launchable']) or 'none'}")
@@ -829,6 +848,22 @@ def show_status(a: argparse.Namespace) -> int:
         for line in todo_lines(listed, None):
             print(line)
     return 0
+
+
+def release_line(c: Campaign, views: list[Json]) -> str:
+    """The release first: its quests landed out of all, and its criteria with evidence."""
+    release = release_of(c)
+    mine = [v for v in views if v["id"] in release_quests(c)]
+    landed = sum(1 for v in mine if v["status"] == "landed")
+    wanted = {v["id"]: len(criteria(c, v["id"])) for v in mine}
+    met = sum(
+        wanted[v["id"]] if v["status"] == "landed" else len((v.get("progress") or {}).get("met", [])) for v in mine
+    )
+    return (
+        f"  {mark('🚢')}{paint('release ' + ', '.join(release), 'bold')}: {landed} of {plural(len(mine), 'quest')} landed"
+        + (f", {size} when set" if (size := c.state.get("release_size", len(mine))) != len(mine) else "")
+        + f"; {met} of {sum(wanted.values())} criteria with evidence"
+    )
 
 
 def print_problem(severity: str, message: str) -> None:

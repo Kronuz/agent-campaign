@@ -27,7 +27,7 @@ from .mail import (
     notify,
     recorded_lead,
 )
-from .state import campaigns, changes, consumed, cross_overlaps, overlap
+from .state import campaigns, changes, consumed, cross_overlaps, offered, overlap
 
 
 def in_lead_directory(c: Campaign) -> bool:
@@ -185,6 +185,8 @@ def unlocks(c: Campaign, before: dict[str, Json], event: str) -> str:
         if now or was is None or not was:
             continue
         p = c.quests[k]
+        if not offered(c, p):
+            continue  # after the release: starting it needs --off-release, so nothing is unlocked
         if p["status"] == "blocked":
             items[k] = f"{k} ({park_met(c, p)}: `campaign set {k} status={'active' if p.get('branch') else 'planned'}`)"
         elif "files" in was:

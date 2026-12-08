@@ -28,7 +28,7 @@ from .core import (
     jobs_dir,
     read_json_shared,
 )
-from .repo import is_meta, main_checkout
+from .repo import has_ref, is_meta, main_branch, main_checkout, rev
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -103,6 +103,8 @@ QUEST_FIELDS: dict[str, type] = {
     "until": list,  # a park's conditions: quest ids, PLAN decision ids, or owner
     "milestone": str,
     "hunt": str,  # the first words of the hunt row it closes when it lands
+    "scope": str,  # finishing: in flight with commits ahead of main when the release was set
+    "off_release": str,  # why an after-release quest was started anyway
     "updated": str,
 }
 
@@ -121,6 +123,10 @@ def validate(data: Json) -> list[str]:
         errors.append("suites must map a repository's name to its suite command")
     if not isinstance(data.get("tested_docs", []), list):
         errors.append("tested_docs must be a list of path globs")
+    if not isinstance(data.get("release", []), list):
+        errors.append("release must be a list of milestone names")
+    if not isinstance(data.get("release_size", 0), int):
+        errors.append("release_size must be the number of quests in the release when it was set")
     quests = data.get("quests")
     if not isinstance(quests, dict):
         return [*errors, "quests must be an object"]
@@ -231,6 +237,66 @@ def most_waited_on(c: Campaign, top: int = 3) -> list[tuple[str, int]]:
     mine = f"{c.name}:"
     ranked = sorted(heads.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:top]
     return [(k.removeprefix(mine), len(v)) for k, v in ranked]
+
+
+def release_of(c: Campaign) -> list[str]:
+    """The milestones the campaign is releasing (`campaign config release=`), none without a release."""
+    return list(c.state.get("release", []))
+
+
+def release_quests(c: Campaign) -> list[str]:
+    """The quests (not dropped) whose milestone is in the release, landed or not."""
+    release = release_of(c)
+    return [k for k, p in c.quests.items() if p["status"] != "dropped" and p.get("milestone", "") in release]
+
+
+def scope_of(c: Campaign, p: Json) -> str:
+    """A quest not landed, under a release: release (its milestone is in it), finishing (in flight
+    with commits ahead of main when the release was set) or after release; "" without a release."""
+    release = release_of(c)
+    if not release or p["status"] in ("landed", "dropped"):
+        return ""
+    if p.get("milestone", "") in release:
+        return "release"
+    return "finishing" if p.get("scope") == "finishing" else "after release"
+
+
+def record_scopes(c: Campaign) -> None:
+    """Marks each quest in flight with commits ahead of main (its start commit aside) as finishing:
+    done once, when a release is first set; only a lead narrows the marks after (`set scope=after-release`)."""
+    for p in c.quests.values():
+        if p["status"] in ("active", "review", "blocked") and p.get("branch"):
+            repo = c.repo(p)
+            span = f"{main_branch(repo)}..{rev(repo, p['branch'])}" if has_ref(repo, p["branch"]) else ""
+            if span and int(git(repo, "rev-list", "--count", "--grep=^campaign: start ", "--invert-grep", span)):
+                p["scope"] = "finishing"
+
+
+def clear_scopes(c: Campaign) -> None:
+    """Forgets every mark, off-release reason and the release's size: the campaign has no release."""
+    c.state.pop("release_size", None)
+    for p in c.quests.values():
+        p.pop("scope", None)
+        p.pop("off_release", None)
+
+
+def offered(c: Campaign, p: Json) -> bool:
+    """Whether a quest may be launched without a reason: not after the release, or already given one."""
+    return scope_of(c, p) != "after release" or bool(p.get("off_release"))
+
+
+def off_release(c: Campaign, pid: str, reason: str | None) -> None:
+    """Refuses to put an after-release quest to work unless REASON, which is recorded with it."""
+    p = c.quests[pid]
+    if scope_of(c, p) != "after release":
+        return
+    if not reason and not p.get("off_release"):
+        die(
+            f"{pid} is after the release ({', '.join(release_of(c))}): finish the release first, or "
+            f"--off-release REASON to work on it anyway"
+        )
+    if reason:
+        p["off_release"] = reason
 
 
 def unstarted_waits(c: Campaign, p: Json) -> list[str]:

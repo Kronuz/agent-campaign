@@ -45,6 +45,7 @@ from .state import (
     follow,
     foreign,
     locate,
+    offered,
     register,
     registry,
     select,
@@ -354,7 +355,7 @@ def overview(c: Campaign) -> Json:
     held = {k: x for k in ready if (x := clashes(c, k))}
     groups = milestones(c, live)
     open_ = [(name, ids) for name, ids in groups if any(live[k]["status"] != "landed" for k in ids)]
-    launchable = sorted((k for k in ready if k not in held), key=critical_path(c, live, groups))
+    launchable = sorted((k for k in ready if k not in held and offered(c, live[k])), key=critical_path(c, live, groups))
 
     def first(test: Callable[[str], bool]) -> tuple[str, list[str]] | None:
         return next(((name, ids) for name, ids in open_ if any(test(k) for k in ids)), None)
