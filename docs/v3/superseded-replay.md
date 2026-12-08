@@ -25,6 +25,13 @@ whose code, had changed by that landing, cited under the rules of its time, whic
 rejects. Across every quest, 87 of the replay's cancels were jobs that in fact ran afterwards, for
 nothing.
 
+The replay departs from the worker only toward cancelling more (it records no asks a reuse handed,
+reads each journal at its quest's head commit where the worker also reads uncommitted rows and task
+journals, takes every unlanded quest as active, and judges a task's jobs at its quest's head), so
+251 is an upper bound and "0 count at landing" holds a fortiori. The worker, unlike the replay, has
+one window the other way: it reads a quest's Evidence once a pass, so a row written mid-pass saves
+only the jobs whose quest's rows the pass reads after it.
+
 "By hand" in the table is every cancel with no note on 11-25 or 11-26 (it also counts
 campaign-v3's 72 evidence-once cancels and pin-wave's check at 00:43, outside the 38).
 

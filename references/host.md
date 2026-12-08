@@ -41,15 +41,17 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   versions on the submitter's PATH, plus the output of `$CAMPAIGN_FINGERPRINT`), the repository, the
   code (each commit's tree without `.campaign/`), refs, command, directory, level and `--env`. An
   identical job that is pending or succeeded is returned (`--force` reruns), to every submitter: each
-  other quest it is handed to is recorded. A quest's queued job nobody can use any more is cancelled
+  submit a pending job is handed to is recorded, with when it asked. A quest's queued job nobody can use any more is cancelled
   by the worker within a tick of the move that makes it so (its quest's head moves, or it lands), its
   reason on its record ("superseded by J", "Q's head moved to C", "quest landed"): every quest that
   asked for it is done with it (its code no longer counts at that quest's head by evidence's rules,
-  or the quest landed after it was queued), no Evidence row cites it and no kept pending job runs
+  or the quest landed after its latest ask), no Evidence row cites it and no kept pending job runs
   after it. Each asker is judged by its own campaign's record. A running job, a job with no quest, a
   `--long` job, a deferred landing check and one whose askers cannot be read never are; a run at
-  main's code (a reference), or one queued behind its quest's head on purpose (an A/B side, a bisect
-  step), only when its quest lands (docs/v3/superseded-cancel.md). A passed job also
+  main's code (a reference), or one asked for behind its quest's head on purpose at its latest ask
+  (an A/B side, a bisect step, a reviewer's run), only when its quest lands. A submit that reads a
+  cancel in the instant before the worker rereads the askers queues its own job while the worker
+  requeues the old one: one duplicate run (docs/v3/superseded-cancel.md). A passed job also
   counts wherever every tracked file in its read set holds what it held, and across up to 40
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside

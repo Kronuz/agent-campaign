@@ -11,24 +11,28 @@ the job store of 2026-11-24/25 is `docs/v3/superseded-replay.py`.
 ## Who asks for a job
 
 A job's askers are the quest that queued it (its spec's campaign and quest), each quest it is
-tagged for (`--for`), and each submit `submit` handed it to while it was pending (`askers/`, one
-file per asker, written by `reuse.handed`). A submit with no quest is an asker too. A missing
-`askers/` means none; any other read error, or a record that is not a `[campaign, quest]` pair,
-means the tool cannot tell, and the job is kept. Each asker is read in its own campaign's
+tagged for (`--for`), and each submit `submit` handed it to while it was pending, its own quest's
+included (`askers/`, one file per asker holding `[campaign, quest, time]` of its latest ask, written
+by `reuse.handed`). Every path that hands a submit an existing job goes through `handed`: `job
+submit`, `job rerun`, `verify` and a reviewer's run alike. A submit with no quest is an asker too.
+Each asker's latest ask is its time in the table below: its recorded one, else the job's
+`submitted` (the queuing quest, a tagged one). A missing `askers/` means none; any other read
+error, or a record that is not that triple, means the tool cannot tell, and the job is kept. Each asker is read in its own campaign's
 `state.json`: one worker serves every campaign on the host.
 
 ## What a lookup answers
 
-`done_with(job, asker)` is why one asker can no longer use a queued job, or "" while it may:
+`done_with(job, asker, at)` is why one asker, whose latest ask was at AT, can no longer use a
+queued job, or "" while it may:
 
 | Asker | Answer |
 |---|---|
 | no quest, or a quest no campaign on the host holds, or one planned or dropped | "" (never done) |
-| landed quest | "quest landed" for a job queued before its final landing; "" for one queued after |
+| landed quest | "quest landed" when it last asked before its final landing; "" when after |
 | live quest (active, review, blocked) whose journals' Evidence sections name the job | "" |
 | live quest, fails-without job | evidence's own rule at the quest's head (`mutant_moved`): done once the code its mutation reverts, or its test, changed |
 | live quest, other job at the head, off the head's line (a sibling, a mutant probe) or at main's code (`main_code`, a reference) | "" |
-| live quest, other job queued behind its line's head on purpose (its code did not count at the head when it was queued, `ran_at` the job's `submitted`: an A/B side, a bisect step, a reviewer's run at the reviewed commit) | "" |
+| live quest, other job asked for behind its line's head on purpose (its code did not count at the head the line had at AT, `ran_at`: an A/B side, a bisect step, a reviewer's run at the reviewed commit) | "" |
 | live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "Q's head moved to C" |
 
 A git error (a head whose tree git cannot read), a missing branch or an unreadable state answers ""
@@ -40,7 +44,7 @@ and a deferred landing check (`<quest> deferred check <name> at <commit>`) never
 ## What a tick judges, and what the cache watches
 
 Each tick, `cancel_superseded` looks at every queued job with a quest. `watched(job)` is what can
-turn its verdict: its askers and, for each, its quest's record in `state.json` (status, landings,
+turn its verdict: its askers with their latest asks and, for each, its quest's record in `state.json` (status, landings,
 file set) and head. A job whose watched value is the one its last verdict was given at keeps that
 verdict; any other is judged (`superseded`). A tick with nothing moved therefore judges nothing and
 reads no journal. An Evidence row is not watched: a row added to a kept job changes nothing, and a
@@ -49,7 +53,7 @@ job leaves the queue.
 
 | Job \ event | its quest's head moves | its quest lands (`land`, `land --record`) | another quest is handed it (reuse) | an Evidence row names it | a pending job runs after it | nothing watched moved |
 |---|---|---|---|---|---|---|
-| queued, a quest's | judged: cancelled when `superseded` | judged: cancelled when `superseded` ("quest landed") | its asker recorded: judged again, kept while that quest may use it | kept, when judged | kept while that job is kept | its last verdict stands |
+| queued, a quest's | judged: cancelled when `superseded` | judged: cancelled when `superseded` ("quest landed") | its ask recorded: judged again, kept while that asker may use it from that ask | kept, when judged | kept while that job is kept | its last verdict stands |
 | queued, no quest | never looked at | never looked at | (a quest job handed to it is kept for good) | - | - | - |
 | queued, deferred landing check or `--long` | kept | kept | - | - | - | - |
 | running | finishes: its result may serve reuse | finishes | - | - | - | - |
@@ -70,12 +74,18 @@ A superseded job is cancelled in one step of the worker's tick, never judged whi
    had, the claim removed, a note "kept at T: asked for as it was cancelled". The next tick judges
    it with that asker.
 
-The jobs a kept job runs after (`--after`) stay queued. A reuse (`reuse.handed`) writes its asker
+The cancels take the jobs newest submission first, so a waiter comes before the jobs it runs
+after (`--after`), and a waiter kept at step 1 or 3 keeps them queued. A reuse (`reuse.handed`) writes its asker
 first, then reads the job's state: a cancelled job is not handed, and the submit queues its own.
 Each side writes before it reads, so one of the two sees the other: a job a submit was handed is
-never left cancelled under it. Residual: a reader that lists the store in the microseconds between
-steps 2 and 3 sees the cancel (a `wait` on that job returns it cancelled; the job then runs for the
-submit that asked).
+never left cancelled under it. Residuals, each in the microseconds between steps 2 and 3:
+1. A reader that lists the store sees the cancel (a `wait` on that job returns it cancelled; the
+   job then runs for the submit that asked).
+2. A submit that reads the state there gets no job and queues its own, while the worker requeues
+   the old one for that same ask: one duplicate run, no job lost, nothing finished twice.
+
+A pass reads each quest's Evidence once, at its first cancel: a row written later in the same pass
+does not save a later job of that quest.
 
 The worker holds no claim beyond that step and never signals a process: a running job is never
 cancelled, and no command is killed by a cancel. Each cancel is printed to the worker's log

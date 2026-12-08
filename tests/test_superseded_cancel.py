@@ -22,6 +22,19 @@ import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 from harness import CampaignCase, Result, campaign_module
 
 
+@contextlib.contextmanager
+def in_process(case: CampaignCase) -> Iterator[tuple[Any, Any]]:
+    """The campaign tool, in this process, run from CASE's home: (its module, the campaign)."""
+    with mock.patch.dict(os.environ, dict(case.env, CAMPAIGN="demo"), clear=True):
+        cwd = os.getcwd()
+        os.chdir(case.home)
+        try:
+            tool = campaign_module()
+            yield tool, tool.campaign.find_campaign(case.home)
+        finally:
+            os.chdir(cwd)
+
+
 class Superseded(CampaignCase):
     """Quest fix (criterion A1) with its jobs queued --after a running gate that has no quest, so
     they stay queued until the test touches `go`."""
@@ -85,17 +98,8 @@ class Superseded(CampaignCase):
         os.kill(int((home / "pid").read_text()), signal.SIGTERM)
         self.wait_until(lambda: not home.exists())
 
-    @contextlib.contextmanager
-    def tool(self) -> Iterator[tuple[Any, Any]]:
-        """The campaign tool, in this process, run from the home: (its module, the campaign)."""
-        with mock.patch.dict(os.environ, dict(self.env, CAMPAIGN="demo"), clear=True):
-            cwd = os.getcwd()
-            os.chdir(self.home)
-            try:
-                tool = campaign_module()
-                yield tool, tool.campaign.find_campaign(self.home)
-            finally:
-                os.chdir(cwd)
+    def tool(self) -> contextlib.AbstractContextManager[tuple[Any, Any]]:
+        return in_process(self)
 
     def queued(self, *args: str, cwd: str = "") -> str:
         """A job of quest fix (unless ARGS name another) queued --after the gate."""
@@ -555,6 +559,19 @@ class Landing(CampaignCase):
         self.worker_ticked()
         for jid in (soak, free, after):
             self.assertEqual(self.job(jid)["state"], "queued", f"{jid} was cancelled at landing")
+
+    def test_an_ask_after_the_landing_keeps_the_job(self) -> None:
+        """Review R7-1's class at a landing: a landed quest is done only with what it last asked for
+        before its landing."""
+        leftover = self.leftover()
+        self.ok(self.home, "land", "ship")
+        self.assert_cancelled(leftover, "quest landed")
+        with in_process(self) as (tool, c):
+            job = tool.jobs.load_job(self.root / "jobs" / leftover)
+            queued = {**job, "state": {**job["state"], "state": "queued"}}  # as a submit after it found it
+            self.assertEqual(tool.worker.superseded(queued, {}), "quest landed")
+            tool.jobs.ask(leftover, c.ident, "ship")
+            self.assertEqual(tool.worker.superseded(queued, {}), "")
 
     def test_a_recorded_landing_cancels_the_quests_queued_jobs(self) -> None:
         """The lead's ruling on review N3, read for the worker: `land --record` saves the landing, and
