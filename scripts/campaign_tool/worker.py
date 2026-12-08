@@ -547,7 +547,8 @@ def plan(
     ahead of a due drain. The two ceilings:
     - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
       by), after the due drains ahead of it in drain order, plus the batch cap's one yield: after a batch
-      of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes first;
+      of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes first,
+      each job expected to end by max(now, E) + DRAIN_TURN;
     - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
       run of back-to-back drains, and the light work queued before them starts then."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
@@ -785,8 +786,9 @@ def plan(
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        if (weight or is_heavy) and not full and not mine(j) and now + expect(j) > ends_by(j):
-            continue  # a drain ready before it would wait past its due: it waits for that drain
+        by = max(ends_by(j), max(now, free_at) + drain_turn) if full else ends_by(j)
+        if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
+            continue  # a drain would wait past its due (a full batch's yield: past a turn more): it waits
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
         if is_late and not is_heavy and late >= max(1, slots // 2):

@@ -229,6 +229,19 @@ class Bound(unittest.TestCase):
         self.assertLessEqual(hold, due + turn + TICK, f"held {hold - NOW:+.0f} s, first due {due - NOW:+.0f} s")
         self.assertGreaterEqual(hold, seen[stream[0]["id"]].get("ended", float("inf")), "the due drain waited")
 
+    def test_a_full_batchs_yield_starts_no_light_work_past_a_drain_turn(self) -> None:
+        """Correctness R1: eight overdue 3-minute drains and a 600-minute soak queued after them. The full
+        batch's yield after the sixth drain lets light work go first only if it ends within DRAIN_TURN of
+        the running work's end: the soak waits, and every drain takes its hold within the first drain's
+        hold plus the eight drains' runs, one DRAIN_TURN and a tick each."""
+        drains = [self.job(n, "exclusive", "d", NOW - 3000 + n, 3) for n in range(1, 9)]
+        soak = self.job(50, "light", "s", NOW - 60, 600)
+        seen, _ = simulate(self.module, [*drains, soak], {}, (NOW, NOW + 3600 * 12))
+        holds = [seen[d["id"]].get("hold", float("inf")) for d in drains]
+        bound = holds[0] + 8 * 180 + 3600 + 9 * TICK  # DRAIN_TURN, CAMPAIGN_DRAIN_TURN's default
+        self.assertLessEqual(max(holds), bound, f"drain holds {[round((h - NOW) / 60, 1) for h in holds]} min")
+        self.assertGreaterEqual(seen[soak["id"]].get("hold", float("inf")), seen[drains[-1]["id"]]["ended"])
+
 
 def store_job(path: Path) -> dict[str, Any] | None:
     try:
@@ -338,6 +351,27 @@ class Replay(unittest.TestCase):
         ]
         self.table(seen, real, due, hold, turns)
         self.assertLess(hold, self.END, "e3f3d0 never took its hold")
+        # the ceiling: its due, or the end of the work running then (the replay starts at T0), plus the
+        # holds of the drains held before it from then on, and a tick
+        at = max(due, self.T0)
+
+        def began(jid: str) -> float:
+            st = real[jid]["state"]
+            return seen[jid].get("hold", float(st.get("admitted") or st.get("started") or 1e12))
+
+        running = [s["ended"] for jid, s in seen.items() if "ended" in s and began(jid) <= at < s["ended"]]
+        ceiling = max([at, *running])
+        ahead = sum(
+            s["ended"] - max(s["hold"], ceiling)
+            for jid, s in seen.items()
+            if jid != first
+            and "hold" in s
+            and "ended" in s
+            and real[jid]["spec"].get("level") in HEAVY
+            and ceiling <= s["ended"]
+            and s["hold"] < hold
+        )
+        self.assertLessEqual(hold, ceiling + ahead + 10.0, f"e3f3d0 held {clock(hold)}, ceiling {clock(ceiling)}")
         self.assertNotIn("light stretch", {t.get("for") for t in turns})
         self.assertEqual(outlast, [], f"light work queued after e3f3d0 outlasting its due {clock(due)}")
 
