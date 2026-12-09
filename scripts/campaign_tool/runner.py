@@ -33,6 +33,7 @@ from .core import (
     CampaignError,
     Json,
     alive,
+    atomic_write,
     boot_id,
     die,
     git,
@@ -67,6 +68,10 @@ from .mirrors import mirror_env, mirror_pins
 from .repo import _listed, rev
 from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
+# the FetchContent cache entries that detach a dependency from its pin: its source taken from a path,
+# no update (FULLY_), or before CMake 3.27 no update on a pin change (UPDATES_)
+DETACHED = re.compile(r"FETCHCONTENT_(SOURCE_DIR_.+|FULLY_DISCONNECTED|UPDATES_DISCONNECTED(_.+)?)")
+FALSE = {"", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND"}  # CMake's false constants
 TREE_DEPTH = 3  # slot/ref-x/.deps/y-subbuild: how far down a slot's build trees are looked for
 # seconds a runner beats through its prepare from the slot's lock on; past it reap reads it as hung
 SETUP_LIMIT = float(os.environ.get("CAMPAIGN_SETUP_SECONDS", str(30 * 60)))
@@ -476,6 +481,32 @@ def clear_stale_trees(slot: Path, generator: str, sources: Iterable[Path], say: 
             say(f"campaign: removed {tree.relative_to(slot)}: {why}")
 
 
+def cmake_true(value: str) -> bool:
+    """Whether CMake reads VALUE as true: not empty, nor a false constant, nor a -NOTFOUND."""
+    value = value.strip().upper()
+    return value not in FALSE and not value.endswith("-NOTFOUND")
+
+
+def attach_pins(slot: Path, say: Callable[[str], None]) -> None:
+    """Before a job runs in SLOT: empties, in each of its build trees, the DETACHED entries an earlier
+    job's configure left set (its -DFETCHCONTENT_SOURCE_DIR_<NAME>), so FetchContent checks out the pins
+    the job's own commit names; a job that wants one passes it again. SAY names each tree's. A tree
+    without one is not touched: a job whose pins match keeps its build."""
+    for tree in cmake_trees(slot):
+        cache = tree / "CMakeCache.txt"
+        lines = cache.read_text(errors="replace").splitlines(keepends=True)
+        emptied: list[str] = []
+        for i, line in enumerate(lines):
+            key, eq, value = line.rstrip("\n").partition("=")
+            name, _, kind = key.partition(":")
+            if eq and DETACHED.fullmatch(name) and cmake_true(value):
+                lines[i] = f"{key}={'OFF' if kind == 'BOOL' else ''}\n"
+                emptied.append(f"{name}={value}")
+        if emptied:
+            atomic_write(cache, "".join(lines))
+            say(f"campaign: emptied in {tree.relative_to(slot)}, for this job's own pins: {', '.join(emptied)}")
+
+
 def release(spec: Json, d: Path) -> None:
     """Drops this runner's slot lock, if it holds one, and the job's own checkouts unless it keeps them
     (a slot's checkouts stay for the next job there)."""
@@ -697,6 +728,11 @@ def cmd_run(a: argparse.Namespace) -> int:
                 clear_stale_trees(slot, env.get("CMAKE_GENERATOR", ""), sources, lambda x: print(x, file=note))
         except OSError as e:  # the job still runs, and fails on its own if the tree was the cause
             print(f"campaign: clearing stale build trees failed: {e}", file=sys.stderr)
+        with open(ad / "log", "a") as note:  # its dependencies at its own pins, not an earlier job's
+            try:
+                attach_pins(slot, lambda x: print(x, file=note))
+            except OSError as e:  # said where its result is read
+                print(f"campaign: emptying FetchContent overrides failed, its pins may not hold: {e}", file=note)
     wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
     if gated:
         why = admitted(job, wait_max)
