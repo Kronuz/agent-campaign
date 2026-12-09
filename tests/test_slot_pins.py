@@ -25,6 +25,12 @@ DEP = (
 )
 CONFIGURE = "cmake -S . -B build >/dev/null"
 BUILD = f"{CONFIGURE} && cmake --build build"
+OVERRIDE = f'{CONFIGURE} -DFETCHCONTENT_SOURCE_DIR_DEP="$JOB_REF_DEP" && cmake --build build'
+
+
+def hexes(log: str) -> list[str]:
+    """The GREETING HEX values printed in LOG."""
+    return [x.split("GREETING HEX ", 1)[1].strip() for x in log.splitlines() if "GREETING HEX " in x]
 
 
 def project(dep: Path, pin: str, policy: str) -> str:
@@ -156,6 +162,35 @@ class Pins(CampaignCase):
         log = self.run_at(self.x2, "cmake --build build")
         self.assertEqual(self.values(log), ["one"], log)
 
+    def test_a1_a_project_that_marks_its_override_advanced_configures_after_a_removal(self) -> None:
+        """The commit marks FETCHCONTENT_SOURCE_DIR_DEP advanced (CMake writes a //ADVANCED comment and a
+        -ADVANCED:INTERNAL line, the cache's last). A job takes dep from its --ref at P2; the next passes
+        nothing: a fresh checkout configures and prints "one"."""
+        lists = project(self.dep, self.p1, self.POLICY) + "mark_as_advanced(FETCHCONTENT_SOURCE_DIR_DEP)\n"
+        a = self.commit(self.home, {"CMakeLists.txt": lists}, "advanced")
+        b = self.commit(self.home, {"README.md": "b\n"}, "b")
+        self.assertEqual(self.values(self.run_at(a, OVERRIDE, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
+        log = self.run_at(b)
+        self.assertEqual(self.values(log), ["one"], log)
+        self.assertNotIn(b"FETCHCONTENT_SOURCE_DIR_DEP", (self.tree / "CMakeCache.txt").read_bytes())
+
+    def test_a1_a_cache_default_with_a_non_utf8_byte_survives_a_removal(self) -> None:
+        """The commit sets a cache default holding byte 0xE9 and prints its hex. A job takes dep from its
+        --ref; the next passes nothing: a fresh checkout prints 636166e9."""
+        lists = project(self.dep, self.p1, self.POLICY) + (
+            'string(ASCII 233 e)\nset(GREETING "caf${e}" CACHE STRING "")\n'
+            'string(HEX "${GREETING}" h)\nmessage("GREETING HEX ${h}")\n'
+        )
+        a = self.commit(self.home, {"CMakeLists.txt": lists}, "greeting")
+        b = self.commit(self.home, {"README.md": "b\n"}, "b")
+        shown = "cmake -S . -B build && cmake --build build"  # the configure's messages in the log
+        override = 'cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_DEP="$JOB_REF_DEP" && cmake --build build'
+        first = self.run_at(a, override, "--ref", f"dep={self.dep}@{self.p2}")
+        self.assertEqual(hexes(first), ["636166e9"], first)
+        log = self.run_at(b, shown)
+        self.assertIn("campaign: removed from build's cache", log)
+        self.assertEqual(hexes(log), ["636166e9"], log)
+
     def test_a2_a_job_whose_pins_match_keeps_the_dependencys_build(self) -> None:
         """X (P1), then X2 (another commit, the same pin): no line from the runner, the dependency's
         checkout is the same clone (its .git and an untracked file in it stay) and its build state (a
@@ -209,42 +244,83 @@ class Attach(unittest.TestCase):
         self.slot.mkdir(parents=True)
         self.said: list[str] = []
 
-    def cache(self, rel: str, *entries: str) -> Path:
+    def cache(self, rel: str, *entries: str | bytes) -> Path:
+        """A cache in SLOT/REL holding ENTRIES, ended by the blank line CMake writes."""
         tree = self.slot / rel
         tree.mkdir(parents=True)
-        (tree / "CMakeCache.txt").write_text("\n".join([f"CMAKE_CACHEFILE_DIR:INTERNAL={tree}", *entries]) + "\n")
+        lines = [f"CMAKE_CACHEFILE_DIR:INTERNAL={tree}", *entries, ""]
+        (tree / "CMakeCache.txt").write_bytes(
+            b"\n".join(x if isinstance(x, bytes) else x.encode() for x in lines) + b"\n"
+        )
         return tree / "CMakeCache.txt"
 
     def test_each_detaching_entry_is_removed_with_its_help_and_properties_and_named(self) -> None:
+        """Every other byte stays: the help and property comments of the others, a non-UTF-8 value, and the
+        trailing blank line CMake needs after the last property comment it reads."""
+        kept_external = [
+            "//Where task comes from",
+            "FETCHCONTENT_SOURCE_DIR_TASK:PATH=",
+            "",
+            "FETCHCONTENT_UPDATES_DISCONNECTED:BOOL=OFF",
+            "",
+            "FETCHCONTENT_BASE_DIR:PATH=/elsewhere",
+            "",
+            b"//caf\xe9 help",
+            b"GREETING:STRING=caf\xe9",
+            "",
+        ]
         cache = self.cache(
             "build",
+            "########################",
+            "# EXTERNAL cache entries",
+            "########################",
+            "",
             "//Where journal comes from",
             "//  (a second help line)",
             "FETCHCONTENT_SOURCE_DIR_JOURNAL:PATH=/slot/ref-journal",
             "",
-            "//Where task comes from",
-            "FETCHCONTENT_SOURCE_DIR_TASK:PATH=",
+            *kept_external[:3],
+            "//Find mode",
             "FETCHCONTENT_TRY_FIND_PACKAGE_MODE:STRING=ALWAYS",
+            "",
             "FETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON",
-            "FETCHCONTENT_UPDATES_DISCONNECTED:BOOL=OFF",
+            "",
+            *kept_external[3:5],
+            "//Disconnect task",
             "FETCHCONTENT_UPDATES_DISCONNECTED_TASK:BOOL=1",
-            "FETCHCONTENT_BASE_DIR:PATH=/elsewhere",
-            "FETCHCONTENT_QUIET:BOOL=ON",
+            "",
+            *kept_external[5:],
+            "########################",
+            "# INTERNAL cache entries",
+            "########################",
+            "",
+            "//ADVANCED property for variable: FETCHCONTENT_SOURCE_DIR_JOURNAL",
             "FETCHCONTENT_SOURCE_DIR_JOURNAL-ADVANCED:INTERNAL=1",
-            "FETCHCONTENT_TRY_FIND_PACKAGE_MODE-STRINGS:INTERNAL=ALWAYS;OPT_IN;NEVER",
+            "//ADVANCED property for variable: FETCHCONTENT_SOURCE_DIR_TASK",
             "FETCHCONTENT_SOURCE_DIR_TASK-ADVANCED:INTERNAL=1",
+            "//STRINGS property for variable: FETCHCONTENT_TRY_FIND_PACKAGE_MODE",
+            "FETCHCONTENT_TRY_FIND_PACKAGE_MODE-STRINGS:INTERNAL=ALWAYS;OPT_IN;NEVER",
+            "//ADVANCED property for variable: FETCHCONTENT_UPDATES_DISCONNECTED_TASK",
+            "FETCHCONTENT_UPDATES_DISCONNECTED_TASK-ADVANCED:INTERNAL=1",
         )
         self.module.attach_pins(self.slot, self.said.append)
+        b = lambda x: x if isinstance(x, bytes) else x.encode()  # noqa: E731
         self.assertEqual(
-            cache.read_text().splitlines()[1:],
+            cache.read_bytes().split(b"\n")[1:],
             [
-                "",
-                "//Where task comes from",
-                "FETCHCONTENT_SOURCE_DIR_TASK:PATH=",
-                "FETCHCONTENT_UPDATES_DISCONNECTED:BOOL=OFF",
-                "FETCHCONTENT_BASE_DIR:PATH=/elsewhere",
-                "FETCHCONTENT_QUIET:BOOL=ON",
-                "FETCHCONTENT_SOURCE_DIR_TASK-ADVANCED:INTERNAL=1",
+                *map(b, ["########################", "# EXTERNAL cache entries", "########################", ""]),
+                b"",
+                *map(b, kept_external[:3]),
+                b"",
+                b"",
+                *map(b, kept_external[3:5]),
+                b"",
+                *map(b, kept_external[5:]),
+                *map(b, ["########################", "# INTERNAL cache entries", "########################", ""]),
+                b"//ADVANCED property for variable: FETCHCONTENT_SOURCE_DIR_TASK",
+                b"FETCHCONTENT_SOURCE_DIR_TASK-ADVANCED:INTERNAL=1",
+                b"",
+                b"",
             ],
         )
         self.assertEqual(
@@ -254,6 +330,28 @@ class Attach(unittest.TestCase):
                 "FETCHCONTENT_SOURCE_DIR_JOURNAL=/slot/ref-journal, FETCHCONTENT_TRY_FIND_PACKAGE_MODE=ALWAYS, "
                 "FETCHCONTENT_FULLY_DISCONNECTED=ON, FETCHCONTENT_UPDATES_DISCONNECTED_TASK=1"
             ],
+        )
+
+    def test_the_find_package_mode_is_compared_as_fetchcontent_does(self) -> None:
+        """FetchContent compares the mode case-sensitively: OPT_IN is its default, opt_in an unsupported
+        value a fresh tree never holds."""
+        kept = self.cache("a", "FETCHCONTENT_TRY_FIND_PACKAGE_MODE:STRING=OPT_IN")
+        removed = self.cache("b", "FETCHCONTENT_TRY_FIND_PACKAGE_MODE:STRING=opt_in")
+        self.module.attach_pins(self.slot, self.said.append)
+        self.assertIn(b"MODE:STRING=OPT_IN", kept.read_bytes())
+        self.assertNotIn(b"MODE:STRING", removed.read_bytes())
+        self.assertEqual(
+            self.said,
+            ["campaign: removed from b's cache, for this job's own pins: FETCHCONTENT_TRY_FIND_PACKAGE_MODE=opt_in"],
+        )
+
+    def test_a_failed_rewrite_leaves_the_cache_and_no_temporary_file(self) -> None:
+        cache = self.cache("build", "FETCHCONTENT_SOURCE_DIR_X:PATH=/a")
+        before = cache.read_bytes()
+        with mock.patch("os.replace", side_effect=OSError(28, "No space left on device")):
+            self.assertRaises(OSError, self.module.attach_pins, self.slot, self.said.append)
+        self.assertEqual(
+            (cache.read_bytes(), sorted(x.name for x in cache.parent.iterdir())), (before, ["CMakeCache.txt"])
         )
 
     def test_a_cache_without_one_is_not_rewritten(self) -> None:

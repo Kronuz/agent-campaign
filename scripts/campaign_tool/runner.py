@@ -33,7 +33,6 @@ from .core import (
     CampaignError,
     Json,
     alive,
-    atomic_write,
     boot_id,
     die,
     git,
@@ -72,7 +71,7 @@ from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 # path, an installed package instead (TRY_FIND_), no update (FULLY_), or before CMake 3.27 none on a pin
 # change (UPDATES_)
 DETACHED = re.compile(
-    r"FETCHCONTENT_(SOURCE_DIR_[^\s:=]+|TRY_FIND_PACKAGE_MODE|FULLY_DISCONNECTED|UPDATES_DISCONNECTED(_[^\s:=]+)?)"
+    rb"FETCHCONTENT_(SOURCE_DIR_[^\s:=]+|TRY_FIND_PACKAGE_MODE|FULLY_DISCONNECTED|UPDATES_DISCONNECTED(_[^\s:=]+)?)"
 )
 FALSE = {"", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND"}  # CMake's false constants
 TREE_DEPTH = 3  # slot/ref-x/.deps/y-subbuild: how far down a slot's build trees are looked for
@@ -490,44 +489,61 @@ def cmake_true(value: str) -> bool:
     return value not in FALSE and not value.endswith("-NOTFOUND")
 
 
-def detaching(name: str, value: str) -> bool:
-    """Whether DETACHED entry NAME at VALUE is not FetchContent's own default (OPT_IN for the find-package
-    mode, empty or false for the others)."""
-    if name == "FETCHCONTENT_TRY_FIND_PACKAGE_MODE":
-        return value.strip().upper() != "OPT_IN"
-    return cmake_true(value)
+def detaching(name: bytes, value: bytes) -> bool:
+    """Whether DETACHED entry NAME at VALUE is not FetchContent's own default: OPT_IN for the find-package
+    mode, compared as FetchContent does (case-sensitive), empty or false for the others."""
+    if name == b"FETCHCONTENT_TRY_FIND_PACKAGE_MODE":
+        return value != b"OPT_IN"
+    return cmake_true(value.decode(errors="replace"))
+
+
+def replace_bytes(path: Path, data: bytes) -> None:
+    """Replaces PATH with DATA, byte for byte, by rename; a failed write leaves no temporary file."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def with_help(lines: list[bytes], i: int) -> range:
+    """Cache line I with the `//` lines directly above it (its help, or a property's comment)."""
+    top = i
+    while top > 0 and lines[top - 1].startswith(b"//"):
+        top -= 1
+    return range(top, i + 1)
 
 
 def attach_pins(slot: Path, say: Callable[[str], None]) -> None:
     """Before a job runs in SLOT: removes from each of its build trees' caches the DETACHED entries an
-    earlier job's configure left set (its -DFETCHCONTENT_SOURCE_DIR_<NAME>), with their help and property
-    lines, so the configure sees what a fresh tree does: FetchContent checks out the pins the job's commit
-    names, unless the job (-D, -C) or the project sets one again. SAY names each tree's. A cache without
-    one is not rewritten: a job whose pins match keeps its build."""
+    earlier job's configure left set (its -DFETCHCONTENT_SOURCE_DIR_<NAME>), each with its `//` help and
+    its property lines (`NAME-ADVANCED:INTERNAL` and their `//` comments), so the configure sees what a
+    fresh tree does: FetchContent checks out the pins the job's commit names, unless the job (-D, -C) or
+    the project sets one again. Every other byte stays. SAY names each tree's. A cache without one is not
+    rewritten: a job whose pins match keeps its build."""
     for tree in cmake_trees(slot):
         cache = tree / "CMakeCache.txt"
-        lines = cache.read_text(errors="replace").splitlines(keepends=True)
-        removed: dict[str, str] = {}
+        lines = cache.read_bytes().splitlines(keepends=True)
+        removed: dict[bytes, bytes] = {}
         drop: set[int] = set()
+
         for i, line in enumerate(lines):
-            key, eq, value = line.rstrip("\n").partition("=")
-            name, _, kind = key.partition(":")
-            if eq and kind != "INTERNAL" and DETACHED.fullmatch(name) and detaching(name, value):
+            key, eq, value = line.rstrip(b"\r\n").partition(b"=")
+            name, _, kind = key.partition(b":")
+            if eq and kind != b"INTERNAL" and DETACHED.fullmatch(name) and detaching(name, value):
                 removed[name] = value
-                drop.add(i)
-                above = i - 1
-                while above >= 0 and lines[above].startswith("//"):
-                    drop.add(above)
-                    above -= 1
+                drop.update(with_help(lines, i))
         if not removed:
             continue
         for i, line in enumerate(lines):  # a removed entry's properties: NAME-ADVANCED:INTERNAL=1
-            key, eq, _ = line.partition("=")
-            name, _, kind = key.partition(":")
-            if eq and kind == "INTERNAL" and name.rpartition("-")[0] in removed:
-                drop.add(i)
-        atomic_write(cache, "".join(x for i, x in enumerate(lines) if i not in drop))
-        shown = ", ".join(f"{k}={v}" for k, v in removed.items())
+            key, eq, _ = line.partition(b"=")
+            name, _, kind = key.partition(b":")
+            if eq and kind == b"INTERNAL" and name.rpartition(b"-")[0] in removed:
+                drop.update(with_help(lines, i))
+        replace_bytes(cache, b"".join(x for i, x in enumerate(lines) if i not in drop))
+        shown = ", ".join(f"{k.decode(errors='replace')}={v.decode(errors='replace')}" for k, v in removed.items())
         say(f"campaign: removed from {tree.relative_to(slot)}'s cache, for this job's own pins: {shown}")
 
 
