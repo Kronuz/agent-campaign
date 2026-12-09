@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from harness import CampaignCase
 
-PARK = ("until", "parked", "question")
+PARK = ("until", "parked", "question", "reason")
 
 
 class ParkResume(CampaignCase):
