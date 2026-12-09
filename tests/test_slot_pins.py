@@ -227,13 +227,17 @@ class Pins(CampaignCase):
     def test_a1_a_failed_removal_fails_the_jobs_preparation(self) -> None:
         """An override job, then the build tree made unwritable: the next job ends unprepared (125, the
         reason named) and its command never runs on the half-cleared slot."""
+        if os.geteuid() == 0:
+            self.skipTest("root writes an unwritable directory")
         self.assertEqual(self.values(self.run_at(self.x, OVERRIDE, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
         self.tree.chmod(0o555)
-        self.addCleanup(self.tree.chmod, 0o755)
-        r = self.run_cli(
-            self.home, "job", "submit", "--slot", "s", "--commit", self.y, "--sync", "--force", "--", BUILD
-        )
-        jid = r.out.split()[0] if r.out.split() else ""
+        try:  # restored before tearDown removes the store
+            r = self.run_cli(
+                self.home, "job", "submit", "--slot", "s", "--commit", self.y, "--sync", "--force", "--", BUILD
+            )
+            jid = r.out.split()[0] if r.out.split() else ""
+        finally:
+            self.tree.chmod(0o755)
         st = json.loads((self.root / "jobs" / jid / "state.json").read_text())
         self.assertEqual((st["state"], st["exit"]), ("failed", 125), st)
         self.assertIn("could not remove the slot's FetchContent overrides", st["note"])
