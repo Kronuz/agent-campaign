@@ -10,6 +10,7 @@ import json
 import os
 import re
 import signal
+import time
 import unittest
 
 from harness import SKILL, CampaignCase
@@ -87,7 +88,12 @@ class Scenarios(CampaignCase):
             "--",
             bench,
         )
-        # the contributor ends its session here; it writes the job ids in its journal
+        # the contributor ends its session here; it cites the pending A/B in its journal's Evidence
+        journal = ".campaign/demo/journal/faster.md"
+        text = (wt / journal).read_text().replace("## Evidence\n", f"## Evidence\n\nA/B: {screen}, {confirm}\n", 1)
+        self.assertIn(confirm, text)
+        self.commit(wt, {journal: text}, "cite the A/B")
+        time.sleep(1.1)  # the next idea lands a second after the submits, past `ran_at`'s whole second
         self.commit(wt, {"app.py": "print('next experiment')\n"}, "next idea")
         self.ok(
             self.home, "wait", "--quest", "faster", "--timeout", "120", timeout=150

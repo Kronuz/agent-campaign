@@ -322,9 +322,8 @@ def still_holds(c: Campaign | None, job: Json) -> str:
     h = campaign_at(job["spec"].get("campaign") or "", c)
     if h is None:
         return ""
-    head, quest = mutant_head(h, job["spec"]), h.quests.get(job["spec"].get("quest", ""))
-    quest = quest and in_repo(h, quest, Path(job["spec"]["repo"]))
-    return head if head and mutant_holds(job, [head], quest) else ""
+    head = mutant_head(h, job["spec"])
+    return head if head and mutant_holds(job, [head], h.quests.get(job["spec"].get("quest", ""))) else ""
 
 
 def job_ok_or_pending(jid: str) -> bool:

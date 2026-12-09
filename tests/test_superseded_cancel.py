@@ -429,15 +429,24 @@ class Superseded(CampaignCase):
             self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 0)
         self.assert_queued(t)
 
-    def test_a_mutant_at_its_head_in_another_repository_still_holds(self) -> None:
-        """Evidence's `still_holds` reads fix's code in tools by tools' history, not by the home's base."""
+    def test_a_rerun_of_a_mutant_pinned_from_another_repository_queues_once_it_moved(self) -> None:
+        """Review R11-1 (r11b): a tools job pinning fix's mutant by ref, whose reverted code fix's head
+        then changed, is stale: its rerun is not refused as valid (`still_holds`)."""
         tools, t1 = self.tools(branch=True)
-        t = self.queued("--repo", str(tools), "--what", "a tool test", "--", "sh run.sh")
+        m = self.staged({"app.py": "print(1)\n"})  # c1's change reverted, off fix's line
+        t = self.queued("--repo", str(tools), "--commit", t1, "--ref", f"Q={self.fix}@{m}", "--", "sh run.sh")
         self.stop_worker()
+        d = self.root / "jobs" / t
+        (d / "spec.json").write_text(json.dumps({**json.loads((d / "spec.json").read_text()), "fails_without": 1}))
+        (d / "state.json").write_text(
+            json.dumps({**json.loads((d / "state.json").read_text()), "state": "done", "exit": 1})
+        )
+        c2 = self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2: changes what the mutant reverts")
         with self.tool() as (tool, c):
-            job = tool.jobs.load_job(self.root / "jobs" / t)
-            job["spec"]["fails_without"], job["state"] = 1, {"state": "done", "exit": 1}
-            self.assertEqual(tool.evidence.still_holds(c, job), t1)
+            ev, job, p = tool.evidence, tool.jobs.load_job(d), c.quests["fix"]
+            self.assertIn("changed", ev.job_problem(c.repo(p), [c2], p)(t))
+            self.assertEqual(ev.still_holds(c, job), "")
+            self.assertNotEqual(ev.evidence_hold(c, job["spec"], [], job)[0], "valid")
 
     def test_the_to_do_names_the_cancels_and_their_reasons(self) -> None:
         """The submitter's to-do: what its journal waits on did, with the count of cancels and why."""

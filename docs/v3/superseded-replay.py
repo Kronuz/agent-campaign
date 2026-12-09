@@ -116,7 +116,8 @@ class Quests:
             q["landed"] = [x for x in p.get("landed", []) if stamp_time(x.get("recorded") or x["at"]) <= at]
             q["status"] = "landed" if self.landed_at(p) <= at else "active"
             quests[pid] = q
-        return SimpleNamespace(ident=ident, quests=quests)
+        home = Path(ident).parents[1]
+        return SimpleNamespace(ident=ident, quests=quests, repo=lambda p: (home / (p.get("repo") or ".")).resolve())
 
 
 def served(quests: Quests, idents: set[str]) -> set[str]:

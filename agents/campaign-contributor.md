@@ -30,6 +30,8 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
   and `references/measurement.md` for timing.
 - Cancel what you supersede before queuing its replacement: `campaign job cancel <id>` on your
   own quest's jobs. The tool cancels only those whose result can no longer count at your head.
+- Cite a pending A/B or measurement in your journal's Evidence before you move the head past its
+  commit, or the tool cancels it as superseded.
 - Never wait on a machine beyond your own iteration under `quiet light`. When only jobs remain,
   wait at most once per turn (`campaign wait <ids> --timeout 600`), record the ids, and end your
   turn; the lead resumes you when they finish.
