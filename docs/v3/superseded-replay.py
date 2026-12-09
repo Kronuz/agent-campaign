@@ -206,10 +206,10 @@ def main() -> int:
     judge = worker.done_with
     verdicts: dict[tuple[Any, ...], str] = {}
 
-    def done_with(job: Json, who: tuple[str, str], at: float, cited: dict[Any, set[str]]) -> str:
+    def done_with(job: Json, who: tuple[str, str, str], at: float, cited: dict[Any, set[str]]) -> str:
         """`done_with`, once per job, asker, head and landed state: nothing else it reads moves."""
-        q = quests.quest(*who) if who[1] else None
-        key = (job["id"], who, at, quests.head(*who, now[0]) if q else "", q and quests.landed_at(q) <= now[0])
+        q = quests.quest(*who[:2]) if who[1] else None
+        key = (job["id"], who, at, quests.head(*who[:2], now[0]) if q else "", q and quests.landed_at(q) <= now[0])
         if key not in verdicts:
             verdicts[key] = judge(job, who, at, cited)
         return verdicts[key]

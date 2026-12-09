@@ -44,6 +44,7 @@ from .evidence import (
     JOB_ID,
     Asker,
     campaign_at,
+    journal_of,
     main_code,
     mutant_head,
     mutant_moved,
@@ -859,15 +860,19 @@ def plan(
 DEFERRED_CHECK = re.compile(r"\S+ deferred check \S+ at ")  # `land` and `verify --deferred` queue them
 
 
-def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) -> str:
-    """Why quest ASKER, whose latest ask for queued JOB was at AT, can no longer use it, or "" while it
-    may, or when nothing tells: no quest, a quest no campaign here holds, or one not started. A landed
-    quest is done with what it asked for before its landing; a live one with a job its current
-    Evidence rows do not cite whose result cannot count at its head: for a fails-without job cut from
-    the head's line (`cut_from`), by evidence's rule (`mutant_moved`); else its code, on the head's own line, short of main's code
-    (`main_code`, a reference), not behind the head the line had at AT, and not carried to the head
-    (`placed_at`). CITED caches each quest's cited jobs."""
-    ident, pid = asker
+Line = tuple[str, str, str]  # an asker: its campaign's ident, its quest, its task ("" for the quest's own line)
+
+
+def done_with(job: Json, asker: Line, at: float, cited: dict[Asker, set[str]]) -> str:
+    """Why ASKER (a quest, or a task of it), whose latest ask for queued JOB was at AT, can no longer
+    use it, or "" while it may, or when nothing tells: no quest, a quest no campaign here holds, or
+    one not started. A landed quest is done with what it asked for before its landing; a live one
+    with a job its current Evidence rows do not cite whose result cannot count at the head of the
+    asker's own line (the task's while it lives, else the quest's): for a fails-without job cut from
+    that line (`cut_from`), by evidence's rule (`mutant_moved`); else its code, on that line, short
+    of main's code (`main_code`, a reference), not behind the head the line had at AT, and not
+    carried to the head (`placed_at`). CITED caches each quest's cited jobs."""
+    ident, pid, task = asker
     h = campaign_at(ident, None) if pid else None
     if h is None or pid not in h.quests:
         return ""
@@ -878,20 +883,20 @@ def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) 
             return "quest landed" if final and at < stamp_time(final[-1]) else ""
         if p["status"] not in ("active", "review", "blocked") or not spec.get("commit"):
             return ""
-        if asker not in cited:
+        if (ident, pid) not in cited:
             journals = (journal_text(h, name, branch) for name, branch, _, _ in branches(h, pid))
-            cited[asker] = {x for text in journals for x in JOB_ID.findall(section(text, "Evidence"))}
-        if job["id"] in cited[asker]:
+            cited[(ident, pid)] = {x for text in journals for x in JOB_ID.findall(section(text, "Evidence"))}
+        if job["id"] in cited[(ident, pid)]:
             return ""
-        own = asker == own_quest(spec, None)
-        head = mutant_head(h, spec if own else {**spec, "quest": pid, "task": ""})
+        line = {**spec, "quest": pid, "task": task}  # the job, as the asker's line judges it
+        head = mutant_head(h, line)
         repo, commit = Path(spec["repo"]), spec["commit"]
         if not head:
             return ""
         if spec.get("fails_without"):
             if not all(ancestor(repo, x, head) for x in cut_from(spec, head, p)):
                 return ""  # cut from another line, which the head may yet merge
-            moved = mutant_moved(spec, head, p)
+            moved = mutant_moved(line, head, p)
             return (
                 f"the code its mutation reverts, or its test, changed by {head[:12]} ({', '.join(moved[:4])})"
                 if moved
@@ -899,10 +904,10 @@ def done_with(job: Json, asker: Asker, at: float, cited: dict[Asker, set[str]]) 
             )
         if commit == head or not ancestor(repo, commit, head) or main_code(repo, commit, head, p):
             return ""
-        then = ran_at(repo, own_line(repo, spec, p, head) if own else head, int(at))
+        then = ran_at(repo, own_line(repo, line, p, head), int(at))
         if then and then != commit and ancestor(repo, commit, then) and not placed(spec, then, p):
-            return ""  # queued behind the head on purpose: an A/B side, a bisect step, a reviewed commit
-        return "" if placed(spec, head, p) else f"{pid}'s head moved to {head[:12]}"
+            return ""  # asked for behind the head on purpose: an A/B side, a bisect step, a reviewed commit
+        return "" if placed(spec, head, p) else f"{journal_of(p, pid, task)[0]}'s head moved to {head[:12]}"
     return ""
 
 
@@ -922,17 +927,18 @@ def placed(spec: Json, commit: str, quest: Json) -> bool:
     return placed_at(spec, commit, merged=True, files=quest["files"])
 
 
-def asked_by(job: Json) -> dict[Asker, float] | None:
-    """Every quest that asked for JOB, its own first, with the time of its latest ask: its submission,
-    else the latest a reuse handed it (`askers`); a quest it is tagged for at least its submission.
-    None when that record cannot be read."""
+def asked_by(job: Json) -> dict[Line, float] | None:
+    """Every quest or task that asked for JOB, its own submitter first, with the time of its latest
+    ask: its submission, else the latest a reuse handed it (`askers`); a quest it is tagged for at
+    least its submission. None when that record cannot be read."""
     asks = askers(job)
     if asks is None:
         return None
-    first = float(job["spec"].get("submitted") or 0)
-    who = {own_quest(job["spec"], None): first}
+    spec = job["spec"]
+    first = float(spec.get("submitted") or 0)
+    who = {(*own_quest(spec, None), spec.get("task") or ""): first}
     for t in job.get("tags", []):
-        who.setdefault((t["campaign"], t["quest"]), first)
+        who.setdefault((t["campaign"], t["quest"], ""), first)
     return {**who, **asks}
 
 
@@ -967,23 +973,22 @@ def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] =
     return reasons[0]
 
 
-def watched(job: Json, quests: dict[tuple[str, str, str], str]) -> str:
+def watched(job: Json, quests: dict[Line, str]) -> str:
     """What can turn a verdict on queued JOB, as one string: its askers with their latest asks and, for
-    each, its quest's record (status, landings, files) and head; "" when its askers cannot be read.
-    QUESTS caches each quest's part for the tick. An Evidence row is not watched: a kept job stays
-    kept until one of these moves."""
+    each, its quest's record (status, landings, files) and the head of the asker's line; "" when its
+    askers cannot be read. QUESTS caches each line's part for the tick. An Evidence row is not
+    watched: a kept job stays kept until one of these moves."""
     who = asked_by(job)
     if who is None:
         return ""
-    own = next(iter(who))
     parts = [json.dumps([[*a, at] for a, at in who.items()])]
-    for ident, pid in who:
-        spec = job["spec"] if (ident, pid) == own else {**job["spec"], "quest": pid, "task": ""}
-        k = (ident, pid, str(spec.get("task") or ""))
+    for k in who:
+        ident, pid, task = k
         if k not in quests:
             h = campaign_at(ident, None) if pid else None
             p = h.quests.get(pid) if h is not None else None
-            seen = [ident, pid] if h is None or p is None else [ident, pid, mutant_head(h, spec), p]
+            line = {**job["spec"], "quest": pid, "task": task}
+            seen = [ident, pid] if h is None or p is None else [ident, pid, mutant_head(h, line), p]
             quests[k] = json.dumps(seen, sort_keys=True, default=str)
         parts.append(quests[k])
     return "\n".join(parts)
@@ -1005,7 +1010,7 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     judges it afresh (Evidence read now), claims it as a skip does and finishes it at once; then reads
     its askers again, and one recorded since returns it to the queue: a submit handed it records its
     asker, then reads the state (`reuse.handed`), so one of the two sees the other."""
-    quests: dict[tuple[str, str, str], str] = {}
+    quests: dict[Line, str] = {}
     cited: dict[Asker, set[str]] = {}
     queued = {j["id"]: j for j in jobs if j["state"].get("state") == "queued" and j["spec"].get("quest")}
     for jid in verdicts.keys() - queued.keys():

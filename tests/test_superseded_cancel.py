@@ -59,9 +59,12 @@ class Superseded(CampaignCase):
     dated = 0  # the newest commit's date: a job queued after it is dated from that second on
 
     def commit(self, repo: Path, files: dict[str, str], message: str = "change", after: float = 0.0) -> str:
-        """Dated a second after every job queued before it, so `ran_at` tells them apart."""
+        """Dated a second after every job queued and every ask recorded before it, so `ran_at` tells
+        them apart."""
         jobs = self.root / "jobs"
-        newest = max((self.submitted(d.name) for d in jobs.glob("*") if (d / "spec.json").exists()), default=after)
+        queued = [self.submitted(d.name) for d in jobs.glob("*") if (d / "spec.json").exists()]
+        asked = [float(json.loads(f.read_text())[-1]) for f in jobs.glob("*/askers/[!.]*")]
+        newest = max([*queued, *asked], default=after)
         sha = super().commit(repo, files, message, after=max(after, newest))
         self.dated = int(self.git(repo, "log", "-1", "--format=%ct", sha))
         return sha
@@ -77,8 +80,8 @@ class Superseded(CampaignCase):
             if d.name not in before and (d / "spec.json").exists() and self.submitted(d.name) < self.dated:
                 self.queued_at(d.name, self.dated + 0.5)
         for f in jobs.glob("*/askers/[!.]*"):
-            if asks.get(f) != (text := f.read_text()) and (rec := json.loads(text))[2] < self.dated:
-                f.write_text(json.dumps([*rec[:2], self.dated + 0.5]))
+            if asks.get(f) != (text := f.read_text()) and (rec := json.loads(text))[-1] < self.dated:
+                f.write_text(json.dumps([*rec[:-1], self.dated + 0.5]))
         return r
 
     def staged(self, files: dict[str, str]) -> str:
@@ -374,7 +377,45 @@ class Superseded(CampaignCase):
         self.worker_ticked()
         self.assert_queued(task)
         t2 = self.commit(self.wt("fix--lib"), {"lib/util.py": "X = 3\n"}, "the task's round 2")
-        self.assert_cancelled(task, f"fix's head moved to {t2[:12]}")
+        self.assert_cancelled(task, f"fix--lib's head moved to {t2[:12]}")
+
+    def shared_by(self, first: str, then: str) -> str:
+        """The job FIRST ("": the quest) queues at its base; THEN's identical submit, at the same code,
+        is handed it. Tasks lib and app start at the quest's head."""
+        for t, files in (("lib", "lib/**"), ("app", "app.py")):
+            self.ok(self.home, "start", "fix", "--task", t, "--files", files)
+
+        def ask(task: str) -> str:
+            line = ("--task", task) if task else ()
+            return self.queued(*line, "--", "true shared", cwd=f"fix--{task}" if task else "")
+
+        x = ask(first)
+        self.assertEqual(ask(then), x, f"{then or 'the quest'}'s submit was not handed {first or 'the quest'}'s job")
+        self.worker_ticked()
+        self.assert_queued(x)
+        return x
+
+    def test_a_sibling_tasks_ask_keeps_the_job(self) -> None:
+        """Review R8-1 (r8a): each asker is judged on its own line; lib's line moves, app's does not."""
+        x = self.shared_by("lib", "app")
+        self.commit(self.wt("fix--lib"), {"lib/util.py": "X = 3\n"}, "lib's round 2")
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_the_quests_ask_for_a_tasks_job_keeps_it(self) -> None:
+        """Review R8-1 (r8b): lib's line moves past the job, the quest's does not; the quest asked
+        before lib's commit, so the job's own line would not keep it behind its head either."""
+        x = self.shared_by("lib", "")
+        self.commit(self.wt("fix--lib"), {"lib/util.py": "X = 3\n"}, "lib's round 2")
+        self.worker_ticked()
+        self.assert_queued(x)
+
+    def test_a_tasks_ask_for_the_quests_job_keeps_it(self) -> None:
+        """Review R8-1 (r8c): the quest's line moves past the job, lib's does not."""
+        x = self.shared_by("", "lib")
+        self.commit(self.fix, {"app.py": "print(22)\n"}, "the quest's round 2")
+        self.worker_ticked()
+        self.assert_queued(x)
 
     def test_a_tagged_run_at_mains_code_is_kept(self) -> None:
         """A reference at main's code, tagged for a criterion, with the quest's code by ref, asked for
@@ -470,11 +511,29 @@ class Superseded(CampaignCase):
         mine = self.shared()
         files = list((self.root / "jobs" / mine / "askers").iterdir())
         self.commit(self.fix, {"app.py": "print(22)\n"})
-        for text in ['["', '{"campaign": "demo"}', '["demo", "other"]', '["demo", "other", "extra"]']:
+        for text in [
+            '["',
+            '{"campaign": "demo"}',
+            '["demo", "other"]',
+            '["demo", "other", "extra"]',
+            '["d", "o", "", "t"]',
+        ]:
             for f in files:
                 f.write_text(text)
             self.worker_ticked()  # the worker never raises on it
             self.assert_queued(mine)
+
+    def test_an_ask_recorded_without_a_task_is_the_quests(self) -> None:
+        """A record of round 8's shape, [campaign, quest, time], reads as the quest's own line."""
+        mine = self.shared()
+        with self.tool() as (tool, c):
+            for f in (self.root / "jobs" / mine / "askers").iterdir():
+                f.write_text(json.dumps([c.ident, "other", 1.5]))
+            job = tool.jobs.load_job(self.root / "jobs" / mine)
+            self.assertEqual(tool.jobs.askers(job), {(c.ident, "other", ""): 1.5})
+        self.commit(self.fix, {"app.py": "print(22)\n"})
+        self.worker_ticked()
+        self.assert_queued(mine)
 
     def test_a_long_job_is_never_cancelled(self) -> None:
         """The lead's ruling on review N2: a --long job is deferred, like a deferred landing check."""
@@ -513,7 +572,7 @@ class Superseded(CampaignCase):
         with self.tool() as (tool, c):
             job = tool.jobs.load_job(self.root / "jobs" / mine)
             at = float(job["spec"]["submitted"])
-            self.assertEqual(tool.worker.done_with(job, (c.ident, "fix"), at, {(c.ident, "fix"): set()}), "")
+            self.assertEqual(tool.worker.done_with(job, (c.ident, "fix", ""), at, {(c.ident, "fix"): set()}), "")
         self.worker_ticked()
         self.assert_queued(mine)
 

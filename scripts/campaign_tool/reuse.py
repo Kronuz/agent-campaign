@@ -323,11 +323,11 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
 
 def handed(old: Json, spec: Json) -> str:
     """OLD's id, handed to SPEC's submit, or "" when it is cancelled. A pending OLD first records
-    SPEC's asker and the time it asked (`ask`), its own quest's too, then is read again: the worker
-    cancels a superseded job, then reads its askers (`worker.cancel_superseded`), so one of the two
-    sees the other."""
+    SPEC's asker (its campaign, quest and task; its own's too) and when it asked (`ask`), then is
+    read again: the worker cancels a superseded job, then reads its askers
+    (`worker.cancel_superseded`), so one of the two sees the other."""
     if old["state"].get("state") in ("queued", "running"):
-        ask(old["id"], spec.get("campaign") or "", spec.get("quest") or "")
+        ask(old["id"], spec.get("campaign") or "", spec.get("quest") or "", spec.get("task") or "")
         if (read_json(old["dir"] / "state.json") or {}).get("state") not in ("queued", "running", "done"):
             return ""
     return str(old["id"])
