@@ -342,6 +342,24 @@ than the home also takes that repository's lock; a busy lock fails after `CAMPAI
 seconds (120) and the landing is retried. From
 outside a home, name it: `campaign -C HOME ...`, `--campaign NAME`, or `$CAMPAIGN_HOME`.
 
+## Pull requests
+
+A quest in a repository whose origin is on GitHub has one draft PR, a view of its records: `set ID
+status=review` (from the home) pushes its branch and opens it, or takes the branch's open one, and
+records `{number, url, repo}` under state.json's `prs`. After `set`, `accept`, `verify`, `start` and
+`task merge` of the quest, and on `campaign pr [ID]`, the tool rewrites its title and body when they
+changed: the quest file's Outcome; 📊 Results (the result, magnitude and findings sections of each
+result document the change adds, then the journal's Result); what changed; reviews; 🧪 Evidence
+(each criterion in words with each job as what it ran and how it ended, the gate checks, and what
+still keeps it from landing). Job ids appear only in the collapsed list at the end. `campaign pr ID
+--show` prints the body and sends nothing. A failed PR write warns; the command stands.
+
+A whole `land` merges the PR on GitHub with a merge commit (`--match-head-commit` the tested head)
+after checking the same merge locally and pushing the branch and main, then fast-forwards main to
+origin's: main's first-parent history is one merge per quest, each naming its PR. A refused push or
+merge stops with "nothing landed" and main where it was. `--upto` increments merge locally. gh runs
+as the repository owner's account when gh holds it and `GH_TOKEN` is unset.
+
 ## Messages
 
 `campaign message NAME:ID "text" --from WHO` leaves a message for a quest of any campaign on the
