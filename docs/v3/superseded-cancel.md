@@ -10,20 +10,23 @@ the job store of 2026-11-24/25 is `docs/v3/superseded-replay.py`.
 
 ## Who asks for a job
 
-A job's askers are the quest that queued it (its spec's campaign and quest), each quest it is
-tagged for (`--for`), and each submit `submit` handed it to while it was pending, its own quest's
-included (`askers/`, one file per asker holding `[campaign, quest, time]` of its latest ask, written
-by `reuse.handed`). Every path that hands a submit an existing job goes through `handed`: `job
-submit`, `job rerun`, `verify` and a reviewer's run alike. A submit with no quest is an asker too.
-Each asker's latest ask is its time in the table below: its recorded one, else the job's
-`submitted` (the queuing quest, a tagged one). A missing `askers/` means none; any other read
-error, or a record that is not that triple, means the tool cannot tell, and the job is kept. Each asker is read in its own campaign's
-`state.json`: one worker serves every campaign on the host.
+An asker is a quest or one of its tasks: (campaign, quest, task), the task "" for the quest's own
+line. A job's askers are the one that queued it (its spec's campaign, quest and task), each quest
+it is tagged for (`--for`), and each submit `submit` handed it to while it was pending, its own
+included (`askers/`, one file per asker holding `[campaign, quest, task, time]` of its latest ask,
+written by `reuse.handed`; a record of the older `[campaign, quest, time]` shape is the quest's).
+Every path that hands a submit an existing job goes through `handed`: `job submit`, `job rerun`,
+`verify` and a reviewer's run alike. A submit with no quest is an asker too. Each asker's latest
+ask is its time in the table below: its recorded one, else the job's `submitted` (the queuing
+asker, a tagged one). A missing `askers/` means none; any other read error, or a record of neither
+shape, means the tool cannot tell, and the job is kept. Each asker is read in its own campaign's
+`state.json` and judged on its own line: the task's branch while the task lives, else the
+quest's. One worker serves every campaign on the host.
 
 ## What a lookup answers
 
 `done_with(job, asker, at)` is why one asker, whose latest ask was at AT, can no longer use a
-queued job, or "" while it may:
+queued job, or "" while it may. "The head" is the head of the asker's own line:
 
 | Asker | Answer |
 |---|---|
@@ -34,7 +37,7 @@ queued job, or "" while it may:
 | live quest, fails-without job cut from the head's line | evidence's own rule at the quest's head (`mutant_moved`): done once the code its mutation reverts, or its test, changed |
 | live quest, other job at the head, off the head's line (a sibling, a side branch, a revert run as a probe; a task's job is judged on its task's line) or at main's code (`main_code`, a reference, the quest's code by ref or not) | "" |
 | live quest, other job asked for behind its line's head on purpose (its code did not count at the head the line had at AT, `ran_at`: an A/B side, a bisect step, a reviewer's run at the reviewed commit) | "" |
-| live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "Q's head moved to C" |
+| live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "L's head moved to C", L the line (`fix`, or `fix--lib` for task lib) |
 
 A git error (a head whose tree git cannot read), a missing branch or an unreadable state answers ""
 (keep). `superseded(job)` is the reason when every asker is done, else "": "superseded by J" when
@@ -84,6 +87,10 @@ never left cancelled under it. Residuals, each in the microseconds between steps
    job then runs for the submit that asked).
 2. A submit that reads the state there gets no job and queues its own, while the worker requeues
    the old one for that same ask: one duplicate run, no job lost, nothing finished twice.
+
+A rewritten line (an amended or rebased quest or task branch) keeps every queued job and mutant
+cut from the old line until its quest lands: they are off the new line, so a head move tells
+nothing about them. A dropped quest's queued jobs are kept too.
 
 A pass reads each quest's Evidence once, at its first cancel: a row written later in the same pass
 does not save a later job of that quest.

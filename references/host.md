@@ -40,18 +40,19 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
 - **Reuse.** A job's key is the host, the toolchain fingerprint (`uname`, compiler and interpreter
   versions on the submitter's PATH, plus the output of `$CAMPAIGN_FINGERPRINT`), the repository, the
   code (each commit's tree without `.campaign/`), refs, command, directory, level and `--env`. An
-  identical job that is pending or succeeded is returned (`--force` reruns), to every submitter: each
-  submit a pending job is handed to is recorded, with when it asked. A quest's queued job nobody can use any more is cancelled
-  by the worker within a tick of the move that makes it so (its quest's head moves, or it lands), its
-  reason on its record ("superseded by J", "Q's head moved to C", "quest landed"): every quest that
-  asked for it is done with it (its code no longer counts at that quest's head by evidence's rules,
-  or the quest landed after its latest ask), no Evidence row cites it and no kept pending job runs
-  after it. Each asker is judged by its own campaign's record. A running job, a job with no quest, a
-  `--long` job, a deferred landing check and one whose askers cannot be read never are; a job cut
-  from another line than its quest's head (a side branch, a sibling, a mutant whose parent is off
-  the line) only once the head takes that line or the quest lands; a run at main's code (a
-  reference), or one asked for behind its quest's head on purpose at its latest ask (an A/B side, a
-  bisect step, a reviewer's run), only when its quest lands. A submit that reads a
+  identical job that is pending or succeeded is returned (`--force` reruns), to every submitter:
+  each submit a pending job is handed to is recorded (its quest and task), with when it asked. A
+  quest's queued job nobody can use any more is cancelled by the worker within a tick of the move
+  that makes it so (its quest's head moves, or it lands), its reason on its record ("superseded by
+  J", "Q's head moved to C", "quest landed"): every quest that asked for it is done with it (its
+  code no longer counts at that quest's head by evidence's rules, or the quest landed after its
+  latest ask), no Evidence row cites it and no kept pending job runs after it. Each asker is judged
+  by its own campaign's record, on its own line (its task's while the task lives). A running job, a
+  job with no quest, a `--long` job, a deferred landing check and one whose askers cannot be read
+  never are; a job cut from another line than its quest's head (a side branch, a sibling, a mutant
+  whose parent is off the line) only once the head takes that line or the quest lands; a run at
+  main's code (a reference), or one asked for behind its quest's head on purpose at its latest ask
+  (an A/B side, a bisect step, a reviewer's run), only when its quest lands. A submit that reads a
   cancel in the instant before the worker rereads the askers queues its own job while the worker
   requeues the old one: one duplicate run (docs/v3/superseded-cancel.md). A passed job also
   counts wherever every tracked file in its read set holds what it held, and across up to 40
