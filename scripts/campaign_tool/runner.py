@@ -33,6 +33,7 @@ from .core import (
     CampaignError,
     Json,
     alive,
+    atomic_write,
     boot_id,
     die,
     git,
@@ -497,17 +498,6 @@ def detaching(name: bytes, value: bytes) -> bool:
     return cmake_true(value.decode(errors="replace"))
 
 
-def replace_bytes(path: Path, data: bytes) -> None:
-    """Replaces PATH with DATA, byte for byte, by rename; a failed write leaves no temporary file."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def with_help(lines: list[bytes], i: int) -> range:
     """Cache line I with the `//` lines directly above it (its help, or a property's comment)."""
     top = i
@@ -542,7 +532,7 @@ def attach_pins(slot: Path, say: Callable[[str], None]) -> None:
             name, _, kind = key.partition(b":")
             if eq and kind == b"INTERNAL" and name.rpartition(b"-")[0] in removed:
                 drop.update(with_help(lines, i))
-        replace_bytes(cache, b"".join(x for i, x in enumerate(lines) if i not in drop))
+        atomic_write(cache, b"".join(x for i, x in enumerate(lines) if i not in drop))
         shown = ", ".join(f"{k.decode(errors='replace')}={v.decode(errors='replace')}" for k, v in removed.items())
         say(f"campaign: removed from {tree.relative_to(slot)}'s cache, for this job's own pins: {shown}")
 
@@ -774,7 +764,13 @@ def cmd_run(a: argparse.Namespace) -> int:
         except OSError as e:
             release(spec, d)
             (ad / "exit").write_text("125")
-            finish(job, 125, "failed", f"could not remove the slot's FetchContent overrides: {e}", fence=me)
+            finish(
+                job,
+                125,
+                "failed",
+                f"could not remove the slot's FetchContent overrides: {e}; or submit with --fresh",
+                fence=me,
+            )
             with contextlib.suppress(CampaignError, OSError):
                 drop_quest_slot(spec)
             return 0

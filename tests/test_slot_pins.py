@@ -241,6 +241,7 @@ class Pins(CampaignCase):
         st = json.loads((self.root / "jobs" / jid / "state.json").read_text())
         self.assertEqual((st["state"], st["exit"]), ("failed", 125), st)
         self.assertIn("could not remove the slot's FetchContent overrides", st["note"])
+        self.assertTrue(st["note"].endswith("; or submit with --fresh"), st["note"])
         log = self.root / "jobs" / jid / "a1" / "log"
         self.assertEqual(self.values(log.read_text() if log.exists() else ""), [])
 
