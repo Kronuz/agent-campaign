@@ -560,8 +560,6 @@ def cmd_start(a: argparse.Namespace) -> int:
             }
         else:
             p.update(branch=branch, worktree=rel, base=base, status="active", **journal)
-            for key in ("until", "parked", "question"):
-                p.pop(key, None)
             if a.force:
                 p["reason"] = f"started by force: {a.force}"
         p["updated"] = stamp()
