@@ -525,7 +525,7 @@ def attach_pins(slot: Path, say: Callable[[str], None]) -> None:
     rewritten: a job whose pins match keeps its build."""
     for tree in cmake_trees(slot):
         cache = tree / "CMakeCache.txt"
-        lines = cache.read_bytes().splitlines(keepends=True)
+        lines = [x for x in re.split(rb"(?<=\n)", cache.read_bytes()) if x]  # lines end at LF only, as CMake reads them
         removed: dict[bytes, bytes] = {}
         drop: set[int] = set()
 
@@ -768,11 +768,16 @@ def cmd_run(a: argparse.Namespace) -> int:
                 clear_stale_trees(slot, env.get("CMAKE_GENERATOR", ""), sources, lambda x: print(x, file=note))
         except OSError as e:  # the job still runs, and fails on its own if the tree was the cause
             print(f"campaign: clearing stale build trees failed: {e}", file=sys.stderr)
-        with open(ad / "log", "a") as note:  # its dependencies at its own pins, not an earlier job's
-            try:
+        try:  # its dependencies at its own pins, not an earlier job's: never a half-cleared slot
+            with open(ad / "log", "a") as note:
                 attach_pins(slot, lambda x: print(x, file=note))
-            except OSError as e:  # said where its result is read
-                print(f"campaign: removing FetchContent overrides failed, its pins may not hold: {e}", file=note)
+        except OSError as e:
+            release(spec, d)
+            (ad / "exit").write_text("125")
+            finish(job, 125, "failed", f"could not remove the slot's FetchContent overrides: {e}", fence=me)
+            with contextlib.suppress(CampaignError, OSError):
+                drop_quest_slot(spec)
+            return 0
     wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
     if gated:
         why = admitted(job, wait_max)

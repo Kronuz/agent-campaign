@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +41,18 @@ def project(dep: Path, pin: str, policy: str) -> str:
         f"cmake_minimum_required(VERSION {policy})\nproject(main NONE)\ninclude(FetchContent)\n"
         f"FetchContent_Declare(dep GIT_REPOSITORY {dep} GIT_TAG {pin})\nFetchContent_MakeAvailable(dep)\n"
     )
+
+
+def records(data: bytes) -> list[bytes]:
+    """DATA as CMake reads it: lines end at LF only; a record is an entry line with the `//` lines above."""
+    out: list[bytes] = []
+    cur = b""
+    for line in (x for x in re.split(rb"(?<=\n)", data) if x):
+        cur += line
+        if not line.startswith(b"//"):
+            out.append(cur)
+            cur = b""
+    return out + ([cur] if cur else [])
 
 
 def as_bytes(line: str | bytes) -> bytes:
@@ -176,6 +189,56 @@ class Pins(CampaignCase):
         self.assertEqual(self.values(self.run_at(a, OVERRIDE, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
         log = self.run_at(b)
         self.assertEqual(self.values(log), ["one"], log)
+        fresh = self.root / "fresh"
+        self.git(self.home, "worktree", "add", "-q", "--detach", str(fresh), b)
+        r = subprocess.run(["cmake", "-S", str(fresh), "-B", str(fresh / "build")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.fetchcontent(self.tree), self.fetchcontent(fresh / "build"))
+        third = self.run_at(b)
+        self.assertEqual(self.values(third), ["one"], third)
+        self.assertNotIn("campaign: removed", third)
+
+    def fetchcontent(self, tree: Path) -> list[bytes]:
+        """TREE's FETCHCONTENT_ cache records, its own paths written <T>."""
+        data = (tree / "CMakeCache.txt").read_bytes()
+        for path in sorted({str(tree), str(tree.resolve()), str(tree.parent), str(tree.parent.resolve())}, key=len)[
+            ::-1
+        ]:
+            data = data.replace(path.encode(), b"<T>")
+        return [x for x in records(data) if b"FETCHCONTENT_" in x]
+
+    def test_a1_a_value_holding_a_carriage_return_survives_the_next_job(self) -> None:
+        """The commit's cache default holds a CR followed by entry-shaped text: CMake writes it raw and reads
+        lines to LF, so it is one value. Two plain jobs: a fresh checkout prints the same hex both times."""
+        lists = project(self.dep, self.p1, self.POLICY) + (
+            'string(ASCII 13 cr)\nset(CRV "a${cr}FETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON" CACHE STRING "")\n'
+            'string(HEX "${CRV}" h)\nmessage("GREETING HEX ${h}")\n'
+        )
+        a = self.commit(self.home, {"CMakeLists.txt": lists}, "crv")
+        b = self.commit(self.home, {"README.md": "b\n"}, "b")
+        want = b"a\rFETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON".hex()
+        shown = "cmake -S . -B build && cmake --build build"  # the configure's messages in the log
+        first = self.run_at(a, shown)
+        self.assertEqual(hexes(first), [want], first)
+        log = self.run_at(b, shown)
+        self.assertEqual(hexes(log), [want], log)
+        self.assertNotIn("campaign: removed", log)
+
+    def test_a1_a_failed_removal_fails_the_jobs_preparation(self) -> None:
+        """An override job, then the build tree made unwritable: the next job ends unprepared (125, the
+        reason named) and its command never runs on the half-cleared slot."""
+        self.assertEqual(self.values(self.run_at(self.x, OVERRIDE, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
+        self.tree.chmod(0o555)
+        self.addCleanup(self.tree.chmod, 0o755)
+        r = self.run_cli(
+            self.home, "job", "submit", "--slot", "s", "--commit", self.y, "--sync", "--force", "--", BUILD
+        )
+        jid = r.out.split()[0] if r.out.split() else ""
+        st = json.loads((self.root / "jobs" / jid / "state.json").read_text())
+        self.assertEqual((st["state"], st["exit"]), ("failed", 125), st)
+        self.assertIn("could not remove the slot's FetchContent overrides", st["note"])
+        log = self.root / "jobs" / jid / "a1" / "log"
+        self.assertEqual(self.values(log.read_text() if log.exists() else ""), [])
 
     def test_a1_a_cache_default_with_a_non_utf8_byte_survives_a_removal(self) -> None:
         """The commit sets a cache default holding byte 0xE9 and prints its hex. A job takes dep from its
@@ -269,6 +332,8 @@ class Attach(unittest.TestCase):
             b"//caf\xe9 help",
             b"GREETING:STRING=caf\xe9",
             "",
+            b"CRV:STRING=a\rFETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON",
+            "",
         ]
         cache = self.cache(
             "build",
@@ -335,6 +400,16 @@ class Attach(unittest.TestCase):
                 "FETCHCONTENT_FULLY_DISCONNECTED=ON, FETCHCONTENT_UPDATES_DISCONNECTED_TASK=1"
             ],
         )
+
+    def test_a_crlf_cache_keeps_its_line_ends(self) -> None:
+        entries = ["//Where x comes from", "FETCHCONTENT_SOURCE_DIR_X:PATH=/a", "", "KEEP:STRING=b", ""]
+        lf = self.cache("lf", *entries)
+        crlf = self.cache("crlf", *entries)
+        crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
+        self.module.attach_pins(self.slot, self.said.append)
+        self.assertEqual(crlf.read_bytes().split(b"\r\n")[1:], lf.read_bytes().split(b"\n")[1:])
+        self.assertIn(b"KEEP:STRING=b\r\n", crlf.read_bytes())
+        self.assertEqual(len(self.said), 2)
 
     def test_the_find_package_mode_is_compared_as_fetchcontent_does(self) -> None:
         """FetchContent compares the mode case-sensitively: OPT_IN is its default, opt_in an unsupported

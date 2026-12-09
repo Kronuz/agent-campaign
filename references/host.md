@@ -110,7 +110,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   pins its commit names: before it runs, the runner removes each FetchContent override an earlier
   configure left in the slot's build caches (`FETCHCONTENT_SOURCE_DIR_<NAME>`, `_TRY_FIND_PACKAGE_MODE`,
   `_FULLY_DISCONNECTED`, `_UPDATES_DISCONNECTED[_<NAME>]`), so the configure sees a fresh tree's
-  defaults and a job that wants one sets it again; a job that sets other cache values sets them on
+  defaults and a job that wants one sets it again (a removal that fails ends the job unprepared, 125,
+  its command not run); a job that sets other cache values sets them on
   every run, or uses `--fresh`. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
 - **A job runs on its own code's build.** Before a job builds or runs in a slot, the runner adds a
