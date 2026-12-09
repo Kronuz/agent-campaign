@@ -308,8 +308,11 @@ def cmd_land(a: argparse.Namespace) -> int:
         checkout = main_checkout(repo)
         if a.record:
             target = rev(repo, a.record)
-            if not ancestor(repo, target, main):
-                die(f"{target[:12]} is not on {main}")
+            line = a.on or main
+            if a.on and not has_ref(repo, a.on):
+                die(f"--on {a.on}: no such branch or tag")
+            if not ancestor(repo, target, line):
+                die(f"{target[:12]} is not on {line}" + ("" if a.on else " (a release line: --on BRANCH-OR-TAG)"))
             if not a.reason:
                 die("--record needs --reason: how it landed without `campaign land`")
             final = rev(repo, p["branch"]) == target if p.get("branch") else True
@@ -327,6 +330,7 @@ def cmd_land(a: argparse.Namespace) -> int:
                     "at": stamp(float(git(repo, "log", "-1", "--format=%ct", target))),
                     "recorded": stamp(),
                     "final": final,
+                    **({"on": a.on} if a.on else {}),
                     "reason": f"{'landed before the campaign' if a.earlier else 'recorded after the fact'}: {a.reason}",
                     **({"earlier": True} if a.earlier else {}),
                     "evidence": check_evidence(c, p, target)[1],
@@ -354,6 +358,8 @@ def cmd_land(a: argparse.Namespace) -> int:
             return 0
         if a.earlier:
             die("--earlier describes a landing --record records")
+        if a.on:
+            die("--on names the ref --record records a landing on")
         if p["status"] not in ("active", "review"):
             die(f"{a.id} is {p['status']}")
         if why := unparsed_criteria(c, a.id):

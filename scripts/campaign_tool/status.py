@@ -198,7 +198,7 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
     warm_repos([c.repo(p) for p in c.quests.values()])
     landed: dict[Path, list[str]] = {}
     for p in c.quests.values():
-        landed.setdefault(c.repo(p), []).extend(x["commit"] for x in p.get("landed", []))
+        landed.setdefault(c.repo(p), []).extend(x["commit"] for x in p.get("landed", []) if not x.get("on"))
     stray: dict[Path, set[str]] = {}
     for pid, p in c.quests.items():
         repo = c.repo(p)
@@ -209,7 +209,14 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
         if repo not in stray:
             stray[repo] = off_branch(repo, landed[repo], main)
         for entry in p.get("landed", []):
-            if entry["commit"] in stray[repo]:
+            if line := entry.get("on"):
+                if not has_ref(repo, line):
+                    out.append(
+                        ("error", f"{pid}: landed commit {entry['commit'][:12]} was recorded on {line}, which is gone")
+                    )
+                elif off_branch(repo, [entry["commit"]], line):
+                    out.append(("error", f"{pid}: landed commit {entry['commit'][:12]} is not on {line}"))
+            elif entry["commit"] in stray[repo]:
                 out.append(("error", f"{pid}: landed commit {entry['commit'][:12]} is not on {main}"))
         if p["status"] not in ("active", "review"):
             continue

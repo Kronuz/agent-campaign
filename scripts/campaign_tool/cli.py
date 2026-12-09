@@ -365,6 +365,12 @@ def parser() -> argparse.ArgumentParser:
         "--record", metavar="REF", help="record a landing that already happened (with --reason; unchecked gates kept)"
     )
     p.add_argument(
+        "--on",
+        metavar="REF",
+        help="with --record: the branch or tag the commit sits on, a release line never merged to main; "
+        "the landing keeps it and `check` tests the commit against it",
+    )
+    p.add_argument(
         "--earlier",
         action="store_true",
         help="with --record: it landed before this campaign, reviewed and verified by the process of its time, "
