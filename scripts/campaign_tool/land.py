@@ -410,9 +410,9 @@ def cmd_land(a: argparse.Namespace) -> int:
             criteria_evidence(c, a.id, [target], carried, ci=a.no_ci is None, waived=waived) if final else {}
         )
         met = {x: "; ".join(r["evidence"] for r in rows if r["met"]) for x, rows in proven.items()}
+        pr = landing_pr(c, a.id) if github else {}
         main_head = rev(repo, main)
         base = merge_base(repo, main_head, target)
-        pr = landing_pr(c, a.id) if github else {}
         message = f"campaign: land {a.id}" + (
             f" (#{pr['number']})" if pr else "" if final else f" increment ({a.reason})"
         )

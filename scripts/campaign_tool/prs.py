@@ -459,15 +459,19 @@ def cmd_pr(a: argparse.Namespace) -> int:
 
 
 def landing_pr(c: Campaign, pid: str) -> Json:
-    """The PR a whole landing merges: the quest's, opened now if it has none, when its repository has
-    a GitHub origin and gh is here; {} when the landing merges locally."""
+    """The PR a whole landing merges: the quest's, opened and recorded now if it has none, when its
+    repository has a GitHub origin and gh is here; {} when the landing merges locally."""
     p = c.quests[pid]
     if not github_slug(c.repo(p)):
         return {}
     if not shutil.which("gh"):
         print(f"campaign: warning: no gh on this host: {pid} lands without its PR", file=sys.stderr)
         return {}
-    return open_pr(c, pid)
+    if pr_of(c, pid):
+        return pr_of(c, pid)
+    pr = open_pr(c, pid)
+    c.save(f"campaign: open PR #{pr['number']} for {pid}")  # recorded even when the landing then stops
+    return pr
 
 
 def merge_pr(c: Campaign, pid: str, pr: Json, target: str, message: str) -> str:

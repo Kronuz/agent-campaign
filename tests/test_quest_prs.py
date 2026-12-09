@@ -259,3 +259,15 @@ class QuestPRs(CampaignCase):
         self.assertEqual(self.calls("pr", "merge"), [])
         self.assertEqual((self.git(self.home, "rev-parse", "main"), self.origin_main()), (before, origin))
         self.assertNotEqual(self.quest("feat")["status"], "landed")
+
+    def test_a_landing_without_review_opens_the_pr_first_and_keeps_it_when_the_merge_fails(self) -> None:
+        wt = self.started("feat", files="lib/**")
+        head = self.commit(wt, {"lib/util.py": "X = 2\n"})
+        self.verified("feat")
+        (self.root / "gh-merge-fails").touch()
+        self.fails(self.home, "land", "feat", match="nothing landed")
+        self.assertEqual(self.state()["prs"]["feat"]["number"], 1)  # committed with the home clean
+        self.assertEqual(self.git(self.home, "status", "--porcelain", "--untracked-files=no"), "")
+        (self.root / "gh-merge-fails").unlink()
+        self.assertIn(f"feat: landed {head[:12]}", self.ok(self.home, "land", "feat").out)
+        self.assertEqual(len(self.prs()), 1)
