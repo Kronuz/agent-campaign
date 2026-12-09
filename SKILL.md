@@ -111,7 +111,7 @@ shrink a review or check, or trim a criterion to save quota.
   claiming the build file.
 - **`needs`** must land before a quest starts; **`after`** before it lands, which a quest may
   start against only because that quest file fixes the contract. Any other wait is a park (`set ID
-  status=blocked until=IDS|DECISION|owner reason=R`); `land` prints and mails what it unlocks.
+  status=blocked until=IDS|DECISION|owner question=Qn|TEXT reason=R`); `land` prints and mails what it unlocks.
 - **Contracts** (`--provides`, `--consumes`) name APIs, formats and protocols, so `campaign check`
   sees two quests touching one. A quest in another repository changes that repository's contracts:
   a quest building on a library names it (`--consumes http`, or `http:client` for one part), and its

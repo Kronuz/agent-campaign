@@ -29,6 +29,7 @@ from .core import (
     git_ok,
     plural,
     read_json,
+    section,
     stamp,
     table_cells,
     write_json,
@@ -441,9 +442,39 @@ def park_target(c: Campaign, token: str) -> str:
     die(f"until={token}: name quest ids, PLAN decision ids (D12) or owner")
 
 
+def is_question_id(question: str) -> bool:
+    return bool(re.fullmatch(r"[A-Z]\d+", question))
+
+
+def decision_rows(c: Campaign) -> list[tuple[str, str, str]]:
+    """PLAN.md's Decisions table: (id, date, the whole row's text)."""
+    plan = c.home / c.meta / "PLAN.md"
+    rows = section(plan.read_text(), "Decisions").splitlines() if plan.exists() else []
+    out = []
+    for row in rows:
+        cells = table_cells(row) if row.startswith("|") else []
+        if len(cells) > 2 and cells[0] and cells[0].lower() != "id" and not set(cells[0]) <= set("-: "):
+            out.append((cells[0], cells[1], " ".join(cells)))
+    return out
+
+
+def question_answers(c: Campaign, p: Json) -> list[str]:
+    """The PLAN decisions citing an owner park's question id: they answer it. A quote, or no question,
+    is answered by none."""
+    question = str(p.get("question", ""))
+    if p["status"] != "blocked" or "owner" not in p.get("until", []) or not is_question_id(question):
+        return []
+    cites = re.compile(rf"(?<![\w-]){question}(?![\w-])")
+    return [d for d, _, text in decision_rows(c) if cites.search(text)]
+
+
 def park_met(c: Campaign, p: Json) -> str:
     """The met condition of a parked quest ("until a landed"), or "" while one still holds."""
-    if p["status"] != "blocked" or not p.get("until") or "owner" in p["until"]:
+    if p["status"] != "blocked" or not p.get("until"):
+        return ""
+    if "owner" in p["until"]:
+        if answers := question_answers(c, p):
+            return f"{p['question']} answered by {', '.join(answers)}"
         return ""
     for token in p["until"]:
         if park_target(c, token) == "quest":

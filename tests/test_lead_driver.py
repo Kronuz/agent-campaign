@@ -489,7 +489,7 @@ class LeadDriver(CampaignCase):
         self.env["CAMPAIGN_IDLE"] = "0"
         self.started("fix", files="app.py")
         self.journal("fix", "blocked on the owner: A6's decision")
-        park = "campaign set fix status=blocked until=owner reason=owner"
+        park = "campaign set fix status=blocked until=owner question=TEXT reason=owner"
         want = f"todo: park fix: its journal waits on the owner: blocked on the owner: A6's decision: `{park}`"
         self.assertEqual(self.todo(self.ok(self.home, "status").out), [want])
         self.ok(self.home, *park.split()[1:])

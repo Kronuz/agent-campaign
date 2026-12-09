@@ -14,7 +14,15 @@ class FileHolds(CampaignCase):
         self.started("tidy", files="tools/**")
         self.ok(self.home, "set", "tidy", "status=review")
         self.started("parked", files="docs/**")
-        self.ok(self.home, "set", "parked", "status=blocked", "until=owner", "reason=the owner decides")
+        self.ok(
+            self.home,
+            "set",
+            "parked",
+            "status=blocked",
+            "until=owner",
+            "question=the owner decides",
+            "reason=the owner decides",
+        )
         self.ok(self.home, "new", "idea", "--title", "t", "--risk", "low", "--files", "lib/**")
 
         # widening into an active, review or parked-with-branch holder names it and the shared globs
@@ -49,11 +57,21 @@ class FileHolds(CampaignCase):
         for holder, files, needs in (("direct", "cmake/deps.json", "demo:pin"), ("chain", "cmake/a.cmake", "mid")):
             self.ok(self.home, "new", holder, *new, files, "--needs", needs)
             self.ok(self.home, "start", holder, "--force", "its journal first")
-            self.ok(self.home, "set", holder, "status=blocked", "until=owner", "reason=waits")
+            self.ok(
+                self.home, "set", holder, "status=blocked", "until=owner", "question=the owner decides", "reason=waits"
+            )
         self.started("parked", files="cmake/b.cmake")
         self.ok(self.home, "set", "parked", "status=blocked", "until=pin", "reason=after pin")
         self.started("other", files="cmake/c.cmake")
-        self.ok(self.home, "set", "other", "status=blocked", "until=owner", "reason=the owner decides")
+        self.ok(
+            self.home,
+            "set",
+            "other",
+            "status=blocked",
+            "until=owner",
+            "question=the owner decides",
+            "reason=the owner decides",
+        )
 
         # a parked holder that does not wait for pin still holds its files
         o = json.loads(self.ok(self.home, "status", "--json").out)["overview"]
