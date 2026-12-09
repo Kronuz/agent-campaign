@@ -347,14 +347,14 @@ class Superseded(CampaignCase):
         self.assertEqual((one, two, self.job(x)["state"]), (0, 1, "cancelled"), "X kept across fix's head move")
 
     def test_a_job_ahead_in_another_repository_leaves_the_lines_head_watched(self) -> None:
-        """Review R9-1: fix's job in a second repository, judged first, reads that repository's head
-        (none: fix has no branch there)."""
+        """Review R9-1: fix's job in its second repository, judged first, reads fix's head there."""
         tools = self.root / "tools"
         tools.mkdir()
         self.git(tools, "init", "-q")
         (tools / "run.sh").write_text("true\n")
         self.git(tools, "add", "run.sh")
         self.git(tools, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tools")
+        self.git(tools, "branch", "quest/demo/fix")
         self.queued("--repo", str(tools), "--what", "a tool run", "--", "sh run.sh")
         time.sleep(1.1)  # X's id sorts after it
         x, one, two = self.two_ticks()
