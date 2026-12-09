@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from .campaign import blockers, find_campaign, hunt_row, park_met, park_target, writing
+from .campaign import Campaign, blockers, find_campaign, hunt_row, park_met, park_target, writing
 from .core import (
     DEFAULT_LENSES,
     LENSES,
@@ -280,6 +280,23 @@ def cmd_get(a: argparse.Namespace) -> int:
     return 0
 
 
+QUESTION_FORM = (
+    "question=ID (an id from PLAN.md's open questions, like Q3) or question=TEXT (a quote of what the owner decides)"
+)
+
+
+def check_question(c: Campaign, question: str) -> None:
+    """An owner park names what it waits on; an id must be in PLAN.md."""
+    if not question.strip():
+        die(f"a park until owner names its question: {QUESTION_FORM}")
+    if re.fullmatch(r"[A-Z]\d+", question):
+        plan = c.home / c.meta / "PLAN.md"
+        if not plan.exists() or not re.search(rf"(?<![\w-]){question}(?![\w-])", plan.read_text()):
+            die(
+                f"question={question} is in no row of {c.meta}/PLAN.md: add it to its open questions, or quote the question"
+            )
+
+
 def cmd_set(a: argparse.Namespace) -> int:
     with writing() as c:
         p = c.quest(a.id)
@@ -336,7 +353,7 @@ def cmd_set(a: argparse.Namespace) -> int:
                 p[key] = csv(value)
             elif key == "risk" and value not in RISKS:
                 die(f"risk is one of {', '.join(RISKS)}, not {value!r}")
-            elif key in ("title", "risk", "reason", "repo", "milestone", "into"):
+            elif key in ("title", "risk", "reason", "repo", "milestone", "into", "question"):
                 p[key] = value
             elif key == "scope":
                 if value != "after-release":
@@ -352,7 +369,7 @@ def cmd_set(a: argparse.Namespace) -> int:
                     p["hunt"] = hunt_row(c, value)
             else:
                 die(
-                    f"no field {key} to set; the fields are title, status, risk, reason, into, until, repo, milestone, hunt, "
+                    f"no field {key} to set; the fields are title, status, risk, reason, into, until, question, repo, milestone, hunt, "
                     f"needs, after, provides, consumes, files and lenses (`campaign get {a.id}`), and --check, "
                     "--later and --inputs"
                 )
@@ -428,16 +445,25 @@ def cmd_set(a: argparse.Namespace) -> int:
         if p["status"] not in ("blocked", "dropped") and not any(x.startswith("reason=") for x in a.assignments):
             p.pop("reason", None)
         if p["status"] != "blocked":
-            p.pop("until", None)
+            for gone in ("until", "parked"):
+                p.pop(gone, None)
+            if p.pop("question", None) and any(x.startswith("question=") for x in a.assignments):
+                die("question= belongs to a park until owner")
         elif not p.get("until"):
             die("a park names until=IDS: quests to land, PLAN decision ids, or owner")
         else:
+            if was != "blocked":
+                p["parked"] = stamp()
             kinds = {x: park_target(c, x) for x in p["until"]}
             needed = [x for x, kind in kinds.items() if kind == "quest" and x in p["needs"] and not p.get("branch")]
             if needed:
                 die(f"{a.id} needs {', '.join(needed)} already: that block is derived; leave it planned")
             if met := park_met(c, p):
                 die(f"{a.id}: its park is {met} already")
+            if "owner" in p["until"]:
+                check_question(c, p.get("question", ""))
+            elif p.pop("question", None):
+                die("question= belongs to a park until owner")
         p["updated"] = stamp()
         opened = unlocks(c, waited, f"{a.id} dropped" if p["status"] == "dropped" else f"set {a.id}")
         c.save(

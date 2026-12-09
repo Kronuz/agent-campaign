@@ -101,6 +101,8 @@ QUEST_FIELDS: dict[str, type] = {
     "reason": str,
     "into": str,  # a dropped quest's successor (ID or NAME:ID), whose dependents wait on it; "none": they stop waiting
     "until": list,  # a park's conditions: quest ids, PLAN decision ids, or owner
+    "question": str,  # what an owner park waits on: an id from PLAN's open questions (Q3) or a quote
+    "parked": str,  # when it was parked, a stamp
     "milestone": str,
     "hunt": str,  # the first words of the hunt row it closes when it lands
     "scope": str,  # finishing: in flight with commits ahead of main when the release was set

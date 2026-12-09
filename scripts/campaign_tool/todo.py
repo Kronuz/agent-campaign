@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sys
+import time
 from pathlib import Path
 
 import report
@@ -27,7 +28,7 @@ from .campaign import (
     waiter_outcomes,
 )
 from .ci import forget_ci
-from .core import FLIGHT, CampaignError, Json, atomic_write, plural, section
+from .core import FLIGHT, CampaignError, Json, atomic_write, plural, section, stamp_time, table_cells
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
 from .jobs import quest_jobs
 from .journals import journal_text, state_of
@@ -85,6 +86,46 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
     return any(after(j) for j in jobs)
 
 
+STALE_DAYS = 7  # an owner park older than this is listed first, as waiting on the owner
+
+
+def decision_rows(c: Campaign) -> list[tuple[str, str, str]]:
+    """PLAN.md's Decisions table: (id, date, the whole row's text)."""
+    plan = c.home / c.meta / "PLAN.md"
+    rows = section(plan.read_text(), "Decisions").splitlines() if plan.exists() else []
+    out = []
+    for row in rows:
+        cells = table_cells(row) if row.startswith("|") else []
+        if len(cells) > 2 and cells[0] and cells[0].lower() != "id" and not set(cells[0]) <= set("-: "):
+            out.append((cells[0], cells[1], " ".join(cells)))
+    return out
+
+
+def owner_parks(c: Campaign, now: float | None = None) -> list[Json]:
+    """The quests parked until owner, oldest first: quest, question, age in days, `answered` (the
+    decisions citing its question id: the park is over) and `maybe` (for a quoted question, the
+    decisions since it was parked that name the quest: answered?)."""
+    now = time.time() if now is None else now
+    rows = decision_rows(c)
+    out: list[Json] = []
+    for k, p in c.quests.items():
+        if p["status"] != "blocked" or "owner" not in p.get("until", []):
+            continue
+        since = str(p.get("parked") or p.get("updated") or "")
+        age = (now - stamp_time(since)) / 86400 if since else 0.0
+        question = str(p.get("question", ""))
+        if re.fullmatch(r"[A-Z]\d+", question):
+            cites = re.compile(rf"(?<![\w-]){question}(?![\w-])")
+            answered = [d for d, _, text in rows if cites.search(text)]
+            maybe: list[str] = []
+        else:
+            names = re.compile(rf"(?<![\w-]){re.escape(k)}(?![\w-])")
+            answered: list[str] = []
+            maybe = [d for d, day, text in rows if day >= since[:10] and names.search(text)]
+        out.append({"quest": k, "question": question, "days": round(age, 1), "answered": answered, "maybe": maybe})
+    return sorted(out, key=lambda x: -x["days"])
+
+
 def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None) -> Json:
     """The list ("items", critical path first) and what the quests in flight are doing ("flight":
     worked on, waiting on a job, CI or a landing, needing the lead). GAPS are the landing gaps
@@ -93,6 +134,12 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     o = overview(c)
     doing = activity(c, jobs)
     items: list[Json] = [item("start", k, f"start {k}: launchable", f"campaign start {k}") for k in o["launchable"]]
+    owner = owner_parks(c)
+    for x in owner:
+        if x["answered"]:
+            back = "active" if c.quests[x["quest"]].get("branch") else "planned"
+            text = f"unpark {x['quest']}: {', '.join(x['answered'])} answers {x['question']}"
+            items.append(item("unpark", x["quest"], text, f"campaign set {x['quest']} status={back}"))
     for k, p in c.quests.items():
         if met := park_met(c, p):
             back = "active" if p.get("branch") else "planned"
@@ -139,7 +186,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             elif why.startswith("its journal waits on the lead"):
                 items.append(item("answer", k, f"answer {k}: {why}", f"campaign status {k}"))
             elif why.startswith("its journal waits on the owner"):
-                park = f"campaign set {k} status=blocked until=owner reason=owner"
+                park = f'campaign set {k} status=blocked until=owner question="<what the owner decides>" reason=owner'
                 items.append(item("park", k, f"park {k}: {why}", park))
             else:
                 items.append(item("resume", k, f"resume {k}: {why}", f"campaign status {k}"))
@@ -158,7 +205,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     items.sort(key=lambda x: (*order(x["quest"]), KINDS.index(x["kind"])) if x["quest"] else (1 << 30, 0, 0, 0))
     kinds = {"working": ("working",), "waiting": ("waiting", "held"), "lead": ("lead",)}
     flight = {s: sorted(k for k, (x, _) in doing.items() if x in kinds[s] and "--" not in k) for s in kinds}
-    return {"items": items, "flight": flight, "closed": closing}
+    return {"items": items, "flight": flight, "closed": closing, "owner": owner}
 
 
 def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
@@ -220,6 +267,17 @@ def idle_slots(jobs: list[Json]) -> tuple[int, int] | None:
 SHOWN = 10  # items a wait or brief prints; status prints them all
 
 
+def owner_lines(title: str, parks: list[Json]) -> list[str]:
+    """Owner parks as brief lists them, oldest first ("answered? D12" names decisions that may answer it)."""
+    if not parks:
+        return []
+    lines = [f"{title}, oldest first:"]
+    for x in parks:
+        maybe = f" (answered? {', '.join(x['maybe'])})" if x["maybe"] else ""
+        lines.append(f"  {x['quest']}, {x['days']:g} days: {x['question'] or '(no question)'}{maybe}")
+    return lines
+
+
 def todo_lines(t: Json, shown: int | None = SHOWN) -> list[str]:
     """The list as status, brief and wait print it, its first SHOWN items (all with None); "wait
     again after this" only when it is empty."""
@@ -227,11 +285,14 @@ def todo_lines(t: Json, shown: int | None = SHOWN) -> list[str]:
     counts = [f"{len(f['working'])} worked on", f"{len(f['waiting'])} waiting on jobs, CI or a landing"]
     counts.append(f"{len(f['lead'])} needing the lead")
     head = f"in flight: {', '.join(counts)}"
+    asked = [x for x in t.get("owner") or [] if not x["answered"]]
+    waits = [x for x in asked if x["days"] > STALE_DAYS]
+    owner = owner_lines("waiting on the owner", waits) + owner_lines("parked on the owner", asked[len(waits) :])
     if shut := [str(x["key"]) for x in t.get("closed") or []]:
         head += f"; {plural(len(shut), 'item')} closed until the quest moves ({', '.join(shut)})"
     if not t["items"]:
-        return [f"{head}; the lead has nothing to do: wait again after this"]
-    lines = [f"to do, critical path first ({head}):"]
+        return [*owner, f"{head}; the lead has nothing to do: wait again after this"]
+    lines = [*owner, f"to do, critical path first ({head}):"]
     lines += [f"todo: {x['text']}: `{x['cmd']}`" for x in t["items"][:shown]]
     if shown is not None and len(t["items"]) > shown:
         lines.append(f"todo: and {len(t['items']) - shown} more: `campaign status`")
