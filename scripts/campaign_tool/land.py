@@ -36,6 +36,7 @@ from .journals import journals_at, land_journals, landing_journals
 from .leads import unlocks
 from .mail import inbox, mailbox, notify
 from .map import refresh_map
+from .prs import github_slug, landed_body, landing_pr, merge_pr, quest_body, write_body
 from .repo import (
     ancestor,
     changed,
@@ -388,7 +389,8 @@ def cmd_land(a: argparse.Namespace) -> int:
             die(f"{checkout} is not on {main}")
         if git(checkout, "status", "--porcelain", "--untracked-files=no"):
             die(f"{checkout} has uncommitted changes")
-        for where in dict.fromkeys([checkout, c.home]) if a.push else ():
+        github = final and bool(github_slug(repo))  # a whole landing merges the quest's PR there
+        for where in dict.fromkeys([checkout, c.home]) if a.push else [checkout] if github else ():
             sync_main(c, where)
         merged = merge_main_into(c, a.id) if a.merge_main else ""
         if merged:
@@ -410,8 +412,16 @@ def cmd_land(a: argparse.Namespace) -> int:
         met = {x: "; ".join(r["evidence"] for r in rows if r["met"]) for x, rows in proven.items()}
         main_head = rev(repo, main)
         base = merge_base(repo, main_head, target)
-        message = f"campaign: land {a.id}" + ("" if final else f" increment ({a.reason})")
-        mode = "ff" if base == main_head else "merge"
+        pr = landing_pr(c, a.id) if github else {}
+        message = f"campaign: land {a.id}" + (
+            f" (#{pr['number']})" if pr else "" if final else f" increment ({a.reason})"
+        )
+        mode = "ff" if base == main_head and not pr else "merge"  # GitHub merges a PR with a merge commit
+        if pr:
+            try:
+                write_body(c, a.id, pr["repo"], pr["number"], quest_body(c, a.id))
+            except CampaignError as e:
+                print(f"campaign: warning: PR #{pr['number']}'s body is not current: {e}", file=sys.stderr)
         c.state["landing"] = {
             "id": a.id,
             "target": target,
@@ -425,6 +435,7 @@ def cmd_land(a: argparse.Namespace) -> int:
             **({"ci_skipped": a.no_ci} if a.no_ci and c.state.get("ci") else {}),
             **({"waived": waived} if waived else {}),
             **({"ci": ci_landing(c, p, target)} if a.no_ci is None and c.state.get("ci") == "github" else {}),
+            **({"pr": pr["number"]} if pr else {}),
         }
         write_json(c.path, c.state)
         before = rev(checkout, "HEAD")
@@ -443,7 +454,15 @@ def cmd_land(a: argparse.Namespace) -> int:
                 if not git_ok(checkout, "diff", "--quiet", target, "HEAD", "--", ".", *EXCLUDE_META):
                     git(checkout, "reset", "-q", "--keep", before)
                     die("the merge changed code outside the campaign's files; nothing landed")
-            if a.push and (refused := push_main(checkout)):  # the code first: a refused push records nothing
+            if pr:  # the local merge checked the code; GitHub's merge of the same parents lands it
+                tried = rev(checkout, "HEAD^{tree}")
+                git(checkout, "reset", "-q", "--keep", before)
+                merge_pr(c, a.id, pr, target, message)
+                if rev(checkout, "HEAD^{tree}") != tried:
+                    print(
+                        f"campaign: warning: PR #{pr['number']}'s merge differs from the checked one", file=sys.stderr
+                    )
+            elif a.push and (refused := push_main(checkout)):  # the code first: a refused push records nothing
                 git(checkout, "reset", "-q", "--keep", before)
                 die(
                     f"the push of {main} to origin failed, so {a.id} did not land and {main} is back at "
@@ -457,6 +476,8 @@ def cmd_land(a: argparse.Namespace) -> int:
         record = landing_record(repo, main, c.state.pop("landing"))
         if record is None:
             die(f"{main} does not contain {target[:12]} after landing it")
+        if pr:
+            record["pr"] = pr["number"]
         warnings: list[str] = []  # main moved: from here a failed step warns, and the landing is recorded
         if not same_repo(repo, c.home):
             warnings += after_landing("merging its journal", lambda: land_journals(c, a.id), undo=c.home)
@@ -486,7 +507,9 @@ def cmd_land(a: argparse.Namespace) -> int:
                 f"{a.id} landed and origin has it, but the push of its record from {c.home} failed: {refused}"
                 f"\n  push {main_branch(c.home)} from {c.home} once origin's changes are merged"
             )
-    via = "" if landed == target else f" (merge {landed[:12]})"
+    if pr:
+        landed_body(c, a.id, pr, record)
+    via = "" if landed == target else f" (merge {landed[:12]}" + (f", PR #{pr['number']})" if pr else ")")
     print(f"{a.id}: landed {target[:12]} on {main}{via}" + ("" if final else " (increment)"))
     for item in kept:
         print(f"kept {item} (`campaign clean {a.id}` once resolved)")
