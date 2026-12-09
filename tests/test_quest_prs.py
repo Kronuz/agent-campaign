@@ -162,8 +162,8 @@ class QuestPRs(CampaignCase):
     def test_an_active_quest_opens_no_pr_and_a_non_github_origin_none_at_all(self) -> None:
         wt = self.started("feat", files="lib/**")
         self.commit(wt, {"lib/util.py": "X = 2\n"})
-        self.ok(self.home, "set", "feat", "status=blocked", "until=owner", "question=which way?")
-        self.ok(self.home, "set", "feat", "status=active")
+        self.ok(self.home, "set", "feat", "title=renamed")
+        self.ok(self.home, "pr")
         self.assertEqual(self.prs(), [])
         self.git(self.home, "config", "remote.origin.url", str(self.origin))  # not GitHub
         self.ok(self.home, "set", "feat", "status=review")

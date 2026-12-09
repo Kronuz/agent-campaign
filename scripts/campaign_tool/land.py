@@ -455,10 +455,10 @@ def cmd_land(a: argparse.Namespace) -> int:
                     git(checkout, "reset", "-q", "--keep", before)
                     die("the merge changed code outside the campaign's files; nothing landed")
             if pr:  # the local merge checked the code; GitHub's merge of the same parents lands it
-                tried = rev(checkout, "HEAD^{tree}")
+                tried = git(checkout, "rev-parse", "HEAD^{tree}")
                 git(checkout, "reset", "-q", "--keep", before)
                 merge_pr(c, a.id, pr, target, message)
-                if rev(checkout, "HEAD^{tree}") != tried:
+                if git(checkout, "rev-parse", "HEAD^{tree}") != tried:
                     print(
                         f"campaign: warning: PR #{pr['number']}'s merge differs from the checked one", file=sys.stderr
                     )

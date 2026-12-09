@@ -222,14 +222,13 @@ def evidence(c: Campaign, pid: str, head: str, journals: dict[str, str]) -> list
             text = r["evidence"] if r["met"] else "; ".join(r["why"])
             ids += JOB_ID.findall(text) + list(r.get("failed", []))
             words.append(text)
-        for jid in dict.fromkeys(ids):
-            out.append(f"  - {job_line(jid)}")
+        out += [f"  - {job_line(jid)} ({jid})" for jid in dict.fromkeys(ids)]  # `numbered` lists the ids
         plain = [w for w in (bare(x) for x in words) if len(re.findall(r"[A-Za-z]{3,}", w)) >= 3]
         out += [f"  - {w[:400]}" for w in dict.fromkeys(plain)]
     if not rows:
         out.append("- 📭 the quest file lists no criteria")
     missing, ran = check_evidence(c, p, head)
-    checks = [f"- {job_line(x['job'])}" if x.get("job") else f"- ✅ {x['check']}: CI green" for x in ran]
+    checks = [f"- {job_line(x['job'])} ({x['job']})" if x.get("job") else f"- ✅ {x['check']}: CI green" for x in ran]
     checks += [f"- ⏳ {x}" for x in missing]
     with frozen():
         gaps = [g.text for g in landing_gap_kinds(c, pid, head, final=True, ci=True)]
