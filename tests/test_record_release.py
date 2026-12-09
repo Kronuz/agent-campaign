@@ -8,7 +8,7 @@ from harness import CampaignCase
 class RecordOnRef(CampaignCase):
     def release(self, pid: str) -> str:
         wt = self.started(pid, files=f"{pid}/**")
-        return self.commit(wt, {f"{pid}/util.py": f"X = 1\n"})
+        return self.commit(wt, {f"{pid}/util.py": "X = 1\n"})
 
     def test_a_commit_on_a_branch_is_recorded_with_it_and_off_main_is_refused_without(self) -> None:
         head = self.release("rel")
