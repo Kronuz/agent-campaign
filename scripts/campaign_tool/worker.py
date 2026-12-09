@@ -973,17 +973,21 @@ def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] =
     return reasons[0]
 
 
-def watched(job: Json, quests: dict[Line, str]) -> str:
+Seen = tuple[str, str, str, str, bool]  # a part of `watched`: the line, the job's repository, has a commit
+
+
+def watched(job: Json, quests: dict[Seen, str]) -> str:
     """What can turn a verdict on queued JOB, as one string: its askers with their latest asks and, for
     each, its quest's record (status, landings, files) and the head of the asker's line; "" when its
-    askers cannot be read. QUESTS caches each line's part for the tick. An Evidence row is not
-    watched: a kept job stays kept until one of these moves."""
+    askers cannot be read. QUESTS caches each part for the tick, keyed by all it reads (`mutant_head`
+    reads the job's repository and whether it has a commit). An Evidence row is not watched: a kept
+    job stays kept until one of these moves."""
     who = asked_by(job)
     if who is None:
         return ""
     parts = [json.dumps([[*a, at] for a, at in who.items()])]
-    for k in who:
-        ident, pid, task = k
+    for ident, pid, task in who:
+        k = (ident, pid, task, str(job["spec"].get("repo") or ""), bool(job["spec"].get("commit")))
         if k not in quests:
             h = campaign_at(ident, None) if pid else None
             p = h.quests.get(pid) if h is not None else None
@@ -1010,7 +1014,7 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     judges it afresh (Evidence read now), claims it as a skip does and finishes it at once; then reads
     its askers again, and one recorded since returns it to the queue: a submit handed it records its
     asker, then reads the state (`reuse.handed`), so one of the two sees the other."""
-    quests: dict[Line, str] = {}
+    quests: dict[Seen, str] = {}
     cited: dict[Asker, set[str]] = {}
     queued = {j["id"]: j for j in jobs if j["state"].get("state") == "queued" and j["spec"].get("quest")}
     for jid in verdicts.keys() - queued.keys():

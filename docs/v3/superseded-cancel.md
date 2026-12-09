@@ -14,11 +14,11 @@ An asker is a quest or one of its tasks: (campaign, quest, task), the task "" fo
 line. A job's askers are the one that queued it (its spec's campaign, quest and task), each quest
 it is tagged for (`--for`), and each submit `submit` handed it to while it was pending, its own
 included (`askers/`, one file per asker holding `[campaign, quest, task, time]` of its latest ask,
-written by `reuse.handed`; a record of the older `[campaign, quest, time]` shape is the quest's).
+written by `reuse.handed`).
 Every path that hands a submit an existing job goes through `handed`: `job submit`, `job rerun`,
 `verify` and a reviewer's run alike. A submit with no quest is an asker too. Each asker's latest
 ask is its time in the table below: its recorded one, else the job's `submitted` (the queuing
-asker, a tagged one). A missing `askers/` means none; any other read error, or a record of neither
+asker, a tagged one). A missing `askers/` means none; any other read error, or a record of another
 shape, means the tool cannot tell, and the job is kept. Each asker is read in its own campaign's
 `state.json` and judged on its own line: the task's branch while the task lives, else the
 quest's. One worker serves every campaign on the host.
@@ -48,8 +48,11 @@ and a deferred landing check (`<quest> deferred check <name> at <commit>`) never
 ## What a tick judges, and what the cache watches
 
 Each tick, `cancel_superseded` looks at every queued job with a quest. `watched(job)` is what can
-turn its verdict: its askers with their latest asks and, for each, its quest's record in `state.json` (status, landings,
-file set) and head. A job whose watched value is the one its last verdict was given at keeps that
+turn its verdict: its askers with their latest asks and, for each, its quest's record in
+`state.json` (status, landings, file set) and the head of the asker's line, as the job's repository
+reads it. A pass computes each such part once per key holding all it reads (the line, the job's
+repository, whether the job has a commit), so a job with no commit or in another repository never
+lends its part to another. A job whose watched value is the one its last verdict was given at keeps that
 verdict; any other is judged (`superseded`). A tick with nothing moved therefore judges nothing and
 reads no journal. An Evidence row is not watched: a row added to a kept job changes nothing, and a
 row removed keeps it until something watched moves (the safe side). A verdict is dropped once its

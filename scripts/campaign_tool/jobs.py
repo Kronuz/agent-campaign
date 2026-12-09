@@ -226,8 +226,7 @@ def ask(jid: str, campaign: str, quest: str, task: str = "") -> None:
 
 def askers(job: Json) -> dict[tuple[str, str, str], float] | None:
     """The latest ask (`ask`) of each (campaign, quest, task) handed JOB, its own submitter's included
-    once it asked again; a record without a task is its quest's. None when a record cannot be read
-    (no askers/ is none)."""
+    once it asked again; None when a record cannot be read (no askers/ is none)."""
     out: dict[tuple[str, str, str], float] = {}
     try:
         names = sorted(x for x in (job["dir"] / "askers").iterdir() if not x.name.startswith("."))  # .tmp: in flight
@@ -240,8 +239,6 @@ def askers(job: Json) -> dict[tuple[str, str, str], float] | None:
             rec = json.loads(f.read_text())
         except (OSError, ValueError):
             return None
-        if isinstance(rec, list) and len(rec) == 3:
-            rec = [*rec[:2], "", rec[2]]
         if not (
             isinstance(rec, list)
             and len(rec) == 4

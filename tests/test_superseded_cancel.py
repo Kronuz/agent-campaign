@@ -326,6 +326,40 @@ class Superseded(CampaignCase):
         self.assert_cancelled(probe, f"fix's head moved to {c2[:12]}")
         self.assertEqual(verdicts, {}, "a verdict outlived its queued job")
 
+    def two_ticks(self) -> tuple[str, int, int]:
+        """X at fix's head, queued after what the test queued: a pass, a head move, a pass. Returns X
+        and the two passes' cancel counts."""
+        x = self.queued("--", "true at the head")
+        self.stop_worker()
+        with self.tool() as (tool, _c):
+            verdicts: dict[str, tuple[str, str]] = {}
+            one = tool.worker.cancel_superseded(tool.jobs.all_jobs(), verdicts)
+            self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+            two = tool.worker.cancel_superseded(tool.jobs.all_jobs(), verdicts)
+        return x, one, two
+
+    def test_a_job_ahead_without_a_commit_leaves_the_lines_head_watched(self) -> None:
+        """Review R9-1 (r9a): an unversioned job of fix, judged first in the pass, reads no head; the
+        part it leaves is not the one X, at the head, watches."""
+        self.queued("--unversioned", "--cwd", str(self.fix), "--what", "unversioned probe", "--", "true probe")
+        time.sleep(1.1)  # X's id sorts after it
+        x, one, two = self.two_ticks()
+        self.assertEqual((one, two, self.job(x)["state"]), (0, 1, "cancelled"), "X kept across fix's head move")
+
+    def test_a_job_ahead_in_another_repository_leaves_the_lines_head_watched(self) -> None:
+        """Review R9-1: fix's job in a second repository, judged first, reads that repository's head
+        (none: fix has no branch there)."""
+        tools = self.root / "tools"
+        tools.mkdir()
+        self.git(tools, "init", "-q")
+        (tools / "run.sh").write_text("true\n")
+        self.git(tools, "add", "run.sh")
+        self.git(tools, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tools")
+        self.queued("--repo", str(tools), "--what", "a tool run", "--", "sh run.sh")
+        time.sleep(1.1)  # X's id sorts after it
+        x, one, two = self.two_ticks()
+        self.assertEqual((one, two, self.job(x)["state"]), (0, 1, "cancelled"), "X kept across fix's head move")
+
     def test_the_to_do_names_the_cancels_and_their_reasons(self) -> None:
         """The submitter's to-do: what its journal waits on did, with the count of cancels and why."""
         mine = self.queued("--", "true mine")
@@ -516,24 +550,13 @@ class Superseded(CampaignCase):
             '{"campaign": "demo"}',
             '["demo", "other"]',
             '["demo", "other", "extra"]',
+            '["demo", "other", 1.5]',
             '["d", "o", "", "t"]',
         ]:
             for f in files:
                 f.write_text(text)
             self.worker_ticked()  # the worker never raises on it
             self.assert_queued(mine)
-
-    def test_an_ask_recorded_without_a_task_is_the_quests(self) -> None:
-        """A record of round 8's shape, [campaign, quest, time], reads as the quest's own line."""
-        mine = self.shared()
-        with self.tool() as (tool, c):
-            for f in (self.root / "jobs" / mine / "askers").iterdir():
-                f.write_text(json.dumps([c.ident, "other", 1.5]))
-            job = tool.jobs.load_job(self.root / "jobs" / mine)
-            self.assertEqual(tool.jobs.askers(job), {(c.ident, "other", ""): 1.5})
-        self.commit(self.fix, {"app.py": "print(22)\n"})
-        self.worker_ticked()
-        self.assert_queued(mine)
 
     def test_a_long_job_is_never_cancelled(self) -> None:
         """The lead's ruling on review N2: a --long job is deferred, like a deferred landing check."""
