@@ -123,7 +123,7 @@ class Sidebar(CampaignCase):
         self.ok(self.home, "status")
         self.assertIn("set-status|campaign-demo-a|a: active · 🔥 1 failed job|", calls.read_text())
         calls.write_text("")
-        self.ok(self.home, "set", "a", "status=blocked", "until=owner", "reason=owner")
+        self.ok(self.home, "set", "a", "status=blocked", "until=owner", "question=the owner decides", "reason=owner")
         self.assertIn("clear-status|campaign-demo-a|", calls.read_text(), "a blocked quest keeps no pill")
         self.ok(self.home, "set", "a", "status=active")
         self.commit(self.wt("a"), {"app.py": "print(2)\n"})
@@ -138,7 +138,7 @@ class Sidebar(CampaignCase):
         self.assertEqual(calls.read_text(), "", "a command run outside the home (a message) draws nothing")
         self.env.pop("CMUX_WORKSPACE_ID")
         calls.write_text("")
-        self.ok(self.home, "set", "b", "status=blocked", "until=owner", "reason=owner")
+        self.ok(self.home, "set", "b", "status=blocked", "until=owner", "question=the owner decides", "reason=owner")
         self.assertEqual(calls.read_text(), "", "outside cmux nothing is drawn")
 
     def workspace_cmux(self) -> Path:

@@ -87,7 +87,7 @@ class ReleaseScope(CampaignCase):
     def test_set_active_refuses_a_parked_after_release_quest_unless_given_a_reason(self) -> None:
         self.flight()
         self.ok(self.home, "config", "release=R")
-        self.ok(self.home, "set", "d", "status=blocked", "reason=waits", "until=owner")
+        self.ok(self.home, "set", "d", "status=blocked", "reason=waits", "until=owner", "question=the owner decides")
         r = self.fails(self.home, "set", "d", "status=active")
         self.assertIn("after the release (R)", r.text)
         self.assertIn("--off-release", r.text)
@@ -99,11 +99,11 @@ class ReleaseScope(CampaignCase):
         # a reason that nothing uses is refused, as --weaken is
         self.fails(self.home, "set", "d", "title=other", "--off-release", "why", match="nothing here resumes")
         # a reason recorded once lets the quest resume again
-        self.ok(self.home, "set", "d", "status=blocked", "reason=waits", "until=owner")
+        self.ok(self.home, "set", "d", "status=blocked", "reason=waits", "until=owner", "question=the owner decides")
         self.ok(self.home, "set", "d", "status=active")
         # a release quest resumes freely
         self.ok(self.home, "start", "a")
-        self.ok(self.home, "set", "a", "status=blocked", "reason=waits", "until=owner")
+        self.ok(self.home, "set", "a", "status=blocked", "reason=waits", "until=owner", "question=the owner decides")
         self.ok(self.home, "set", "a", "status=active")
         self.assertNotIn("off_release", self.quest("a"))
 
@@ -126,13 +126,13 @@ class ReleaseScope(CampaignCase):
             },
         )
         # finishing quests resume freely, with no reason
-        self.ok(self.home, "set", "c", "status=blocked", "reason=waits", "until=owner")
+        self.ok(self.home, "set", "c", "status=blocked", "reason=waits", "until=owner", "question=the owner decides")
         self.ok(self.home, "set", "c", "status=active")
         self.assertNotIn("off_release", self.quest("c"))
         # d had no commits at that moment: its later commits do not make it finishing
         self.commit(self.wt("d"), {"extra/x.py": "X = 1\n"})
         self.assertEqual(self.scopes()["d"], "after release")
-        self.ok(self.home, "set", "d", "status=blocked", "reason=waits", "until=owner")
+        self.ok(self.home, "set", "d", "status=blocked", "reason=waits", "until=owner", "question=the owner decides")
         self.fails(self.home, "set", "d", "status=active", match="--off-release")
 
     def test_a_quest_planned_when_the_release_is_set_stays_after_release_once_it_starts_off_release(self) -> None:
@@ -186,7 +186,7 @@ class ReleaseScope(CampaignCase):
         self.ok(self.home, "set", "c", "scope=after-release")
         self.assertEqual(self.scopes()["c"], "after release")
         self.assertNotIn("scope", self.quest("c"))
-        self.ok(self.home, "set", "c", "status=blocked", "reason=waits", "until=owner")
+        self.ok(self.home, "set", "c", "status=blocked", "reason=waits", "until=owner", "question=the owner decides")
         self.fails(self.home, "set", "c", "status=active", match="--off-release")
         self.assertEqual(self.quest("c")["status"], "blocked")
         self.ok(self.home, "set", "c", "status=active", "--off-release", "the lead decided")
