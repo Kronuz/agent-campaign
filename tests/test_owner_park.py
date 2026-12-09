@@ -71,7 +71,7 @@ class OwnerPark(CampaignCase):
 
     def test_a2_a_legacy_park_is_never_cleared_and_lists_as_no_question(self) -> None:
         self.plan("| D7 | 2026-12-09 | Q3 and fix | owner | x |")
-        self.parked("fix", "Q3")
+        self.parked("fix", "a quote")
         data = json.loads((self.home / ".campaign/demo/state.json").read_text())
         data["quests"]["fix"].pop("question")
         (self.home / ".campaign/demo/state.json").write_text(json.dumps(data))
