@@ -222,7 +222,7 @@ class Hold(CampaignCase):
         wt, tagged, unit, head = self.round()
         why = f"State 'ready for review' was set before the head {head}: set State at {head}"
         for status in ("blocked", "planned", "dropped"):
-            until = ["until=owner"] if status == "blocked" else []
+            until = ["until=owner", "question=the owner decides"] if status == "blocked" else []
             self.ok(self.home, "set", "fix", f"status={status}", f"reason={status} in a test", *until)
             self.all_held(self.entries(wt, tagged, unit), why, self.jobs())
         self.ok(self.home, "new", "later", "--title", "later", "--risk", "low", "--check", "unit=true")

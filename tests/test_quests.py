@@ -272,8 +272,24 @@ class Quests(CampaignCase):
     def test_status_transitions_are_validated(self) -> None:
         self.started("fix", files="app.py")
         self.fails(self.home, "set", "fix", "status=landed", match="cannot become landed")
-        self.fails(self.home, "set", "fix", "status=blocked", "until=owner", match="needs a reason")
-        self.ok(self.home, "set", "fix", "status=blocked", "until=owner", "reason=waiting on the owner")
+        self.fails(
+            self.home,
+            "set",
+            "fix",
+            "status=blocked",
+            "until=owner",
+            "question=the owner decides",
+            match="needs a reason",
+        )
+        self.ok(
+            self.home,
+            "set",
+            "fix",
+            "status=blocked",
+            "until=owner",
+            "question=the owner decides",
+            "reason=waiting on the owner",
+        )
         self.ok(self.home, "set", "fix", "status=active")
         self.assertNotIn("reason", self.quest("fix"))
 
@@ -299,7 +315,9 @@ class Ownership(CampaignCase):
         self.ok(self.home, "new", "root", *new, "app.py")
         self.ok(self.home, "new", "tail", *new, "tail.py", "--needs", "root")  # waits on root
         self.ok(self.home, "new", "parked", *new, "parked.py")
-        self.ok(self.home, "set", "parked", "status=blocked", "until=owner", "reason=owner")
+        self.ok(
+            self.home, "set", "parked", "status=blocked", "until=owner", "question=the owner decides", "reason=owner"
+        )
         out = self.ok(self.home, "status").out
         idle = "  nothing moves without the lead: one (resume, review or land each)\n"
         heads = "  most waited on: root (1 waiting)\n"
@@ -375,7 +393,15 @@ class Ownership(CampaignCase):
         self.fails(self.home, "set", "tail", "status=blocked", "until=lib", "reason=r", match="block is derived")
         self.fails(self.home, "set", "parked", "status=blocked", "reason=r", match="names until=")
         self.ok(self.home, "set", "parked", "status=blocked", "until=lib", "reason=after lib")
-        self.ok(self.home, "set", "later", "status=blocked", "until=owner", "reason=the owner decides")
+        self.ok(
+            self.home,
+            "set",
+            "later",
+            "status=blocked",
+            "until=owner",
+            "question=the owner decides",
+            "reason=the owner decides",
+        )
         self.commit(wt, {"lib/util.py": "X = 2\n"})
         self.verified("lib")
         out = self.ok(self.home, "land", "lib").out
@@ -399,7 +425,15 @@ class Ownership(CampaignCase):
         self.started("holder", files="lib/**")
         new = ("--title", "t", "--risk", "low", "--files")
         self.ok(self.home, "new", "user", *new, "lib/util.py")
-        out = self.ok(self.home, "set", "holder", "status=blocked", "until=owner", "reason=the owner decides").out
+        out = self.ok(
+            self.home,
+            "set",
+            "holder",
+            "status=blocked",
+            "until=owner",
+            "question=the owner decides",
+            "reason=the owner decides",
+        ).out
         self.assertNotIn("frees", out)
         self.assertNotIn("unlocks", self.ok(self.home, "brief").out)
         o = json.loads(self.ok(self.home, "status", "--json").out)["overview"]
@@ -407,7 +441,7 @@ class Ownership(CampaignCase):
         self.fails(self.home, "start", "user", match="may overlap holder")
         self.ok(self.home, "new", "idea", *new, "docs/**")
         self.ok(self.home, "new", "doc", *new, "docs/a.md")
-        self.ok(self.home, "set", "idea", "status=blocked", "until=owner", "reason=later")
+        self.ok(self.home, "set", "idea", "status=blocked", "until=owner", "question=the owner decides", "reason=later")
         self.ok(self.home, "start", "doc")  # a planned quest parked holds nothing
 
     def test_stored_blocks_become_derived_needs_or_parks_until_owner(self) -> None:

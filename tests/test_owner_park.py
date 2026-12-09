@@ -55,8 +55,9 @@ class OwnerPark(CampaignCase):
         self.assertNotIn("unpark fix", self.ok(self.home, "status").out)
         self.plan("| D7 | 2026-12-09 | Q3: yes, with the cluster | owner | parity |")
         out = self.ok(self.home, "status").out
-        self.assertIn("unpark fix: D7 answers Q3", out)
+        self.assertIn("unpark fix: Q3 answered by D7", out)
         self.assertIn("`campaign set fix status=planned`", out)
+        self.assertEqual(self.ok(self.home, "set", "fix", "status=planned").out.strip(), "fix: planned")
 
     def test_a2_a_quoted_question_is_flagged_answered_when_a_decision_names_the_quest(self) -> None:
         self.plan()
@@ -67,6 +68,16 @@ class OwnerPark(CampaignCase):
         out = self.ok(self.home, "status").out
         self.assertIn("fix, 0 days: ship fix in the release (answered? D8)", out)
         self.assertNotIn("unpark fix", out)
+
+    def test_a2_a_legacy_park_is_never_cleared_and_lists_as_no_question(self) -> None:
+        self.plan("| D7 | 2026-12-09 | Q3 and fix | owner | x |")
+        self.parked("fix", "Q3")
+        data = json.loads((self.home / ".campaign/demo/state.json").read_text())
+        data["quests"]["fix"].pop("question")
+        (self.home / ".campaign/demo/state.json").write_text(json.dumps(data))
+        out = self.ok(self.home, "brief").out
+        self.assertNotIn("unpark fix", out)
+        self.assertIn("parked on the owner, oldest first:\n  fix, 0 days: no question", out)
 
     def test_a3_brief_lists_parks_by_age_with_those_over_7_days_first(self) -> None:
         self.plan()

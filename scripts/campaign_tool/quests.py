@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from .campaign import Campaign, blockers, find_campaign, hunt_row, park_met, park_target, writing
+from .campaign import Campaign, blockers, find_campaign, hunt_row, is_question_id, park_met, park_target, writing
 from .core import (
     DEFAULT_LENSES,
     LENSES,
@@ -289,7 +289,7 @@ def check_question(c: Campaign, question: str) -> None:
     """An owner park names what it waits on; an id must be in PLAN.md."""
     if not question.strip():
         die(f"a park until owner names its question: {QUESTION_FORM}")
-    if re.fullmatch(r"[A-Z]\d+", question):
+    if is_question_id(question):
         plan = c.home / c.meta / "PLAN.md"
         if not plan.exists() or not re.search(rf"(?<![\w-]){question}(?![\w-])", plan.read_text()):
             die(
