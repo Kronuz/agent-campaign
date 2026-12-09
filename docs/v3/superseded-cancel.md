@@ -35,7 +35,7 @@ queued job, or "" while it may. "The head" is the head of the asker's own line:
 | live quest (active, review, blocked) whose journals' Evidence sections name the job | "" |
 | live quest, fails-without job cut from another line (`cut_from`: a revert's parent, or a main-code run's refs, not in the head's history: a side branch the head may yet merge) | "" |
 | live quest, fails-without job cut from the head's line | evidence's own rule at the quest's head (`mutant_moved`): done once the code its mutation reverts, or its test, changed |
-| live quest, other job at the head, off the head's line (a sibling, a side branch, a revert run as a probe; a task's job is judged on its task's line) or at main's code (`main_code`, a reference, the quest's code by ref or not) | "" |
+| live quest, other job at the head, off the head's line (a sibling, a side branch, a revert run as a probe; a task's job is judged on its task's line) or at main's code (`main_code`, a reference, the quest's code by ref or not; in a repository other than the quest's own, `in_repo` drops the quest's `base`, so main's code there is what that repository's main and the head share) | "" |
 | live quest, other job asked for behind its line's head on purpose (its code did not count at the head the line had at AT, `ran_at`: an A/B side, a bisect step, a reviewer's run at the reviewed commit) | "" |
 | live quest, other job on the head's line | "" while its code counts at the head (`placed_at`, the rule `failed_at` places failures by: its key at the head or at an ancestor `carried_ancestors` carries there); else "L's head moved to C", L the line (`fix`, or `fix--lib` for task lib) |
 
@@ -50,8 +50,8 @@ and a deferred landing check (`<quest> deferred check <name> at <commit>`) never
 Each tick, `cancel_superseded` looks at every queued job with a quest. `watched(job)` is what can
 turn its verdict: its askers with their latest asks and, for each, its quest's record in
 `state.json` (status, landings, file set) and the head of the asker's line, as the job's repository
-reads it. A pass computes each such part once per key holding all it reads (the line, the job's
-repository, whether the job has a commit), so a job with no commit or in another repository never
+reads it. A pass computes each such part once per key holding all it reads (the line and the job's
+repository, "" for a job with no commit), so a job with no commit or in another repository never
 lends its part to another. A job whose watched value is the one its last verdict was given at keeps that
 verdict; any other is judged (`superseded`). A tick with nothing moved therefore judges nothing and
 reads no journal. An Evidence row is not watched: a row added to a kept job changes nothing, and a

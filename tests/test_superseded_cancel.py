@@ -360,6 +360,85 @@ class Superseded(CampaignCase):
         x, one, two = self.two_ticks()
         self.assertEqual((one, two, self.job(x)["state"]), (0, 1, "cancelled"), "X kept across fix's head move")
 
+    def tools(self, branch: bool) -> tuple[Path, str]:
+        """Fix's second repository, tools: main, then T1, fix's first change there (on fix's branch
+        when BRANCH, else a detached commit). Returns tools and T1."""
+        tools = self.root / "tools"
+        tools.mkdir()
+        self.git(tools, "init", "-q")
+        (tools / "run.sh").write_text("true\n")
+        self.git(tools, "add", "run.sh")
+        self.git(tools, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tools")
+        main = self.git(tools, "rev-parse", "--abbrev-ref", "HEAD")
+        self.git(tools, "checkout", "-q", *(["-b", "quest/demo/fix"] if branch else ["--detach"]))
+        t1 = self.commit(tools, {"run.sh": "true 1\n", "lib/x.py": "X = 1\n"}, "tools round 1")
+        self.git(tools, "checkout", "-q", main)
+        return tools, t1
+
+    def tools_round(self, tools: Path, n: int, start: str = "") -> str:
+        """Fix's next round in tools, on its branch (made at START when given)."""
+        self.git(tools, "checkout", "-q", *(["-b", "quest/demo/fix", start] if start else ["quest/demo/fix"]))
+        sha = self.commit(tools, {"run.sh": f"true {n}\n", "lib/x.py": f"X = {n}\n"}, f"tools round {n}")
+        self.git(tools, "checkout", "-q", "-")
+        return sha
+
+    def test_each_repository_is_judged_at_its_own_quest_head(self) -> None:
+        """Review R10-1 (r10a): fix's job in tools goes when fix's head there moves; the home's stays
+        until the home's head moves."""
+        tools, _t1 = self.tools(branch=True)
+        t = self.queued("--repo", str(tools), "--what", "a tool run", "--", "sh run.sh")
+        time.sleep(1.1)
+        h = self.queued("--", "true at the head")
+        self.stop_worker()
+        with self.tool() as (tool, _c):
+            v: dict[str, tuple[str, str]] = {}
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 0)
+            t2 = self.tools_round(tools, 2)
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 1)
+            self.assert_cancelled(t, f"fix's head moved to {t2[:12]}")
+            self.assert_queued(h)
+            c2 = self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 1)
+        self.assert_cancelled(h, f"fix's head moved to {c2[:12]}")
+
+    def test_a_repository_gaining_the_quests_branch_judges_its_job(self) -> None:
+        """Review R10-1 (r10b): with no fix branch in tools its job is kept; once the branch appears
+        there past the job's code, the job goes."""
+        tools, t1 = self.tools(branch=False)
+        t = self.queued("--repo", str(tools), "--commit", t1, "--what", "a tool run", "--", "sh run.sh")
+        self.stop_worker()
+        with self.tool() as (tool, _c):
+            v: dict[str, tuple[str, str]] = {}
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 0)
+            self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
+            tool.worker.cancel_superseded(tool.jobs.all_jobs(), v)
+            self.assert_queued(t)
+            t2 = self.tools_round(tools, 2, start=t1)
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 1)
+        self.assert_cancelled(t, f"fix's head moved to {t2[:12]}")
+
+    def test_a_job_behind_its_head_in_another_repository_is_kept(self) -> None:
+        """C1 in tools: fix asks there for round 1's code while round 2 is its head; round 3 keeps it."""
+        tools, t1 = self.tools(branch=True)
+        self.tools_round(tools, 2)
+        t = self.queued("--repo", str(tools), "--commit", t1, "--what", "A/B: round 1 side", "--", "sh run.sh")
+        self.stop_worker()
+        with self.tool() as (tool, _c):
+            v: dict[str, tuple[str, str]] = {}
+            self.tools_round(tools, 3)
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), v), 0)
+        self.assert_queued(t)
+
+    def test_a_mutant_at_its_head_in_another_repository_still_holds(self) -> None:
+        """Evidence's `still_holds` reads fix's code in tools by tools' history, not by the home's base."""
+        tools, t1 = self.tools(branch=True)
+        t = self.queued("--repo", str(tools), "--what", "a tool test", "--", "sh run.sh")
+        self.stop_worker()
+        with self.tool() as (tool, c):
+            job = tool.jobs.load_job(self.root / "jobs" / t)
+            job["spec"]["fails_without"], job["state"] = 1, {"state": "done", "exit": 1}
+            self.assertEqual(tool.evidence.still_holds(c, job), t1)
+
     def test_the_to_do_names_the_cancels_and_their_reasons(self) -> None:
         """The submitter's to-do: what its journal waits on did, with the count of cancels and why."""
         mine = self.queued("--", "true mine")

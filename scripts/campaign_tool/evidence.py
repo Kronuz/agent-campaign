@@ -322,8 +322,9 @@ def still_holds(c: Campaign | None, job: Json) -> str:
     h = campaign_at(job["spec"].get("campaign") or "", c)
     if h is None:
         return ""
-    head = mutant_head(h, job["spec"])
-    return head if head and mutant_holds(job, [head], h.quests.get(job["spec"].get("quest", ""))) else ""
+    head, quest = mutant_head(h, job["spec"]), h.quests.get(job["spec"].get("quest", ""))
+    quest = quest and in_repo(h, quest, Path(job["spec"]["repo"]))
+    return head if head and mutant_holds(job, [head], quest) else ""
 
 
 def job_ok_or_pending(jid: str) -> bool:
@@ -645,6 +646,12 @@ def main_code(repo: Path, commit: str, head: str, quest: Json | None) -> bool:
         ("first-parent", str(repo), base, head), lambda: git(repo, "rev-list", "--first-parent", f"{base}..{head}")
     )
     return commit not in line.split()
+
+
+def in_repo(h: Campaign, quest: Json, repo: Path) -> Json:
+    """QUEST as REPO's history reads it: its `base` is a commit of the quest's own repository, so in
+    another it has none, and `main_code` takes that repository's merge base of main and the head."""
+    return quest if same_repo(repo, h.repo(quest)) else {k: v for k, v in quest.items() if k != "base"}
 
 
 def differ(repo: Path, a: str, b: str) -> list[str]:

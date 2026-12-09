@@ -44,6 +44,7 @@ from .evidence import (
     JOB_ID,
     Asker,
     campaign_at,
+    in_repo,
     journal_of,
     main_code,
     mutant_head,
@@ -893,6 +894,7 @@ def done_with(job: Json, asker: Line, at: float, cited: dict[Asker, set[str]]) -
         repo, commit = Path(spec["repo"]), spec["commit"]
         if not head:
             return ""
+        p = in_repo(h, p, repo)
         if spec.get("fails_without"):
             if not all(ancestor(repo, x, head) for x in cut_from(spec, head, p)):
                 return ""  # cut from another line, which the head may yet merge
@@ -973,21 +975,21 @@ def superseded(job: Json, cited: dict[Asker, set[str]], jobs: Collection[Json] =
     return reasons[0]
 
 
-Seen = tuple[str, str, str, str, bool]  # a part of `watched`: the line, the job's repository, has a commit
+Seen = tuple[str, str, str, str]  # a part of `watched`: the line and the job's repository ("": no commit)
 
 
 def watched(job: Json, quests: dict[Seen, str]) -> str:
     """What can turn a verdict on queued JOB, as one string: its askers with their latest asks and, for
     each, its quest's record (status, landings, files) and the head of the asker's line; "" when its
     askers cannot be read. QUESTS caches each part for the tick, keyed by all it reads (`mutant_head`
-    reads the job's repository and whether it has a commit). An Evidence row is not watched: a kept
+    reads the job's repository, "" for a job with no commit). An Evidence row is not watched: a kept
     job stays kept until one of these moves."""
     who = asked_by(job)
     if who is None:
         return ""
     parts = [json.dumps([[*a, at] for a, at in who.items()])]
     for ident, pid, task in who:
-        k = (ident, pid, task, str(job["spec"].get("repo") or ""), bool(job["spec"].get("commit")))
+        k = (ident, pid, task, str(job["spec"].get("repo") or ""))
         if k not in quests:
             h = campaign_at(ident, None) if pid else None
             p = h.quests.get(pid) if h is not None else None
