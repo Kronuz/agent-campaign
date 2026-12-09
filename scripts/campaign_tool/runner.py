@@ -68,9 +68,12 @@ from .mirrors import mirror_env, mirror_pins
 from .repo import _listed, rev
 from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
-# the FetchContent cache entries that detach a dependency from its pin: its source taken from a path,
-# no update (FULLY_), or before CMake 3.27 no update on a pin change (UPDATES_)
-DETACHED = re.compile(r"FETCHCONTENT_(SOURCE_DIR_.+|FULLY_DISCONNECTED|UPDATES_DISCONNECTED(_.+)?)")
+# the FetchContent cache entries that detach a dependency from its pin when set: its source taken from a
+# path, an installed package instead (TRY_FIND_), no update (FULLY_), or before CMake 3.27 none on a pin
+# change (UPDATES_)
+DETACHED = re.compile(
+    r"FETCHCONTENT_(SOURCE_DIR_[^\s:=]+|TRY_FIND_PACKAGE_MODE|FULLY_DISCONNECTED|UPDATES_DISCONNECTED(_[^\s:=]+)?)"
+)
 FALSE = {"", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND"}  # CMake's false constants
 TREE_DEPTH = 3  # slot/ref-x/.deps/y-subbuild: how far down a slot's build trees are looked for
 # seconds a runner beats through its prepare from the slot's lock on; past it reap reads it as hung
@@ -487,24 +490,45 @@ def cmake_true(value: str) -> bool:
     return value not in FALSE and not value.endswith("-NOTFOUND")
 
 
+def detaching(name: str, value: str) -> bool:
+    """Whether DETACHED entry NAME at VALUE is not FetchContent's own default (OPT_IN for the find-package
+    mode, empty or false for the others)."""
+    if name == "FETCHCONTENT_TRY_FIND_PACKAGE_MODE":
+        return value.strip().upper() != "OPT_IN"
+    return cmake_true(value)
+
+
 def attach_pins(slot: Path, say: Callable[[str], None]) -> None:
-    """Before a job runs in SLOT: empties, in each of its build trees, the DETACHED entries an earlier
-    job's configure left set (its -DFETCHCONTENT_SOURCE_DIR_<NAME>), so FetchContent checks out the pins
-    the job's own commit names; a job that wants one passes it again. SAY names each tree's. A tree
-    without one is not touched: a job whose pins match keeps its build."""
+    """Before a job runs in SLOT: removes from each of its build trees' caches the DETACHED entries an
+    earlier job's configure left set (its -DFETCHCONTENT_SOURCE_DIR_<NAME>), with their help and property
+    lines, so the configure sees what a fresh tree does: FetchContent checks out the pins the job's commit
+    names, unless the job (-D, -C) or the project sets one again. SAY names each tree's. A cache without
+    one is not rewritten: a job whose pins match keeps its build."""
     for tree in cmake_trees(slot):
         cache = tree / "CMakeCache.txt"
         lines = cache.read_text(errors="replace").splitlines(keepends=True)
-        emptied: list[str] = []
+        removed: dict[str, str] = {}
+        drop: set[int] = set()
         for i, line in enumerate(lines):
             key, eq, value = line.rstrip("\n").partition("=")
             name, _, kind = key.partition(":")
-            if eq and DETACHED.fullmatch(name) and cmake_true(value):
-                lines[i] = f"{key}={'OFF' if kind == 'BOOL' else ''}\n"
-                emptied.append(f"{name}={value}")
-        if emptied:
-            atomic_write(cache, "".join(lines))
-            say(f"campaign: emptied in {tree.relative_to(slot)}, for this job's own pins: {', '.join(emptied)}")
+            if eq and kind != "INTERNAL" and DETACHED.fullmatch(name) and detaching(name, value):
+                removed[name] = value
+                drop.add(i)
+                above = i - 1
+                while above >= 0 and lines[above].startswith("//"):
+                    drop.add(above)
+                    above -= 1
+        if not removed:
+            continue
+        for i, line in enumerate(lines):  # a removed entry's properties: NAME-ADVANCED:INTERNAL=1
+            key, eq, _ = line.partition("=")
+            name, _, kind = key.partition(":")
+            if eq and kind == "INTERNAL" and name.rpartition("-")[0] in removed:
+                drop.add(i)
+        atomic_write(cache, "".join(x for i, x in enumerate(lines) if i not in drop))
+        shown = ", ".join(f"{k}={v}" for k, v in removed.items())
+        say(f"campaign: removed from {tree.relative_to(slot)}'s cache, for this job's own pins: {shown}")
 
 
 def release(spec: Json, d: Path) -> None:
@@ -732,7 +756,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             try:
                 attach_pins(slot, lambda x: print(x, file=note))
             except OSError as e:  # said where its result is read
-                print(f"campaign: emptying FetchContent overrides failed, its pins may not hold: {e}", file=note)
+                print(f"campaign: removing FetchContent overrides failed, its pins may not hold: {e}", file=note)
     wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
     if gated:
         why = admitted(job, wait_max)

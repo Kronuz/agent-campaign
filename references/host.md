@@ -107,10 +107,11 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   again under its lock, its stamp with it, and the job's log says why; a registration a killed add left locked at a slot's path is replaced. A slot's `--ref NAME` checkouts live at `slot/ref-NAME`, one path for every job
   there and reset to the ref per job (a build dir configured from `$JOB_REF_NAME` stays valid);
   without a slot they live under the job's own directory. A slot job builds against the FetchContent
-  pins its commit names: before it runs, the runner empties each FetchContent override an earlier
-  configure left in the slot's build caches (`FETCHCONTENT_SOURCE_DIR_<NAME>`, `_FULLY_DISCONNECTED`,
-  `_UPDATES_DISCONNECTED[_<NAME>]`), so FetchContent checks the job's own pins out, and a job that
-  wants one passes it again. `job submit` prints the parsed command
+  pins its commit names: before it runs, the runner removes each FetchContent override an earlier
+  configure left in the slot's build caches (`FETCHCONTENT_SOURCE_DIR_<NAME>`, `_TRY_FIND_PACKAGE_MODE`,
+  `_FULLY_DISCONNECTED`, `_UPDATES_DISCONNECTED[_<NAME>]`), so the configure sees a fresh tree's
+  defaults and a job that wants one sets it again; a job that sets other cache values sets them on
+  every run, or uses `--fresh`. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
 - **A job runs on its own code's build.** Before a job builds or runs in a slot, the runner adds a
   line to the slot's stamp (`NAME.commit`: `JOB CODE`, CODE being the code tree reuse keys, of its

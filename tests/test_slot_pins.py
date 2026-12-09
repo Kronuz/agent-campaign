@@ -1,8 +1,9 @@
 """A job in a shared build slot builds against the FetchContent pins its own commit names. FetchContent
 follows a pin change in a kept build tree by itself; what detaches a dependency from its pin is a cache
-entry an earlier job's configure left (-DFETCHCONTENT_SOURCE_DIR_<NAME>, FULLY_DISCONNECTED,
-UPDATES_DISCONNECTED). Before a slot job runs, the runner empties those (`attach_pins`); a job whose
-pins match keeps the dependency's build."""
+entry an earlier job's configure left (-DFETCHCONTENT_SOURCE_DIR_<NAME>, TRY_FIND_PACKAGE_MODE,
+FULLY_DISCONNECTED, UPDATES_DISCONNECTED). Before a slot job runs, the runner removes those from the
+cache (`attach_pins`), so the configure sees a fresh tree's defaults: the job's own -C or the project's
+own cache default holds, and a job whose pins match keeps the dependency's build."""
 
 from __future__ import annotations
 
@@ -88,19 +89,72 @@ class Pins(CampaignCase):
             self.run_at(first, cmd, "--ref", f"dep={self.dep}@{pin}")
             log = self.run_at(nxt)
             self.assertEqual(self.values(log), [value], log)
-            self.assertIn("campaign: emptied in build, for this job's own pins: FETCHCONTENT_SOURCE_DIR_DEP=", log)
+            self.assertIn(
+                "campaign: removed from build's cache, for this job's own pins: FETCHCONTENT_SOURCE_DIR_DEP=", log
+            )
 
     def test_a1_an_earlier_jobs_disconnected_mode_does_not_outlive_it(self) -> None:
-        """A job configured with -DFETCHCONTENT_FULLY_DISCONNECTED=ON (no update), then one at the other
-        pin passing nothing prints its own pin's value, in both orders."""
-        for first, _, nxt, value, theirs in self.orders():
+        """A job configured with -DFETCHCONTENT_FULLY_DISCONNECTED=ON (no update), in both orders, or with
+        UPDATES_DISCONNECTED_DEP (no update on a pin change before CMake 3.27), in one; the next job, at
+        the other pin, passes nothing and prints its own pin's value."""
+        runs = [("FULLY_DISCONNECTED", order) for order in self.orders()]
+        for mode, (first, _, nxt, value, theirs) in [*runs, ("UPDATES_DISCONNECTED_DEP", self.orders()[0])]:
             shutil.rmtree(self.tree, ignore_errors=True)
             self.run_at(first)
-            log = self.run_at(first, f"{CONFIGURE} -DFETCHCONTENT_FULLY_DISCONNECTED=ON && cmake --build build")
+            log = self.run_at(first, f"{CONFIGURE} -DFETCHCONTENT_{mode}=ON && cmake --build build")
             self.assertEqual(self.values(log), [theirs], log)
             log = self.run_at(nxt)
             self.assertEqual(self.values(log), [value], log)
-            self.assertIn("FETCHCONTENT_FULLY_DISCONNECTED=ON", log)
+            self.assertIn(f"FETCHCONTENT_{mode}=ON", log)
+
+    def test_a1_an_earlier_jobs_find_package_mode_does_not_outlive_it(self) -> None:
+        """A job configured with -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=ALWAYS and a prefix holding dep's
+        package (it prints "one"); the next job, at Y (P2), passes nothing: a fresh checkout prints "two"."""
+        pkg = self.root / "pkg"
+        (pkg / "lib" / "cmake" / "dep").mkdir(parents=True)
+        (pkg / "lib" / "cmake" / "dep" / "depConfig.cmake").write_text('message("DEP VALUE one")\n')
+        first = (
+            f"{CONFIGURE} -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=ALWAYS -DCMAKE_PREFIX_PATH={pkg} && cmake --build build"
+        )
+        self.assertEqual(self.values(self.run_at(self.x, first)), ["one"])
+        log = self.run_at(self.y)
+        self.assertEqual(self.values(log), ["two"], log)
+        self.assertIn("FETCHCONTENT_TRY_FIND_PACKAGE_MODE=ALWAYS", log)
+
+    def test_a1_a_jobs_initial_cache_override_holds_on_every_run(self) -> None:
+        """A job at a commit pinning P1 takes dep from its --ref at P2 through an initial cache (-C, a
+        set(... CACHE PATH "") without FORCE), twice: a fresh checkout prints "two" both times."""
+        init = 'set(FETCHCONTENT_SOURCE_DIR_DEP "$ENV{JOB_REF_DEP}" CACHE PATH "")\n'
+        c1 = self.commit(self.home, {"CMakeLists.txt": project(self.dep, self.p1, self.POLICY), "init.cmake": init})
+        c2 = self.commit(self.home, {"README.md": "c2\n"}, "c2")
+        cmd = "cmake -C init.cmake -S . -B build >/dev/null && cmake --build build"
+        self.assertEqual(self.values(self.run_at(c1, cmd, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
+        log = self.run_at(c2, cmd, "--ref", f"dep={self.dep}@{self.p2}")
+        self.assertEqual(self.values(log), ["two"], log)
+
+    def test_a1_a_projects_own_source_dir_default_holds_in_a_kept_tree(self) -> None:
+        """A commit whose CMakeLists sets FETCHCONTENT_SOURCE_DIR_DEP's default to its vendored copy (a
+        cache default, not FORCE): a fresh checkout prints "vendored"; so does the second job in the slot."""
+        lists = (
+            f"cmake_minimum_required(VERSION {self.POLICY})\nproject(main NONE)\n"
+            'set(FETCHCONTENT_SOURCE_DIR_DEP "${CMAKE_CURRENT_SOURCE_DIR}/vendored" CACHE PATH "")\n'
+            f"include(FetchContent)\nFetchContent_Declare(dep GIT_REPOSITORY {self.dep} GIT_TAG {self.p1})\n"
+            "FetchContent_MakeAvailable(dep)\n"
+        )
+        vendored = {"vendored/CMakeLists.txt": DEP, "vendored/print.cmake": 'message("DEP VALUE vendored")\n'}
+        v1 = self.commit(self.home, {"CMakeLists.txt": lists, **vendored}, "vendored")
+        v2 = self.commit(self.home, {"README.md": "v2\n"}, "v2")
+        self.assertEqual(self.values(self.run_at(v1)), ["vendored"])
+        log = self.run_at(v2)
+        self.assertEqual(self.values(log), ["vendored"], log)
+
+    def test_a1_a_build_only_job_after_an_override_builds_its_own_pin(self) -> None:
+        """A job at X configures with its --ref (P2) as the source; the next, at X2 (P1), only builds: the
+        rewritten cache reconfigures it, so it prints "one"."""
+        cmd = f'{CONFIGURE} -DFETCHCONTENT_SOURCE_DIR_DEP="$JOB_REF_DEP" && cmake --build build'
+        self.assertEqual(self.values(self.run_at(self.x, cmd, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
+        log = self.run_at(self.x2, "cmake --build build")
+        self.assertEqual(self.values(log), ["one"], log)
 
     def test_a2_a_job_whose_pins_match_keeps_the_dependencys_build(self) -> None:
         """X (P1), then X2 (another commit, the same pin): no line from the runner, the dependency's
@@ -113,13 +167,13 @@ class Pins(CampaignCase):
         clone = (deps / "dep-src" / ".git").stat().st_ino
         log = self.run_at(self.x2)
         self.assertEqual(self.values(log), ["one"])
-        self.assertNotIn("campaign: emptied", log)
+        self.assertNotIn("campaign: removed", log)
         self.assertEqual((deps / "dep-src" / ".git").stat().st_ino, clone)
         self.assertTrue((deps / "dep-src" / "marker").exists() and (deps / "dep-build" / "marker").exists())
 
     def test_a2_a_job_that_passes_the_same_override_again_keeps_its_build(self) -> None:
         """Two jobs that each take the dependency from the same --ref: the second's configure sets the
-        emptied entry again, and the dependency's build state stays."""
+        removed entry again, and the dependency's build state stays."""
         cmd = f'{CONFIGURE} -DFETCHCONTENT_SOURCE_DIR_DEP="$JOB_REF_DEP" && cmake --build build'
         self.assertEqual(self.values(self.run_at(self.x, cmd, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
         marker = self.tree / "_deps" / "dep-build" / "marker"
@@ -161,43 +215,55 @@ class Attach(unittest.TestCase):
         (tree / "CMakeCache.txt").write_text("\n".join([f"CMAKE_CACHEFILE_DIR:INTERNAL={tree}", *entries]) + "\n")
         return tree / "CMakeCache.txt"
 
-    def test_each_detaching_entry_is_emptied_to_its_default_and_named(self) -> None:
+    def test_each_detaching_entry_is_removed_with_its_help_and_properties_and_named(self) -> None:
         cache = self.cache(
             "build",
-            "//Where dep comes from",
+            "//Where journal comes from",
+            "//  (a second help line)",
             "FETCHCONTENT_SOURCE_DIR_JOURNAL:PATH=/slot/ref-journal",
+            "",
+            "//Where task comes from",
             "FETCHCONTENT_SOURCE_DIR_TASK:PATH=",
+            "FETCHCONTENT_TRY_FIND_PACKAGE_MODE:STRING=ALWAYS",
             "FETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON",
             "FETCHCONTENT_UPDATES_DISCONNECTED:BOOL=OFF",
             "FETCHCONTENT_UPDATES_DISCONNECTED_TASK:BOOL=1",
             "FETCHCONTENT_BASE_DIR:PATH=/elsewhere",
             "FETCHCONTENT_QUIET:BOOL=ON",
+            "FETCHCONTENT_SOURCE_DIR_JOURNAL-ADVANCED:INTERNAL=1",
+            "FETCHCONTENT_TRY_FIND_PACKAGE_MODE-STRINGS:INTERNAL=ALWAYS;OPT_IN;NEVER",
+            "FETCHCONTENT_SOURCE_DIR_TASK-ADVANCED:INTERNAL=1",
         )
         self.module.attach_pins(self.slot, self.said.append)
         self.assertEqual(
             cache.read_text().splitlines()[1:],
             [
-                "//Where dep comes from",
-                "FETCHCONTENT_SOURCE_DIR_JOURNAL:PATH=",
+                "",
+                "//Where task comes from",
                 "FETCHCONTENT_SOURCE_DIR_TASK:PATH=",
-                "FETCHCONTENT_FULLY_DISCONNECTED:BOOL=OFF",
                 "FETCHCONTENT_UPDATES_DISCONNECTED:BOOL=OFF",
-                "FETCHCONTENT_UPDATES_DISCONNECTED_TASK:BOOL=OFF",
                 "FETCHCONTENT_BASE_DIR:PATH=/elsewhere",
                 "FETCHCONTENT_QUIET:BOOL=ON",
+                "FETCHCONTENT_SOURCE_DIR_TASK-ADVANCED:INTERNAL=1",
             ],
         )
         self.assertEqual(
             self.said,
             [
-                "campaign: emptied in build, for this job's own pins: FETCHCONTENT_SOURCE_DIR_JOURNAL=/slot/ref-journal, "
+                "campaign: removed from build's cache, for this job's own pins: "
+                "FETCHCONTENT_SOURCE_DIR_JOURNAL=/slot/ref-journal, FETCHCONTENT_TRY_FIND_PACKAGE_MODE=ALWAYS, "
                 "FETCHCONTENT_FULLY_DISCONNECTED=ON, FETCHCONTENT_UPDATES_DISCONNECTED_TASK=1"
             ],
         )
 
     def test_a_cache_without_one_is_not_rewritten(self) -> None:
         cache = self.cache(
-            "out/release", "FETCHCONTENT_SOURCE_DIR_JOURNAL:PATH=", "FETCHCONTENT_FULLY_DISCONNECTED:BOOL=OFF"
+            "out/release",
+            "FETCHCONTENT_SOURCE_DIR_JOURNAL:PATH=",
+            "FETCHCONTENT_FULLY_DISCONNECTED:BOOL=OFF",
+            "FETCHCONTENT_TRY_FIND_PACKAGE_MODE:STRING=OPT_IN",
+            "FETCHCONTENT_SOURCE_DIR_JOURNAL-ADVANCED:INTERNAL=1",
+            "FETCHCONTENT_UPDATES_DISCONNECTED_JOURNAL-ADVANCED:INTERNAL=1",
         )
         os.utime(cache, ns=(1, 1))
         self.module.attach_pins(self.slot, self.said.append)
@@ -207,8 +273,8 @@ class Attach(unittest.TestCase):
         first = self.cache("build", "FETCHCONTENT_SOURCE_DIR_X:PATH=/a")
         second = self.cache("ref-lib/build", "FETCHCONTENT_SOURCE_DIR_Y:PATH=/b")
         self.module.attach_pins(self.slot, self.said.append)
-        self.assertIn("FETCHCONTENT_SOURCE_DIR_X:PATH=\n", first.read_text())
-        self.assertIn("FETCHCONTENT_SOURCE_DIR_Y:PATH=\n", second.read_text())
+        self.assertNotIn("FETCHCONTENT_SOURCE_DIR_X:", first.read_text())
+        self.assertNotIn("FETCHCONTENT_SOURCE_DIR_Y:", second.read_text())
         self.assertEqual(len(self.said), 2)
 
 
