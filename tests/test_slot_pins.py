@@ -42,6 +42,10 @@ def project(dep: Path, pin: str, policy: str) -> str:
     )
 
 
+def as_bytes(line: str | bytes) -> bytes:
+    return line if isinstance(line, bytes) else line.encode()
+
+
 @unittest.skipUnless(HAS_CMAKE, "needs cmake")
 class Pins(CampaignCase):
     """Real CMake: jobs at commits pinning a local dependency at P1 (it prints "DEP VALUE one") or P2
@@ -249,9 +253,7 @@ class Attach(unittest.TestCase):
         tree = self.slot / rel
         tree.mkdir(parents=True)
         lines = [f"CMAKE_CACHEFILE_DIR:INTERNAL={tree}", *entries, ""]
-        (tree / "CMakeCache.txt").write_bytes(
-            b"\n".join(x if isinstance(x, bytes) else x.encode() for x in lines) + b"\n"
-        )
+        (tree / "CMakeCache.txt").write_bytes(b"\n".join(map(as_bytes, lines)) + b"\n")
         return tree / "CMakeCache.txt"
 
     def test_each_detaching_entry_is_removed_with_its_help_and_properties_and_named(self) -> None:
@@ -304,19 +306,22 @@ class Attach(unittest.TestCase):
             "FETCHCONTENT_UPDATES_DISCONNECTED_TASK-ADVANCED:INTERNAL=1",
         )
         self.module.attach_pins(self.slot, self.said.append)
-        b = lambda x: x if isinstance(x, bytes) else x.encode()  # noqa: E731
         self.assertEqual(
             cache.read_bytes().split(b"\n")[1:],
             [
-                *map(b, ["########################", "# EXTERNAL cache entries", "########################", ""]),
+                *map(
+                    as_bytes, ["########################", "# EXTERNAL cache entries", "########################", ""]
+                ),
                 b"",
-                *map(b, kept_external[:3]),
+                *map(as_bytes, kept_external[:3]),
                 b"",
                 b"",
-                *map(b, kept_external[3:5]),
+                *map(as_bytes, kept_external[3:5]),
                 b"",
-                *map(b, kept_external[5:]),
-                *map(b, ["########################", "# INTERNAL cache entries", "########################", ""]),
+                *map(as_bytes, kept_external[5:]),
+                *map(
+                    as_bytes, ["########################", "# INTERNAL cache entries", "########################", ""]
+                ),
                 b"//ADVANCED property for variable: FETCHCONTENT_SOURCE_DIR_TASK",
                 b"FETCHCONTENT_SOURCE_DIR_TASK-ADVANCED:INTERNAL=1",
                 b"",
