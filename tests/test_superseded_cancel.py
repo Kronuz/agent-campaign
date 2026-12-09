@@ -365,13 +365,16 @@ class Superseded(CampaignCase):
         self.worker_ticked()
         self.assert_queued(*jobs)
 
-    def test_a_tasks_job_is_kept_when_the_quests_head_moves(self) -> None:
-        """A task's job is judged on the task's own line."""
+    def test_a_tasks_job_is_judged_at_its_tasks_head(self) -> None:
+        """A task's job is judged on the task's own line: kept when the quest's head moves, cancelled
+        when the task's head moves past its code."""
         self.ok(self.home, "start", "fix", "--task", "lib", "--files", "lib/**")
         task = self.queued("--task", "lib", "--", "true task job", cwd="fix--lib")
         self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2")
         self.worker_ticked()
         self.assert_queued(task)
+        t2 = self.commit(self.wt("fix--lib"), {"lib/util.py": "X = 3\n"}, "the task's round 2")
+        self.assert_cancelled(task, f"fix's head moved to {t2[:12]}")
 
     def test_a_tagged_run_at_mains_code_is_kept(self) -> None:
         """A reference at main's code, tagged for a criterion, with the quest's code by ref, asked for
