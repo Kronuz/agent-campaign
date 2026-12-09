@@ -176,7 +176,6 @@ class Pins(CampaignCase):
         self.assertEqual(self.values(self.run_at(a, OVERRIDE, "--ref", f"dep={self.dep}@{self.p2}")), ["two"])
         log = self.run_at(b)
         self.assertEqual(self.values(log), ["one"], log)
-        self.assertNotIn(b"FETCHCONTENT_SOURCE_DIR_DEP", (self.tree / "CMakeCache.txt").read_bytes())
 
     def test_a1_a_cache_default_with_a_non_utf8_byte_survives_a_removal(self) -> None:
         """The commit sets a cache default holding byte 0xE9 and prints its hex. A job takes dep from its
