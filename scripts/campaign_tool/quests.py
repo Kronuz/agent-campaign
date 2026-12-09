@@ -346,6 +346,8 @@ def cmd_set(a: argparse.Namespace) -> int:
                 if value not in SET_STATUS.get(p["status"], ()):
                     die(f"{a.id}: {p['status']} cannot become {value} by set (start and land do that)")
                 if was == "blocked" and value in ("active", "review"):
+                    if not p.get("branch"):
+                        die(f"{a.id} never started: `campaign start {a.id}` resumes it")
                     off_release(c, a.id, a.off_release)
                     resumed = True
                 p["status"] = value
@@ -558,6 +560,8 @@ def cmd_start(a: argparse.Namespace) -> int:
             }
         else:
             p.update(branch=branch, worktree=rel, base=base, status="active", **journal)
+            for key in ("until", "parked", "question"):
+                p.pop(key, None)
             if a.force:
                 p["reason"] = f"started by force: {a.force}"
         p["updated"] = stamp()
