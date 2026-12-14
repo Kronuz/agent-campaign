@@ -533,7 +533,8 @@ YIELD_SECONDS = 2 * 3600.0  # a full batch's yield starts light work expected to
 
 def batch_of(jobs: list[Json]) -> Json:
     """The newest heavy job's batch ({"since", "jobs"}) while one drain still serves it: the job runs,
-    or no light job started after it ended. {} once light work was readmitted, or with no heavy job."""
+    or no light job started after it ended. {} once light work was readmitted, or with no heavy job.
+    A heavy job's build (`phases`' view with "job") is that job's own phase, never light work readmitted."""
     heavy = [j for j in jobs if j["spec"].get("level") in HEAVY and j["state"].get("batch")]
     if not heavy:
         return {}
@@ -541,7 +542,10 @@ def batch_of(jobs: list[Json]) -> Json:
     ended = float(last["state"].get("ended") or 0)
     if last["state"].get("state") == "running" or not ended:
         return dict(last["state"]["batch"])
-    readmitted = any(j["spec"].get("level") == "light" and float(j["state"].get("claimed") or 0) > ended for j in jobs)
+    readmitted = any(
+        j["spec"].get("level") == "light" and "job" not in j and float(j["state"].get("claimed") or 0) > ended
+        for j in jobs
+    )
     return {} if readmitted else dict(last["state"]["batch"])
 
 
