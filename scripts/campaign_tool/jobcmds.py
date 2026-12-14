@@ -65,7 +65,7 @@ from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
 from .reuse import raced, submit
 from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
-from .runner import ensure_worker, reap, spawn
+from .runner import ensure_worker, reap, slot_claim, spawn
 from .state import campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
@@ -315,11 +315,21 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         print(said, file=sys.stderr)
     if a.sync:
         job = resolve_job(jid)
-        if job["state"].get("state") == "queued" and claim(job):
-            spawn(["_run", str(job["dir"])], job["dir"] / "runner.log").wait()
+        if job["state"].get("state") == "queued":
+            if slot_claim(job):
+                spawn(["_run", str(job["dir"])], job["dir"] / "runner.log").wait()
+            else:
+                print(f"{jid}: {unclaimed(job)}", file=sys.stderr)
         return wait_for([jid], any_one=False, timeout=0)
     ensure_worker()
     return 0
+
+
+def unclaimed(job: Json) -> str:
+    """Why `slot_claim` left JOB to the worker: still queued, its slot is held; else the worker took it."""
+    if load_job(job["dir"])["state"].get("state") == "queued":
+        return f"another job holds its build slot {slot_of(job['spec'])}; the worker starts it after"
+    return "the worker started it first"
 
 
 def given_up(job: Json) -> bool:

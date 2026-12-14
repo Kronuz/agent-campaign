@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import math
 import os
 import re
 import secrets
@@ -52,6 +53,7 @@ from .jobs import (
     attempt_dir,
     awaited,
     campaign_env,
+    claim,
     fails_without_miss,
     fails_without_shown,
     finish,
@@ -270,12 +272,38 @@ def slot_idle(slot: Path) -> bool:
     return fh is not None
 
 
-def slot_lock(slot: Path, beat: Path) -> None:
-    """Holds SLOT's lock until this runner releases it or dies: one job builds in a slot at a time."""
+def slot_lock(slot: Path, beat: Path, cancel: Path | None = None, limit: float = math.inf) -> str:
+    """Holds SLOT's lock until this runner releases it or dies: one job builds in a slot at a time. Waits
+    touching BEAT, until CANCEL exists or LIMIT: "" once held, else "cancelled" or "timeout", holding
+    nothing."""
     while (fh := slot_lock_try(slot)) is None:
+        if cancel is not None and cancel.exists():
+            return "cancelled"
+        if time.time() > limit:
+            return "timeout"
         beat.touch()
         time.sleep(0.5)
     _slot_locks[slot.name] = fh
+    return ""
+
+
+def held_slots(jobs: Iterable[Json]) -> set[str]:
+    """The build slots JOBS hold: a running job holds its slot from its claim to its end, a built drain
+    while it waits for its hold."""
+    return {slot_of(j["spec"]) for j in jobs if j["state"].get("state") == "running"} - {""}
+
+
+def slot_claim(job: Json) -> bool:
+    """Claims queued JOB unless a running job holds its build slot (`held_slots`): the one way the worker
+    and `--sync` start a job. The check and the claim are one step under the store's claims lock."""
+    slot = slot_of(job["spec"])
+    if not slot:
+        return claim(job)
+    with open(jobs_dir() / ".slot-claims.lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        if slot in held_slots(j for j in all_jobs() if j["id"] != job["id"]):
+            return False
+        return claim(job)
 
 
 @contextlib.contextmanager
@@ -337,11 +365,9 @@ def reset(tree: Path, commit: str) -> str:
 def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
     """The job's sources at its exact commits; the agent's own worktree is never used. A slot that is
     not a work tree git knows, or whose reset fails, is made again (SAY names why), its stamp with it.
-    The runner beats through it from the slot's lock on (slot_lock beats while it waits)."""
+    The runner holds the slot's lock (`slot_lock`) and beats through it."""
     beat = d / "heartbeat"
     slot = jobs_dir() / "slots" / spec["slot"] if spec.get("commit") and spec.get("slot") else None
-    if slot:
-        slot_lock(slot, beat)
     with beating(beat):
         if not spec.get("commit"):
             checkout_refs(spec, d)
@@ -700,6 +726,11 @@ def cmd_run(a: argparse.Namespace) -> int:
     if (d / "cancel").exists():
         finish(job, -1, "cancelled", fence=me)
         return 0
+    wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
+    slot = jobs_dir() / "slots" / spec["slot"] if slot_of(spec) else None
+    if slot and (why := slot_lock(slot, beat, d / "cancel", time.time() + wait_max)):
+        finish(job, -1, why, fence=me)  # it holds nothing: the slot and its lock stay the holder's
+        return 0
     try:
         with open(ad / "log", "a") as note:
             cwd = prepare(spec, d, lambda x: print(x, file=note, flush=True))
@@ -774,7 +805,6 @@ def cmd_run(a: argparse.Namespace) -> int:
             with contextlib.suppress(CampaignError, OSError):
                 drop_quest_slot(spec)
             return 0
-    wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
     if gated:
         why = admitted(job, wait_max)
         if why:
@@ -817,7 +847,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             "--",
             *argv,
         ]
-    limit = time.time() + 60 * spec["minutes"] + float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
+    limit = time.time() + 60 * spec["minutes"] + wait_max
     began = ad / "began" if spec["level"] == "none" else None
     ended = ad / "ended" if traced else None
     code, cancelled, timed_out = attend(

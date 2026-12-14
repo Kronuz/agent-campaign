@@ -97,8 +97,11 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   everything the command executes: a binary the job builds, by its sources.
 - **Slots.** `--slot NAME` reuses one checkout per name for incremental builds; its tracked files
   are verified clean at the job's commit before every run (build outputs stay), and one job uses it
-  at a time: the worker skips a job whose slot is held, in any campaign; the runner holds the slot's
-  lock (`NAME.lock`, an `flock` the kernel drops when the runner dies). `campaign verify` and every
+  at a time: a job starts, from the worker or `--sync`, only while no running job names its slot
+  (a built drain keeps its slot while it waits for its hold), in any campaign; the runner holds the
+  slot's lock (`NAME.lock`, an `flock` the kernel drops when the runner dies). A runner that finds
+  the lock held by something outside the job records waits for it until the job's cancel or
+  `CAMPAIGN_WAIT_MAX` (24 h), then ends `cancelled` or `timeout`, exit -1, holding nothing. `campaign verify` and every
   `job submit --quest` job use the quest's slot (`<campaign>-<quest>`, `@<repo>` in another
   repository) but for critical quests, `--slot`, `--fresh` and `--keep`: a job waits for it, so it
   finds the quest's build, and a drain waiting for it blocks no one. Landing removes the quest's slots. A slot
@@ -194,7 +197,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
 | An old runner wakes after its attempt was replaced | It no longer owns the attempt and writes nothing |
 | Dependency (`--after`) failed | `skipped` |
 | Disk below 5 GiB | `quiet` admits nothing until space is freed |
-| No worker can run | `--sync` runs the job in the foreground through the same runner and records the same result |
+| No worker can run | `--sync` runs the job in the foreground through the same runner and records the same result; a job whose slot another running job holds stays queued for the worker, and `--sync` waits for it |
+| A runner waits for its slot's lock | It ends at the job's cancel (`cancelled`) or `CAMPAIGN_WAIT_MAX` (`timeout`), exit -1, its command not run and the holder's lock and slot untouched |
+| A running job is past its `--minutes` and its runner has no child process | `status` and `brief` print a line naming the job and its runner's pid: it waits on nothing it started (`campaign job cancel JOB`) |
 | A job's state file is corrupt | it counts as finished (`corrupt`), never as evidence |
 
 Retries are off by default (a command may not be safe twice); `campaign verify`'s checks retry once.

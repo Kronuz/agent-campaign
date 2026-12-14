@@ -25,14 +25,18 @@ from .alarm import watch_calls
 from .core import (
     ENTRY,
     HEAVY,
+    HOST,
     LIGHT_RUN,
     SHORT_RUN,
+    STALE,
     TERMINAL,
     CampaignError,
     Json,
     atomic_write,
     jobs_dir,
+    mtime,
     plural,
+    same_boot,
     section,
     sh,
     stamp,
@@ -57,7 +61,7 @@ from .jobs import _jobs, all_jobs, askers, claim, finish, guards, load_job, slot
 from .journals import journal_text
 from .repo import ancestor, code_tree, same_repo
 from .reuse import placed_at, replaces, what_stem
-from .runner import admit, reap, spawn, worker_alive
+from .runner import admit, held_slots, reap, slot_claim, spawn, worker_alive
 from .state import branches
 
 
@@ -317,6 +321,36 @@ def cpu_lines(jobs: list[Json]) -> list[str]:
         if jid in running and u.get("slots", 1) > 1
     ]
     return [f"light jobs over their share: {'; '.join(over)}"] if over else []
+
+
+def childless(jobs: list[Json], now: float) -> list[str]:
+    """A line per job running on this host past its --minutes whose runner beats but has no child
+    process: it waits on nothing it started (a slot's lock it never got), so nothing ends it but the lead."""
+    late = [
+        j
+        for j in jobs
+        if j["state"].get("state") == "running"
+        and j["state"].get("runner")
+        and j["state"].get("started")
+        and j["state"].get("host") == HOST
+        and same_boot(j["state"].get("boot"))
+        and now > float(j["state"]["started"]) + 60 * int(j["spec"].get("minutes") or 0)
+        and now - (mtime(j["dir"] / "heartbeat") or 0.0) < STALE
+    ]
+    if not late:
+        return []
+    parents = {ppid for ppid, _ in proc_table().values()}
+    out: list[str] = []
+    for j in late:
+        pid, minutes = int(j["state"]["runner"]), int(j["spec"].get("minutes") or 0)
+        if pid in parents:
+            continue
+        ran = (now - float(j["state"]["started"])) / 60
+        out.append(
+            f"{j['id']} ({str(j['spec'].get('what', ''))[:40]}) has run {ran:.0f} min, past its --minutes {minutes}, "
+            f"and its runner {pid} has no child process: `campaign job cancel {j['id']}`"
+        )
+    return out
 
 
 def children() -> set[int]:
@@ -596,6 +630,8 @@ def plan(
         )
     ]
     first = slot_dependents(jobs)
+    # a slot is one build directory: one job at a time, a built one keeping it while it waits for its hold
+    busy = held_slots(jobs)
     jobs = phases(jobs)
     charges = charges or {}
     # a drain waits two of its capped lengths for a lull: light work keeps most of the machine
@@ -606,9 +642,6 @@ def plan(
     states = {j["id"]: j["state"].get("state") for j in jobs}
     queued = [j for j in jobs if states[j["id"]] == "queued"]
     running = [j for j in jobs if states[j["id"]] == "running"]
-    # a slot is one build directory: one job at a time, a built one keeping it while it waits for its hold
-    built = [j for j in queued if j["state"].get("phase") == "built"]
-    busy = {slot_of(j["spec"]) for j in running + built} - {""}
     heavy = any(j["spec"].get("level") in HEAVY for j in running)
     # a "none" job takes no hold: it never waits for a light slot, and has its own as many
     # a light job takes the slots it declares or is measured using
@@ -1162,7 +1195,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
             for j in start:
                 if j["state"].get("state") == "running":
                     admit(j)  # built: its runner takes its hold
-                elif claim(j):
+                elif slot_claim(j):
                     runners.add(spawn(["_run", str(j["dir"])], j["dir"] / "runner.log").pid)
             if "stop" in asked:
                 return 0
