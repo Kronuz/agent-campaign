@@ -22,7 +22,7 @@ from .core import CampaignError, Json, atomic_write, die, git, git_ok, jobs_dir,
 from .evidence import JOB_ID, criteria, criteria_evidence
 from .jobs import attempt_dir, load_job
 from .journals import journal_text
-from .repo import ancestor, frozen, has_ref, main_branch, main_checkout, merge_base, rev, toplevel
+from .repo import ancestor, changed, frozen, has_ref, is_meta, main_branch, main_checkout, merge_base, rev, toplevel
 from .reviews import landing_gap_kinds, review_path
 from .state import branches
 
@@ -86,6 +86,19 @@ def answer(text: str, default: Any) -> Any:
         return json.loads(text)
     except ValueError:
         return default
+
+
+def pr_view(slug: str, number: int, fields: str) -> tuple[Json | None, str]:
+    """`gh pr view NUMBER --json FIELDS` and what gh said; None when gh fails or answers anything but
+    an object, as when gh is unavailable."""
+    seen = gh(slug, "pr", "view", str(number), "--json", fields)
+    found = answer(seen.stdout, None) if seen.returncode == 0 else None
+    return (found if isinstance(found, dict) else None), said(seen)
+
+
+def pr_state(pr: Json) -> str:
+    """The PR's state on GitHub (OPEN, CLOSED, MERGED), "" when gh cannot say."""
+    return str((pr_view(pr["repo"], pr["number"], "state")[0] or {}).get("state", ""))
 
 
 def pr_of(c: Campaign, pid: str) -> Json:
@@ -349,27 +362,39 @@ def push_branch(repo: Path, slug: str, branch: str, commit: str) -> None:
         die(f"the push of {branch} at {commit[:12]} to origin failed: {said(pushed)}")
 
 
-def open_pr(c: Campaign, pid: str) -> Json:
-    """The quest's PR, opened as a draft, or the newest unmerged one its branch already has (reopened
-    when closed), recorded in C's state, which the caller saves: never a second PR for one quest."""
-    if pr_of(c, pid):
-        return pr_of(c, pid)
+def open_pr(c: Campaign, pid: str) -> str:
+    """Opens the quest's PR as a draft, or adopts the one its branch already has (the newest open one,
+    else the newest closed one, reopened; never a fork's), and records it in C's state, which the
+    caller saves: never a second PR for one quest. What it did, as a line."""
     p = c.quests[pid]
     repo = c.repo(p)
     slug = github_slug(repo)
     head = rev(repo, p["branch"])
     push_branch(repo, slug, p["branch"], head)
-    listed = gh(slug, "pr", "list", "--head", p["branch"], "--state", "all", "--json", "number,url,state")
+    listed = gh(
+        slug, "pr", "list", "--head", p["branch"], "--state", "all", "--json", "number,url,state,isCrossRepository"
+    )
     found = answer(listed.stdout, None)
     if listed.returncode != 0 or not isinstance(found, list):
         die(f"gh pr list for {pid}: {said(listed)}")
-    kept = [x for x in found if isinstance(x, dict) and isinstance(x.get("number"), int) and x.get("url")]
-    unmerged = sorted((x for x in kept if x.get("state") != "MERGED"), key=lambda x: x["number"])
+    ours = [
+        x
+        for x in found
+        if isinstance(x, dict)
+        and isinstance(x.get("number"), int)
+        and x.get("url")
+        and x.get("isCrossRepository") is False
+        and x.get("state") in ("OPEN", "CLOSED")
+    ]
     body = quest_body(c, pid)
-    if unmerged:
-        number, url = unmerged[-1]["number"], str(unmerged[-1]["url"])
-        if unmerged[-1].get("state") == "CLOSED" and (opened := gh(slug, "pr", "reopen", str(number))).returncode:
-            die(f"PR #{number} of {pid} is closed and did not reopen: {said(opened)}")
+    if ours:
+        pick = max(ours, key=lambda x: (x["state"] == "OPEN", x["number"]))
+        number, url = pick["number"], str(pick["url"])
+        did = f"PR #{number} adopted"
+        if pick["state"] == "CLOSED":
+            if (opened := gh(slug, "pr", "reopen", str(number))).returncode:
+                die(f"PR #{number} of {pid} is closed and did not reopen: {said(opened)}")
+            did = f"closed PR #{number} reopened and adopted"
     else:
         made = gh(
             slug,
@@ -390,10 +415,11 @@ def open_pr(c: Campaign, pid: str) -> Json:
         if made.returncode != 0 or not m:
             die(f"gh pr create for {pid}: {said(made)}")
         number, url = int(m[1]), m[0]
+        did = f"draft PR #{number} opened"
         atomic_write(cache_path(slug, number), f"{title_of(c, pid)}\n{body}")
     c.state.setdefault("pull_requests", {})[pid] = {"number": number, "url": url, "repo": slug}
     write_body(c, pid, slug, number, body)  # an adopted PR gets this body; a new one has it
-    return pr_of(c, pid)
+    return did
 
 
 def wants_pr(c: Campaign, pid: str) -> str:
@@ -433,7 +459,7 @@ def sync_prs(cwd: Path, only: list[str] | None = None) -> list[str]:
         with writing() as w:
             for pid in opening:
                 if wants_pr(w, pid) and not pr_of(w, pid):
-                    done.append(f"{pid}: draft PR #{open_pr(w, pid)['number']} opened")
+                    done.append(f"{pid}: {open_pr(w, pid)}")
             w.save("campaign: open PRs for " + ", ".join(opening))
     return done
 
@@ -482,11 +508,10 @@ def pr_landing(c: Campaign, pid: str) -> bool:
 
 def landing_pr(c: Campaign, pid: str) -> Json:
     """The PR a whole landing merges, opened and recorded now if the quest has none."""
-    if pr_of(c, pid):
-        return pr_of(c, pid)
-    pr = open_pr(c, pid)
-    c.save(f"campaign: open PR #{pr['number']} for {pid}")  # recorded even when the landing then stops
-    return pr
+    if not pr_of(c, pid):
+        print(f"{pid}: {open_pr(c, pid)}")
+        c.save(f"campaign: open PR #{pr_of(c, pid)['number']} for {pid}")  # kept even when the landing stops
+    return pr_of(c, pid)
 
 
 def fetch_main(checkout: Path, slug: str) -> str:
@@ -512,49 +537,79 @@ def merge_of(checkout: Path, tip: str, target: str) -> str:
     return ""
 
 
-def merged_pr(c: Campaign, pid: str, target: str) -> bool:
-    """Whether the quest's PR is merged on GitHub and origin's main holds TARGET through its merge."""
+def merged_pr(c: Campaign, pid: str, target: str) -> str:
+    """The merge of the quest's PR when GitHub says it is merged and origin's main holds TARGET through
+    it (fetched into the main checkout's origin/main), else ""."""
     pr = pr_of(c, pid)
-    if not pr:
-        return False
-    view = gh(pr["repo"], "pr", "view", str(pr["number"]), "--json", "state")
-    if view.returncode != 0 or answer(view.stdout, {}).get("state") != "MERGED":
-        return False
+    if not pr or pr_state(pr) != "MERGED":
+        return ""
     checkout = main_checkout(c.repo(c.quests[pid]))
     tip = fetch_main(checkout, pr["repo"])
-    return bool(tip) and bool(merge_of(checkout, tip, target))
+    return merge_of(checkout, tip, target) if tip else ""
+
+
+def merge_origin(where: Path) -> None:
+    """Merges WHERE's fetched origin/main into its main, a fast-forward when it can; dies with the merge
+    aborted when git cannot."""
+    main = main_branch(where)
+    merged = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(where),
+            "merge",
+            "-q",
+            "--no-edit",
+            "-m",
+            f"campaign: merge origin's {main}",
+            f"refs/remotes/origin/{main}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if merged.returncode != 0:
+        git(where, "merge", "--abort", check=False)
+        die(f"merging origin's {main} into {where} failed: {merged.stderr.strip()}; nothing landed")
 
 
 def follow_merged_pr(c: Campaign, pid: str, target: str) -> str:
-    """The one path from a merged PR to main: when the quest's PR is merged and origin's main holds
-    TARGET through its merge, fast-forwards the main checkout to origin's main and returns the merge;
-    "" otherwise. `land` (on a rerun, or right after GitHub merged) and the interrupted-landing
-    recovery both call it."""
-    pr = pr_of(c, pid)
-    if not pr or not merged_pr(c, pid, target):
+    """The one path from a merged PR to main: when `merged_pr` finds the merge, brings it into the main
+    checkout's main and returns it; "" otherwise. A main that holds it already is followed; one that
+    lacks it takes origin's main (`merge_origin`) when its own commits change only campaign files.
+    `land` (on a rerun, or right after GitHub merged) and the interrupted-landing recovery call it."""
+    merge = merged_pr(c, pid, target)
+    if not merge:
         return ""
     checkout = main_checkout(c.repo(c.quests[pid]))
-    tip = rev(checkout, f"refs/remotes/origin/{main_branch(checkout)}")
-    if not ancestor(checkout, rev(checkout, "HEAD"), tip):
+    main = main_branch(checkout)
+    head = rev(checkout, main)
+    if ancestor(checkout, merge, head):
+        return merge
+    tip = rev(checkout, f"refs/remotes/origin/{main}")
+    if git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != main:
         return ""
-    done = subprocess.run(["git", "-C", str(checkout), "merge", "-q", "--ff-only", tip], capture_output=True, text=True)
-    return merge_of(checkout, tip, target) if done.returncode == 0 else ""
+    if not all(map(is_meta, changed(checkout, merge_base(checkout, head, tip), head))):
+        return ""  # main has code origin lacks: a person merges it
+    try:
+        merge_origin(checkout)
+    except CampaignError:
+        return ""
+    return merge
 
 
 def merge_pr(c: Campaign, pid: str, pr: Json, target: str, message: str) -> str:
     """Lands TARGET by merging the quest's PR on GitHub with a merge commit that takes exactly TARGET onto
-    the main it pushed and checked, then fast-forwards the main checkout to it (`follow_merged_pr`); the
-    merge commit. A failed push or merge, or origin's main moving after the push, refuses with nothing
-    landed; the caller resets main and records nothing."""
+    the main it pushed and checked, then brings it into the main checkout (`follow_merged_pr`); the merge
+    commit. A failed push or merge, or origin's main moving after the push, refuses with nothing landed
+    and main where it was."""
     p = c.quests[pid]
     repo = c.repo(p)
     checkout = main_checkout(repo)
     slug, number = pr["repo"], pr["number"]
     main = main_branch(checkout)
-    view = gh(slug, "pr", "view", str(number), "--json", "state,isDraft")
-    if view.returncode != 0:
-        die(f"gh pr view {number}: {said(view)}; nothing landed")
-    seen = answer(view.stdout, {})
+    seen, why = pr_view(slug, number, "state,isDraft")
+    if seen is None:
+        die(f"gh pr view {number}: {why}; nothing landed")
     if seen.get("state") == "MERGED":
         die(
             f"PR #{number} of {pid} was merged on GitHub, but origin's {main} does not hold {target[:12]}; nothing landed"
@@ -581,10 +636,8 @@ def merge_pr(c: Campaign, pid: str, pr: Json, target: str, message: str) -> str:
     merged = gh(
         slug, "pr", "merge", str(number), "--merge", "--match-head-commit", target, "--subject", message, "--body", ""
     )
-    if merged.returncode != 0:
-        again = gh(slug, "pr", "view", str(number), "--json", "state")
-        if answer(again.stdout, {}).get("state") != "MERGED":
-            die(f"GitHub did not merge PR #{number}: {said(merged)}; nothing landed")
+    if merged.returncode != 0 and pr_state(pr) != "MERGED":
+        die(f"GitHub did not merge PR #{number}: {said(merged)}; nothing landed")
     landed = follow_merged_pr(c, pid, target)
     if not landed:
         die(

@@ -21,9 +21,10 @@ JOB_ID = re.compile(r"\b\d{6}-\d{6}-[0-9a-f]{6}\b")
 # A stand-in for gh: PRs live in gh.json beside it, every call is logged to gh.log, and `pr merge`
 # merges the head into the bare origin with a merge commit, as GitHub does. Marker files beside
 # gh.json change it: gh-merge-fails refuses the merge, gh-unauth refuses every `pr` call,
-# gh-list-garbage answers `pr list` with `[{}]`, gh-ready-moves and gh-ready-main-moves push to the
-# PR's branch or origin's main during `pr ready`, and after a merge gh-break-fetch takes origin away
-# and gh-kill-land kills the landing.
+# gh-list-garbage answers `pr list` with `[{}]`, gh-view-garbage answers `pr view` with `[]`,
+# gh-ready-moves and gh-ready-main-moves push to the PR's branch or origin's main during `pr ready`,
+# gh-merge-main-moves pushes to origin's main inside `pr merge`, and after a merge gh-break-fetch
+# takes origin away and gh-kill-land kills the landing. A PR with "cross" is a fork's.
 FAKE_GH = r"""
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
@@ -61,10 +62,16 @@ if args[:2] == ["auth", "token"]:
     sys.exit(1)
 if (root / "gh-unauth").exists() and args[:1] == ["pr"]:
     sys.exit("To get started with GitHub CLI, please run:  gh auth login")
+if args[:2] == ["pr", "merge"] and (root / "gh-merge-main-moves").exists():
+    (root / "gh-merge-main-moves").unlink()
+    late_commit("main", "other.py")
 if (root / "gh-list-garbage").exists() and args[:2] == ["pr", "list"]:
     print(json.dumps([{}]))
+elif (root / "gh-view-garbage").exists() and args[:2] == ["pr", "view"]:
+    print(json.dumps([]))
 elif args[:2] == ["pr", "list"]:
-    print(json.dumps([{"number": p["number"], "url": p["url"], "state": p["state"]} for p in data["prs"]
+    print(json.dumps([{"number": p["number"], "url": p["url"], "state": p["state"],
+                       "isCrossRepository": p.get("cross", False)} for p in data["prs"]
                       if p["head"] == flag("--head") and flag("--state", "open") in ("all", p["state"].lower())]))
 elif args[:2] == ["pr", "create"]:
     assert "--draft" in args, "a PR opens as a draft"
@@ -116,6 +123,29 @@ elif args[:2] == ["pr", "merge"]:
         os.kill(os.getppid(), signal.SIGKILL)  # the landing dies right after GitHub merged
 else:
     print("[]")
+"""
+
+# A stand-in for git, first on PATH: runs the real one, except that git-kill beside gh.json
+# ({"at": REGEX, "after": BOOL}) kills the campaign process (its parent) once, at the first call whose
+# arguments match, before or after running it; git-kills.log names the call.
+FAKE_GIT = r"""
+import json, os, re, signal, subprocess, sys
+from pathlib import Path
+root = Path(__file__).resolve().parent.parent
+mine = Path(__file__).resolve().parent
+real = next(str(Path(d) / "git") for d in os.environ["PATH"].split(os.pathsep)
+            if d and Path(d).resolve() != mine and (Path(d) / "git").exists())
+args = sys.argv[1:]
+marker = root / "git-kill"
+spec = json.loads(marker.read_text()) if marker.exists() else None
+if spec is None or not re.search(spec["at"], " ".join(args)):
+    os.execv(real, ["git", *args])
+marker.unlink()
+code = subprocess.run([real, *args]).returncode if spec["after"] else 1
+with open(root / "git-kills.log", "a") as log:
+    log.write(" ".join(args) + "\n")
+os.kill(os.getppid(), signal.SIGKILL)
+sys.exit(code)
 """
 
 
@@ -189,7 +219,7 @@ class QuestPRs(CampaignCase):
         del state["pull_requests"]
         (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-qam", "lose the PR record")
-        self.assertIn("feat: draft PR #1 opened", self.ok(self.home, "pr", "feat").out)
+        self.assertIn("feat: PR #1 adopted", self.ok(self.home, "pr", "feat").out)
         self.assertEqual(self.state()["pull_requests"]["feat"]["number"], 1)
         self.assertEqual(len(self.prs()), 1)
         self.assertEqual(len(self.calls("pr", "create")), 1)
@@ -361,6 +391,7 @@ class QuestPRs(CampaignCase):
         self.assertNotIn("main never moved", r.text)
         self.landed_as_pr(head)
         self.assertEqual(self.git(self.home, "rev-parse", "main^"), self.origin_main())  # then its record
+        self.assertTrue(self.prs()[0]["body"].startswith("🎉 Landed as"), self.prs()[0]["body"][:200])  # N9
 
     def test_c2_a_lost_record_reopens_the_closed_pr_never_a_second(self) -> None:
         self.landable("feat")
@@ -372,7 +403,7 @@ class QuestPRs(CampaignCase):
         del state["pull_requests"]
         (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-qam", "lose the PR record")
-        self.assertIn("feat: draft PR #1 opened", self.ok(self.home, "pr", "feat").out)
+        self.assertIn("feat: closed PR #1 reopened and adopted", self.ok(self.home, "pr", "feat").out)
         self.assertEqual([(p["number"], p["state"]) for p in self.prs()], [(1, "OPEN")])
         self.assertEqual(self.state()["pull_requests"]["feat"]["number"], 1)
 
@@ -498,3 +529,158 @@ class QuestPRs(CampaignCase):
         self.ok(self.home, "land", "feat")
         self.assertFalse((self.root / "gh.log").exists())
         self.assertEqual(self.origin_main(), origin)
+
+    # Round 3: the review's second probes (quest-prs-correctness), as tests
+
+    def kill_git_at(self, at: str, *, after: bool = False) -> None:
+        """The next git call matching AT kills the command running it, before or after the call."""
+        g = self.root / "bin" / "git"
+        g.write_text(f"#!{sys.executable}\n{FAKE_GIT}")
+        g.chmod(0o755)
+        (self.root / "git-kill").write_text(json.dumps({"at": at, "after": after}))
+
+    def killed(self) -> str:
+        """The git call that killed the command, once it did."""
+        self.assertFalse((self.root / "git-kill").exists(), "the command never reached its kill point")
+        return (self.root / "git-kills.log").read_text()
+
+    def intent(self) -> dict[str, Any]:
+        found: dict[str, Any] = json.loads((self.home / ".campaign/demo/state.json").read_text())["landing"]
+        return found
+
+    def lose_pr_record(self) -> None:
+        state = self.state()
+        del state["pull_requests"]
+        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.home, "commit", "-qam", "lose the PR record")
+
+    def test_c5_a_landing_killed_at_its_check_merge_records_nothing_and_a_rerun_lands_once(self) -> None:
+        _, head = self.landable("feat")
+        self.kill_git_at(r"merge-tree|rev-parse HEAD\^\{tree\}")  # the check merge, before GitHub is asked
+        self.run_cli(self.home, "land", "feat")
+        self.killed()
+        self.assertEqual(self.intent()["pr"], 1)
+        self.assertFalse(self.contains(self.home, head, "main"), "main took the quest before GitHub merged it")
+        r = self.ok(self.home, "config", "disk_warn=50")  # the next writer clears it
+        self.assertIn("it stopped before GitHub merged PR #1, and main is unchanged", r.err)  # N10
+        self.assertEqual((self.quest("feat")["status"], self.quest("feat")["landed"]), ("review", []))
+        self.assertFalse(self.contains(self.home, head, "main"))
+        self.assertFalse(self.contains(self.origin, head, "refs/heads/main"))
+        self.assertEqual(self.prs()[0]["state"], "OPEN")
+        self.ok(self.home, "land", "feat")
+        self.landed_as_pr(head)
+
+    def test_c5_the_recovery_never_records_a_pr_landing_from_local_main(self) -> None:
+        _, head = self.landable("feat")
+        before = self.git(self.home, "rev-parse", "main")
+        self.git(self.home, "merge", "-q", "--no-ff", "-m", "local only", head)  # main holds it; GitHub never merged
+        state = self.state()
+        state["landing"] = {"id": "feat", "target": head, "final": True, "mode": "merge", "from": before, "pr": 1}
+        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        r = self.ok(self.home, "config", "disk_warn=50")
+        self.assertIn("cleared an interrupted landing of feat", r.err)
+        self.assertEqual((self.quest("feat")["status"], self.quest("feat")["landed"]), ("review", []))
+
+    def test_p3_a_landing_killed_before_pushing_main_lands_once_on_the_rerun(self) -> None:
+        _, head = self.landable("feat")
+        self.kill_git_at(r"push -q origin main$")
+        self.run_cli(self.home, "land", "feat")
+        self.killed()
+        r = self.ok(self.home, "land", "feat")
+        self.assertIn("it stopped before GitHub merged PR #1", r.err)
+        self.landed_as_pr(head)
+
+    def test_p4_a_landing_killed_after_main_took_the_merge_is_completed_once(self) -> None:
+        _, head = self.landable("feat")
+        self.kill_git_at(r"\bmerge\b.*refs/remotes/origin/main$", after=True)
+        self.run_cli(self.home, "land", "feat")
+        self.killed()
+        self.assertEqual(self.git(self.home, "rev-parse", "main"), self.origin_main())
+        r = self.run_cli(self.home, "land", "feat")  # its writer completes it; then land finds it landed (R8)
+        self.assertIn("completed the interrupted landing of feat", r.text)
+        self.landed_as_pr(head)
+
+    def broken_follow(self) -> str:
+        """GitHub merged the PR, main could not follow, and a campaign write then moved the home's main."""
+        _, head = self.landable("feat")
+        (self.root / "gh-break-fetch").touch()
+        self.fails(self.home, "land", "feat", match="PR #1 merged on GitHub")
+        (self.root / "gh-break-fetch").unlink()
+        os.rename(f"{self.origin}.gone", self.origin)
+        self.ok(self.home, "config", "disk_warn=50")
+        return head
+
+    def test_c6_a_rerun_after_a_campaign_write_records_the_merged_pr(self) -> None:
+        head = self.broken_follow()
+        r = self.ok(self.home, "land", "feat")
+        self.assertIn(f"feat: landed {head[:12]}", r.out)
+        self.landed_as_pr(head)
+        self.assertTrue(self.contains(self.home, self.origin_main(), "main"))
+
+    def test_c6_a_rerun_after_merging_origins_main_by_hand_records_it(self) -> None:
+        head = self.broken_follow()
+        self.git(self.home, "fetch", "-q", "origin")
+        self.git(self.home, "merge", "-q", "--no-edit", "origin/main")
+        self.ok(self.home, "land", "feat")
+        self.landed_as_pr(head)
+
+    def test_c7_a_pr_merged_by_hand_past_the_gate_lands_only_with_a_reason(self) -> None:
+        wt = self.started("feat", files="lib/**")
+        head = self.commit(wt, {"lib/util.py": "X = 2\n"})  # no checks ran: the gate is unmet
+        self.ok(self.home, "set", "feat", "status=review")
+        self.git(self.home, "push", "-q", "origin", "main")
+        for args in (
+            ["pr", "ready", "1"],
+            ["pr", "merge", "1", "--merge", "--match-head-commit", head, "--subject", "by hand"],
+        ):
+            subprocess.run(["gh", *args, "--repo", "Kronuz/demo"], env=self.env, check=True, capture_output=True)
+        r = self.fails(self.home, "land", "feat", match="cannot land yet")
+        self.assertIn("`campaign land feat --reason WHY` records it", r.text)
+        self.assertNotIn("feat: landed", r.text)
+        self.assertEqual((self.quest("feat")["status"], self.quest("feat")["landed"]), ("review", []))
+        r = self.ok(self.home, "land", "feat", "--reason", "merged by hand for a hotfix")
+        self.assertIn("never verified: check", r.out)
+        record = self.quest("feat")["landed"][-1]
+        self.assertEqual((record["tested"], record["pr"], record["reason"]), (head, 1, "merged by hand for a hotfix"))
+        self.assertTrue(record["unverified"] and record["unverified"][0].startswith("check"), record)
+        self.assertEqual(self.quest("feat")["status"], "landed")
+
+    def test_n6_origin_main_moving_inside_the_merge_is_marked_in_the_record(self) -> None:
+        _, head = self.landable("feat")
+        before = self.git(self.home, "rev-parse", "main")
+        (self.root / "gh-merge-main-moves").touch()
+        r = self.ok(self.home, "land", "feat")
+        record = self.quest("feat")["landed"][-1]
+        onto = self.git(self.origin, "log", "-1", "--format=%P", record["commit"]).split()[0]
+        self.assertNotEqual(onto, before)
+        self.assertEqual(record["merge_differs"], onto)
+        self.assertIn(f"merged onto {onto[:12]}, not the main it checked", r.err)
+        self.landed_as_pr(head)
+
+    def test_n7_n8_adoption_prefers_an_open_pr_and_never_takes_a_forks(self) -> None:
+        self.landable("feat")
+        data = json.loads((self.root / "gh.json").read_text())
+        first = data["prs"][0]
+        for n, extra in ((2, {"state": "CLOSED"}), (3, {"state": "MERGED"}), (4, {"cross": True})):
+            data["prs"].append({**first, "number": n, "url": first["url"][:-1] + str(n), "body": "theirs", **extra})
+        (self.root / "gh.json").write_text(json.dumps(data))
+        self.lose_pr_record()
+        self.assertIn("feat: PR #1 adopted", self.ok(self.home, "pr", "feat").out)
+        self.assertEqual(self.state()["pull_requests"]["feat"]["number"], 1)
+        self.assertEqual([p["state"] for p in self.prs()], ["OPEN", "CLOSED", "MERGED", "OPEN"])
+        self.assertEqual(self.prs()[3]["body"], "theirs")
+        self.assertFalse([c for c in self.calls("pr") if c[:3] in (["pr", "edit", "4"], ["pr", "reopen", "2"])])
+
+    def test_n12_gh_answering_no_object_never_wedges_a_writer(self) -> None:
+        _, head = self.landable("feat")
+        (self.root / "gh-kill-land").touch()
+        self.run_cli(self.home, "land", "feat")
+        (self.root / "gh-kill-land").unlink()
+        (self.root / "gh-view-garbage").touch()
+        r = self.ok(self.home, "config", "disk_warn=50")
+        self.assertNotIn("Traceback", r.text)
+        self.assertIn("gh cannot say whether PR #1 merged", r.err)
+        self.assertNotIn("landing", self.state())
+        (self.root / "gh-view-garbage").unlink()
+        self.ok(self.home, "land", "feat")
+        self.landed_as_pr(head)
