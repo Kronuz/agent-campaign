@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import math
 import os
 import re
 import secrets
@@ -271,13 +272,12 @@ def slot_idle(slot: Path) -> bool:
     return fh is not None
 
 
-def slot_lock(slot: Path, d: Path, limit: float) -> str:
-    """Holds SLOT's lock for job D's runner until it releases it or dies: one job builds in a slot at a
-    time. Waits beating, until D's cancel or LIMIT: "" once held, else "cancelled" or "timeout", holding
+def slot_lock(slot: Path, beat: Path, cancel: Path | None = None, limit: float = math.inf) -> str:
+    """Holds SLOT's lock until this runner releases it or dies: one job builds in a slot at a time. Waits
+    touching BEAT, until CANCEL exists or LIMIT: "" once held, else "cancelled" or "timeout", holding
     nothing."""
-    beat = d / "heartbeat"
     while (fh := slot_lock_try(slot)) is None:
-        if (d / "cancel").exists():
+        if cancel is not None and cancel.exists():
             return "cancelled"
         if time.time() > limit:
             return "timeout"
@@ -727,7 +727,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         finish(job, -1, "cancelled", fence=me)
         return 0
     wait_max = float(os.environ.get("CAMPAIGN_WAIT_MAX", str(24 * 3600)))
-    if slot_of(spec) and (why := slot_lock(jobs_dir() / "slots" / spec["slot"], d, time.time() + wait_max)):
+    slot = jobs_dir() / "slots" / spec["slot"] if slot_of(spec) else None
+    if slot and (why := slot_lock(slot, beat, d / "cancel", time.time() + wait_max)):
         finish(job, -1, why, fence=me)  # it holds nothing: the slot and its lock stay the holder's
         return 0
     try:
