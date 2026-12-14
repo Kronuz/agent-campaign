@@ -92,7 +92,7 @@ def wake_lead(c: Campaign, whom: str, nid: str, text: str, by: str, *, shown: bo
         return f"no lead of {c.name} recorded in cmux"
     if shown and surface == os.environ.get("CMUX_SURFACE_ID"):
         return ""
-    body = f"campaign {c.name}: {nid} for {whom}, from {by}: {text} (close or answer it by that id)"
+    body = f"campaign {c.name}: {nid} for {whom}, from {by}: {text} (close or answer it with `campaign message`, never a cmux reply: that reaches whichever session ran the command)"
     try:
         done = subprocess.run(
             ["cmux", "agent", "message", surface, "--from", by or "campaign", "--", body],
