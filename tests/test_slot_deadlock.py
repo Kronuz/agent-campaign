@@ -269,7 +269,7 @@ class SlotDeadlock(CampaignCase):
         busy = self.record("261214-000001-bbbbbb", "running", slot="", claimed=now - 60, started=now - 60)
         light = self.record("261214-000002-cccccc", "queued")
         other = self.record("261214-000003-dddddd", "queued", slot="t")
-        with self.jobs_env():
+        with self.jobs_env(), mock.patch.dict(os.environ, {"CAMPAIGN_LIGHT_JOBS": "4"}):  # any host's CPUs
             started = {j["id"] for j in self.module.plan([drain, busy, light, other], now, {})[0]}
             self.assertNotIn(light["id"], started)
             self.assertIn(other["id"], started)
