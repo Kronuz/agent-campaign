@@ -122,10 +122,12 @@ class Batch(unittest.TestCase):
 
     def test_a1_light_work_starts_after_the_batch_jobs_th_built_drain(self) -> None:
         """A1: BATCH_JOBS+1 built drains, overdue and back to back (60 s builds, 2-minute runs, so the jobs
-        cap fills first), and a light job queued before any of them took its hold. It starts after the
-        BATCH_JOBS-th drain ends and before the next one takes its hold; the drains before it are one batch."""
+        cap fills first), and a 10-minute light job queued while the first holds the machine, before the
+        others took theirs (queued beside the first build, it would fill that lull: the build was expected
+        to take a light run). It starts after the BATCH_JOBS-th drain ends and before the next one takes its
+        hold; the drains before it are one batch."""
         drains = [self.drain(1 + k, NOW - 1500, 60, 120) for k in range(self.jobs_cap + 1)]
-        light = self.light(100, NOW - 100)
+        light = self.light(100, NOW + 100)
         seen = simulate(self.module, [*drains, light], NOW + 4 * 3600)
         order = sorted(drains, key=lambda d: seen[d["id"]].get("hold", float("inf")))
         last, nxt = seen[order[self.jobs_cap - 1]["id"]], seen[order[self.jobs_cap]["id"]]
@@ -185,12 +187,13 @@ class Batch(unittest.TestCase):
 
     def test_a3_light_work_waits_at_most_one_batch_over_a_detent_series(self) -> None:
         """A3: 15 built drains like Detent's of 2026-12-14, all overdue, and Xapiand's 10-minute light jobs
-        queued every 5 minutes from before the first takes its hold. Each light job waits through at most
-        one batch: the drains that take their hold while it waits share one batch, at most BATCH_JOBS of
-        them, admitted within BATCH_MINUTES of its start (the last one's run is the overrun), and it waits
-        at most one drain turn. The series runs in several batches of more than one drain."""
+        queued every 10 minutes from before the first takes its hold, so each yield's light work fits the
+        light slots beside the next drain's build. Each light job waits through at most one batch: the
+        drains that take their hold while it waits share one batch, at most BATCH_JOBS of them, admitted
+        within BATCH_MINUTES of its start (the last one's run is the overrun), and it waits at most one
+        drain turn. The series runs in several batches of more than one drain."""
         drains = [self.drain(1 + k, NOW - 1500, b, r) for k, (b, r) in enumerate(DETENT)]
-        lights = [self.light(100 + k, NOW - 100 + 300 * k) for k in range(24)]
+        lights = [self.light(100 + k, NOW - 100 + 600 * k) for k in range(16)]
         seen = simulate(self.module, [*drains, *lights], NOW + 6 * 3600)
         self.assertTrue(all("ended" in seen[j["id"]] for j in [*drains, *lights]), "the queue did not drain")
         batches = [seen[d["id"]]["batch"] for d in drains]
@@ -203,7 +206,8 @@ class Batch(unittest.TestCase):
         for j in lights:
             queued, hold = float(j["spec"]["submitted"]), seen[j["id"]]["hold"]
             during = [seen[d["id"]] for d in drains if queued < seen[d["id"]]["hold"] < hold]
-            with self.subTest(light=j["id"], queued=queued - NOW, waited=hold - queued):
+            admitted = [(s["hold"] - NOW, s["batch"]["since"] - NOW, s["batch"]["jobs"]) for s in during]
+            with self.subTest(light=j["id"], queued=queued - NOW, waited=hold - queued, drains=admitted):
                 self.assertLessEqual(hold - queued, DRAIN_TURN)
                 self.assertLessEqual(len({s["batch"]["since"] for s in during}), 1)
                 self.assertLessEqual(len(during), self.jobs_cap)
