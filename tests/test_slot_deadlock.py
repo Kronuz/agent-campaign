@@ -223,6 +223,7 @@ class SlotDeadlock(CampaignCase):
             self.worker_ticked()
             self.assertEqual(self.seen(drain).get("phase"), "built")
         self.ok(self.home, "job", "cancel", light)
+        self.wait_until(lambda: self.seen(light).get("state") == "cancelled", timeout=20)
         self.assertEqual(runner.wait(timeout=30), 0)
         st = self.job(light)
         self.assertEqual((st["state"], st["exit"]), ("cancelled", -1), st)
