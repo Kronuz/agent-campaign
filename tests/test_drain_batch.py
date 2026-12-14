@@ -97,20 +97,23 @@ class Batch(unittest.TestCase):
 
     def drain(self, n: int, submitted: float, build: float, run: float) -> dict[str, Any]:
         """A queued exclusive drain of Detent's, built in its quest's slot: BUILD then RUN seconds."""
-        spec = {"level": "exclusive", "minutes": 10, "priority": 0, "submitted": submitted, "after": []}
+        spec: dict[str, Any] = {"level": "exclusive", "minutes": 10, "priority": 0, "submitted": submitted}
+        spec["after"] = list[str]()
         spec.update(cmd=f"bench {n}", cwd="", campaign="detent", repo="", build="make", commit="c0ffee", slot="d")
         return {"id": f"{n:06d}", "spec": spec, "state": {"state": "queued"}, "took": run, "build_took": build}
 
     def light(self, n: int, submitted: float, minutes: int = 10) -> dict[str, Any]:
         """A queued light job of Xapiand's that runs its declared MINUTES."""
-        spec = {"level": "light", "minutes": minutes, "priority": 0, "submitted": submitted, "after": []}
+        spec: dict[str, Any] = {"level": "light", "minutes": minutes, "priority": 0, "submitted": submitted}
+        spec["after"] = list[str]()
         spec.update(cmd=f"suite {n}", cwd="", campaign="xapiand", repo="")
         return {"id": f"{n:06d}", "spec": spec, "state": {"state": "queued"}, "took": 60.0 * minutes}
 
     def ran(self, n: int, ended: float, batch: dict[str, float]) -> dict[str, Any]:
         """A built drain that took its hold 120 s before ENDED, carrying BATCH."""
         j = self.drain(n, ended - 3000, 60, 120)
-        j["state"] = {"state": "done", "claimed": ended - 120, "admitted": ended - 120, "started": ended - 120}
+        st: dict[str, Any] = {"state": "done", "claimed": ended - 120, "admitted": ended - 120, "started": ended - 120}
+        j["state"] = st
         j["state"].update(ended=ended, batch=batch, phase="run", build={"started": ended - 180, "ended": ended - 120})
         return j
 
@@ -122,10 +125,11 @@ class Batch(unittest.TestCase):
 
     def test_a1_light_work_starts_after_the_batch_jobs_th_built_drain(self) -> None:
         """A1: BATCH_JOBS+1 built drains, overdue and back to back (61 s builds, 125 s runs, so the jobs cap
-        fills first and each build is claimed after the drain before ended, as on a host), and a 10-minute light job queued while the first holds the machine, before the
-        others took theirs (queued beside the first build, it would fill that lull: the build was expected
-        to take a light run). It starts after the BATCH_JOBS-th drain ends and before the next one takes its
-        hold; the drains before it are one batch."""
+        fills first and each build is claimed after the drain before ended, as on a host), and a 10-minute
+        light job queued while the first holds the machine, before the others took theirs (queued beside the
+        first build, it would fill that lull: the build was expected to take a light run). It starts after
+        the BATCH_JOBS-th drain ends and before the next one takes its hold; the drains before it are one
+        batch."""
         drains = [self.drain(1 + k, NOW - 1500, 61, 125) for k in range(self.jobs_cap + 1)]
         light = self.light(100, NOW + 100)
         seen = simulate(self.module, [*drains, light], NOW + 4 * 3600)
@@ -179,8 +183,8 @@ class Batch(unittest.TestCase):
         between = self.light(2, NOW - 600, 1)
         between["state"] = {"state": "done", "claimed": NOW - 95, "started": NOW - 95, "ended": NOW - 85}
         nxt = self.drain(3, NOW - 2000, 60, 120)
-        nxt["state"] = {"state": "running", "phase": "built", "claimed": NOW - 80}
-        nxt["state"]["build"] = {"started": NOW - 80, "ended": NOW - 20}
+        built = {"started": NOW - 80, "ended": NOW - 20}
+        nxt["state"] = {"state": "running", "phase": "built", "claimed": NOW - 80, "build": built}
         jobs = [before, between, nxt]
         self.assertEqual(self.module.batch_of(self.module.phases(jobs)), {})
         self.assertEqual(self.admitted(jobs, nxt)["batch"], {"since": NOW, "jobs": 1})
