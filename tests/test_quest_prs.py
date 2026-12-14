@@ -431,8 +431,21 @@ class QuestPRs(CampaignCase):
         self.assertEqual(self.git(self.home, "status", "--porcelain", "--untracked-files=no"), "")
 
     def no_gh(self) -> None:
+        """Hides gh on any layout: each PATH directory holding one (often with git, as /usr/bin on Linux)
+        becomes a shadow directory linking everything in it but gh."""
         (self.root / "bin" / "gh").unlink()
-        self.env["PATH"] = ":".join(d for d in self.env["PATH"].split(":") if not (Path(d) / "gh").exists())
+        dirs: list[str] = []
+        for n, d in enumerate(self.env["PATH"].split(":")):
+            if not (Path(d) / "gh").exists():
+                dirs.append(d)
+                continue
+            shadow = self.root / f"shadow-{n}"
+            shadow.mkdir()
+            for entry in Path(d).iterdir():
+                if entry.name != "gh":
+                    (shadow / entry.name).symlink_to(entry)
+            dirs.append(str(shadow))
+        self.env["PATH"] = ":".join(dirs)
 
     def test_no_gh_lands_locally_with_a_warning_and_never_touches_origin(self) -> None:
         self.no_gh()
