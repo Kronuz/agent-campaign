@@ -668,6 +668,7 @@ def landing_record(repo: Path, main: str, intent: Json) -> Json | None:
         **({"ci_skipped": intent["ci_skipped"]} if intent.get("ci_skipped") else {}),
         **({"waived": intent["waived"]} if intent.get("waived") else {}),
         **({"ci": intent["ci"]} if intent.get("ci") else {}),
+        **({"pr": intent["pr"]} if intent.get("pr") else {}),
     }
 
 
@@ -678,6 +679,11 @@ def recover_landing(c: Campaign) -> None:
         return
     p = c.quests.get(intent.get("id", ""))
     record = landing_record(c.repo(p), main_branch(c.repo(p)), intent) if p else None
+    if p is not None and record is None and intent.get("pr"):
+        from .prs import follow_merged_pr  # noqa: PLC0415 - prs imports this module
+
+        if follow_merged_pr(c, intent["id"], intent["target"]):  # GitHub merged it before the command died
+            record = landing_record(c.repo(p), main_branch(c.repo(p)), intent)
     if p is not None and record is not None:
         p["landed"].append(record)
         if record["final"]:
@@ -685,6 +691,13 @@ def recover_landing(c: Campaign) -> None:
         p["updated"] = stamp()
         c.save(f"campaign: complete the interrupted landing of {intent['id']} at {record['commit'][:12]}")
         print(f"campaign: completed the interrupted landing of {intent['id']}", file=sys.stderr)
+    elif intent.get("pr"):  # origin's main was not readable, or does not hold it
+        c.save(f"campaign: clear the interrupted landing of {intent.get('id')} (PR #{intent['pr']} not followed)")
+        print(
+            f"campaign: cleared an interrupted landing of {intent.get('id')}: main never moved here, and origin's "
+            f"main does not show PR #{intent['pr']} merged; `campaign land {intent.get('id')}` records it once it does",
+            file=sys.stderr,
+        )
     else:
         c.save(f"campaign: clear the interrupted landing of {intent.get('id')} (main never moved)")
         print(f"campaign: cleared an interrupted landing of {intent.get('id')}; main never moved", file=sys.stderr)

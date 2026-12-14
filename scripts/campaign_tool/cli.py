@@ -81,10 +81,11 @@ def parser() -> argparse.ArgumentParser:
 
     p = command(
         "config",
-        "show or set campaign-wide settings: ci, ci_later, suite, peers, outbox",
+        "show or set campaign-wide settings: ci, prs, ci_later, suite, peers, outbox",
         "With no argument, prints the settings as key=value lines; with KEYs, their values; with KEY=VALUE, sets "
         "them (in the home's main checkout). ci=github makes landing wait for green GitHub CI but its "
-        "ci_later=WORKFLOW,... workflows. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
+        "ci_later=WORKFLOW,... workflows. prs=github gives each quest in a repository with a GitHub origin one "
+        "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
         "directory name), its build plus tests, gate a quest `new` gives no check. peers=NAME=URL,... names "
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
