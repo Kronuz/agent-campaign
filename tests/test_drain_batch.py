@@ -121,12 +121,12 @@ class Batch(unittest.TestCase):
         return next(j["state"] for j in start if j["id"] == drain["id"])
 
     def test_a1_light_work_starts_after_the_batch_jobs_th_built_drain(self) -> None:
-        """A1: BATCH_JOBS+1 built drains, overdue and back to back (60 s builds, 2-minute runs, so the jobs
-        cap fills first), and a 10-minute light job queued while the first holds the machine, before the
+        """A1: BATCH_JOBS+1 built drains, overdue and back to back (61 s builds, 125 s runs, so the jobs cap
+        fills first and each build is claimed after the drain before ended, as on a host), and a 10-minute light job queued while the first holds the machine, before the
         others took theirs (queued beside the first build, it would fill that lull: the build was expected
         to take a light run). It starts after the BATCH_JOBS-th drain ends and before the next one takes its
         hold; the drains before it are one batch."""
-        drains = [self.drain(1 + k, NOW - 1500, 60, 120) for k in range(self.jobs_cap + 1)]
+        drains = [self.drain(1 + k, NOW - 1500, 61, 125) for k in range(self.jobs_cap + 1)]
         light = self.light(100, NOW + 100)
         seen = simulate(self.module, [*drains, light], NOW + 4 * 3600)
         order = sorted(drains, key=lambda d: seen[d["id"]].get("hold", float("inf")))
