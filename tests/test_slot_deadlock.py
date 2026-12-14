@@ -302,6 +302,43 @@ class SlotDeadlock(CampaignCase):
                     t.join(timeout=30)
             self.assertEqual(sorted(won), [False, True], f"round {n}")
 
+    def test_a3_a_worker_tick_starts_no_job_in_a_slot_held_since_its_plan(self) -> None:
+        """Review F1: the worker's start loop claims through `slot_claim`. A tick whose plan read the
+        store before a job in slot S began running (here plan returns L for S while a record in S runs)
+        leaves L queued: no claim, no runner."""
+        holder = self.record("261214-000000-aaaaaa", "running", claimed=time.time())
+        (holder["dir"] / "heartbeat").touch()
+        light = self.record("261214-000001-bbbbbb", "queued")
+        tick = self.root / "tick.py"
+        tick.write_text(
+            "import argparse, os, signal, sys\n"
+            f"sys.path.insert(0, {str(harness.CAMPAIGN.parent)!r})\n"
+            "from campaign_tool import jobs, todo, worker\n"
+            "def plan(js, now, turn, charges=None):\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)  # the worker stops after this tick's starts\n"
+            "    return [jobs.load_job(jobs.jobs_dir() / sys.argv[1])], [], {}\n"
+            "worker.plan, worker.watch_calls, todo.lead_todo = plan, lambda: None, lambda *a: False\n"
+            "sys.exit(worker.cmd_worker(argparse.Namespace(restart=False)))\n"
+        )
+        p = subprocess.run(
+            [sys.executable, str(tick), light["id"]], env=self.env, capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.job(light["id"])["state"], "queued", "the tick started a job in a held slot")
+        self.assertFalse((light["dir"] / "claim").exists())
+        self.assertFalse((light["dir"] / "runner.log").exists())
+
+    def test_a3_sync_says_why_it_left_a_job_to_the_worker(self) -> None:
+        """Review F3: still queued, its slot is held; claimed since, the worker took it first."""
+        self.record("261214-000000-aaaaaa", "running")
+        light = self.record("261214-000001-bbbbbb", "queued")
+        with self.jobs_env():
+            self.assertFalse(self.module.slot_claim(light))
+            said = self.module.unclaimed(light)
+            self.assertEqual(said, "another job holds its build slot s; the worker starts it after")
+            self.assertTrue(self.module.claim(light))  # the worker's
+            self.assertEqual(self.module.unclaimed(light), "the worker started it first")
+
     # -- A4: a running job whose runner waits on nothing it started
 
     def runner_like(self, shell: str) -> subprocess.Popen[bytes]:

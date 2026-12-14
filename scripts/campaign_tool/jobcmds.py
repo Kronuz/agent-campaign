@@ -318,12 +318,18 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         if job["state"].get("state") == "queued":
             if slot_claim(job):
                 spawn(["_run", str(job["dir"])], job["dir"] / "runner.log").wait()
-            else:  # its slot's job runs: the worker starts it when that one ends
-                slot = slot_of(job["spec"])
-                print(f"{jid}: another job holds its build slot {slot}; the worker starts it after", file=sys.stderr)
+            else:
+                print(f"{jid}: {unclaimed(job)}", file=sys.stderr)
         return wait_for([jid], any_one=False, timeout=0)
     ensure_worker()
     return 0
+
+
+def unclaimed(job: Json) -> str:
+    """Why `slot_claim` left JOB to the worker: still queued, its slot is held; else the worker took it."""
+    if load_job(job["dir"])["state"].get("state") == "queued":
+        return f"another job holds its build slot {slot_of(job['spec'])}; the worker starts it after"
+    return "the worker started it first"
 
 
 def given_up(job: Json) -> bool:
