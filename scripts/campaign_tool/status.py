@@ -63,7 +63,7 @@ from .state import (
 )
 from .title import keep_title
 from .todo import todo, todo_lines
-from .worker import cpu_lines, health_lines, queue_health
+from .worker import childless, cpu_lines, health_lines, queue_health
 
 GUARD_HOURS = 24  # the window the treadmill guard reads
 GUARD_NEVER = 3  # rounds cancelled before any of their jobs started, in the window
@@ -702,6 +702,8 @@ def print_brief(b: Json) -> None:
         )
     for m in b.get("messages", []):
         print(f"- {m['id']} for the lead, from {m['by']}: {m['text']}")
+    for line in b.get("childless", []):
+        print(f"- {line}")
     if not b["quests"] and "counts" in b:
         print("nothing in flight or planned (`campaign new ID --title T` plans a quest)")
     for q in b["quests"]:
@@ -764,6 +766,8 @@ def show_status(a: argparse.Namespace) -> int:
     listed = None if a.id else todo(c, jobs, {v["id"]: v["missing"] for v in views if "branch" in v})
     if a.brief:
         b = brief(c, views, queue, scoped=bool(a.id))
+        mine = [j for j in jobs if j["spec"].get("campaign") == c.ident and j["spec"].get("quest") == a.id]
+        b["childless"] = childless(mine if a.id else jobs, time.time())
         if listed is not None:
             b["todo"] = listed
         if a.json:
@@ -828,6 +832,8 @@ def show_status(a: argparse.Namespace) -> int:
     )
     for line in [*health_lines(queue_health(jobs, time.time())), *cpu_lines(jobs)] if not a.id else []:
         print(f"  {line}")
+    for line in childless(jobs, time.time()) if not a.id else []:
+        print(f"  {mark('⚠️')}" + paint(line, "yellow"))
     for m in inbox(c, "") if not a.id else []:
         print(f"  {mark('📨')}" + paint(f"{m['id']} for the lead, from {m['by']}", "yellow") + f": {m['text']}")
     if not views:
