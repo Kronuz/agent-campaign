@@ -217,7 +217,7 @@ class QuestPRs(CampaignCase):
 
     def test_land_merges_the_pr_with_a_merge_commit_naming_it(self) -> None:
         _, head = self.landable("feat")
-        before = self.origin_main()
+        before = self.git(self.home, "rev-parse", "main")  # land pushes it, then GitHub merges onto it
         out = self.ok(self.home, "land", "feat").out
         self.assertIn(f"feat: landed {head[:12]} on main", out)
         self.assertIn("PR #1", out)
@@ -237,14 +237,14 @@ class QuestPRs(CampaignCase):
     def test_land_refuses_without_landed_when_the_merge_fails(self) -> None:
         _, head = self.landable("feat")
         (self.root / "gh-merge-fails").touch()
-        before, origin = self.git(self.home, "rev-parse", "main"), self.origin_main()
+        before = self.git(self.home, "rev-parse", "main")
         r = self.fails(self.home, "land", "feat", match="GitHub did not merge PR #1")
         self.assertIn("nothing landed", r.text)
         self.assertNotIn("feat: landed", r.text)
         self.assertEqual(self.git(self.home, "rev-parse", "main"), before)
         self.assertNotEqual(self.quest("feat")["status"], "landed")
         self.assertNotIn("landing", self.state())
-        self.assertEqual(self.origin_main(), origin)
+        self.assertEqual(self.origin_main(), before)  # main's campaign records went out, never the quest
         (self.root / "gh-merge-fails").unlink()  # once GitHub merges, the same command lands it
         self.assertIn(f"feat: landed {head[:12]}", self.ok(self.home, "land", "feat").out)
 
