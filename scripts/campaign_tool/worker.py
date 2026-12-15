@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import json
 import math
 import os
@@ -15,7 +16,7 @@ import statistics
 import sys
 import time
 from collections import ChainMap, Counter
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,7 @@ from .jobs import _jobs, all_jobs, askers, claim, finish, guards, load_job, slot
 from .journals import journal_text
 from .repo import ancestor, code_tree, same_repo
 from .reuse import placed_at, replaces, what_stem
-from .runner import admit, held_slots, reap, slot_claim, spawn, worker_alive
+from .runner import admit, held_slots, reap, slot_claim, spawn, worker_alive, worker_log, worker_state
 from .state import branches
 
 
@@ -1099,55 +1100,77 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     return cancelled
 
 
+@contextlib.contextmanager
+def start_lock() -> Iterator[None]:
+    """Starters check, clear and take the home one at a time, and a worker removes its own under the
+    same lock: a clear moves only the stale home it read. Never held while a worker runs."""
+    with open(jobs_dir() / ".worker.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def cmd_worker(a: argparse.Namespace) -> int:
     jd = jobs_dir()
     home = jd / ".worker"
     me = str(os.getpid())
     if a.restart:
-        try:
-            pid = int((home / "pid").read_text())
-        except (FileNotFoundError, ValueError):
-            pid = 0
-        if not pid or not worker_alive():
-            print("no worker is running; the next submit or wait starts one on the current code")
+        held = worker_state()
+        pid = held["pid"]
+        if held["why"]:
+            print(f"no worker is running ({held['why']}); the next submit or wait starts one on the current code")
             return 0
         os.kill(pid, signal.SIGHUP)
         print(f"worker {pid}: restarts on the current code after its tick; running jobs keep running")
         return 0
     asked: list[str] = []  # "restart" or "stop", acted on between ticks, never mid-claim
     signal.signal(signal.SIGHUP, lambda *_: asked.append("restart"))
+
+    def stop(signum: int, _: object) -> None:
+        asked.append("stop")
+        worker_log(f"worker {me} stops after its tick: {signal.Signals(signum).name}")
+
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: asked.append("stop"))
+        signal.signal(sig, stop)
 
     def take() -> bool:
-        """Puts a home holding our pid and a fresh heartbeat in place at once: no starter sees it half made."""
+        """Puts a home holding our pid and a fresh heartbeat in place at once: no starter sees it half
+        made. False while another worker's home (never empty) is there; OSError when none can be made."""
         new = jd / f".worker.new.{me}"
+        shutil.rmtree(new, ignore_errors=True)  # a dead worker's of the same pid
         new.mkdir()
         (new / "pid").write_text(me)
         (new / "heartbeat").touch()
         try:
-            new.rename(home)  # refused while another worker's home (never empty) is there
+            new.rename(home)
             return True
         except OSError:
             shutil.rmtree(new, ignore_errors=True)
             return False
 
     try:
-        ours = (home / "pid").read_text() == me  # re-executed by a restart: the home is already ours
-    except FileNotFoundError:
-        ours = False
-    if ours or take():
-        pass
-    elif worker_alive():
-        return 0
-    else:
-        stale = jd / f".worker.stale.{me}"
-        with contextlib.suppress(OSError):
-            home.rename(stale)
-        shutil.rmtree(stale, ignore_errors=True)
-        if not take():
-            return 0
-    (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
+        with start_lock():
+            try:
+                ours = (home / "pid").read_text() == me  # re-executed by a restart: the home is already ours
+            except FileNotFoundError:
+                ours = False
+            if not ours and not take():
+                held = worker_state()
+                if not held["why"]:
+                    worker_log(
+                        f"worker {me} declines: worker {held['pid']} holds the home (heartbeat {held['age']:.0f}s)"
+                    )
+                    return 0
+                stale = jd / f".worker.stale.{me}"
+                home.rename(stale)
+                worker_log(f"worker {me} clears a stale home: {held['why']}")
+                shutil.rmtree(stale, ignore_errors=True)
+                if not take():
+                    worker_log(f"worker {me} declines: another worker took the home first")
+                    return 0
+    except OSError as e:
+        worker_log(f"worker {me} declines: no home of its own can be put in place: {e}")
+        return 1
+    worker_log(f"worker {me} {'restarts on the current code' if ours else 'starts'}")
     tick = float(os.environ.get("CAMPAIGN_WORKER_TICK", "2"))
     # its runners: a restart's execv keeps the old image's children, recorded or not; each job's CPU
     # samples and its charge
@@ -1159,11 +1182,14 @@ def cmd_worker(a: argparse.Namespace) -> int:
     sampled = 0.0
     verdicts: dict[str, tuple[str, str]] = {}  # each queued job's superseded verdict (`cancel_superseded`)
     try:
+        (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
         while True:
             try:
-                if (home / "pid").read_text() != me:
-                    return 0  # another worker took the home: one worker at a time
+                if (owner := (home / "pid").read_text()) != me:
+                    worker_log(f"worker {me} stops: worker {owner} took the home")  # one worker at a time
+                    return 0
             except FileNotFoundError:
+                worker_log(f"worker {me} stops: its home is gone")
                 return 0
             (home / "heartbeat").touch()
             reap_runners(runners)
@@ -1179,6 +1205,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
                 if daily_prune((home / "heartbeat").touch):
                     continue  # whatever arrived while it pruned
                 if not mailing:
+                    worker_log(f"worker {me} stops: no job queued or running")
                     return 0
             if time.time() - sampled >= CPU_SAMPLE:
                 since, sampled = sampled, time.time()
@@ -1205,12 +1232,17 @@ def cmd_worker(a: argparse.Namespace) -> int:
                 elif slot_claim(j):
                     runners.add(spawn(["_run", str(j["dir"])], j["dir"] / "runner.log").pid)
             if "stop" in asked:
+                worker_log(f"worker {me} stops: asked to")
                 return 0
             if asked:  # a restart keeps the pid and the home: no starter sees the worker gone
                 sys.stdout.flush()
                 os.execv(sys.executable, [sys.executable, str(ENTRY), "worker"])
             time.sleep(tick)
+    except BaseException as e:
+        if not isinstance(e, SystemExit):  # a crash, a die() or a KeyboardInterrupt: worker.log names it
+            worker_log(f"worker {me} stops: {type(e).__name__}: {e}")
+        raise
     finally:
-        with contextlib.suppress(FileNotFoundError, ValueError):
+        with contextlib.suppress(OSError, ValueError), start_lock():
             if int((home / "pid").read_text()) == os.getpid():
                 shutil.rmtree(home, ignore_errors=True)
