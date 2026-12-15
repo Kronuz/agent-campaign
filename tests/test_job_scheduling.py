@@ -204,10 +204,10 @@ class Batches(unittest.TestCase):
         well within the runner's timeout) keeps what plan's admission promises, against the plan
         before the readiness order (REPLAY_BOUNDS): the queue ends no later, heavy slots are held no longer,
         light work waits at most 1.25x as long in total, and a due exclusive drain waits past its ceiling
-        (its due, the end of the work running then, its build's end), less the other heavy holds in that
-        wait, at most EXCESS_MARGIN times the readiness order's own measure. What remains of that wait is
-        the batch cap's yield and work that overruns its expectation, which the replay does not record;
-        the rounds before the final rule (agent-campaign:115b01c, 76dad2c) waited 61-125 minutes there,
+        (its due, the end of the work running then, its build's end), less the other heavy holds and the
+        batch cap's yields in that wait (plan's ceiling adds one yield per BATCH_JOBS drains ahead), at most
+        EXCESS_MARGIN times the readiness order's own measure. What remains of that wait is work that
+        overruns its expectation, which the replay does not record; the rounds before the final rule (agent-campaign:115b01c, 76dad2c) waited 61-125 minutes there,
         1.7-3.0x the readiness order's 35-37 at ticks 2-40."""
         for tick in ticks:
             makespan, light, excess = REPLAY_BOUNDS[tick]
@@ -283,6 +283,7 @@ class Batches(unittest.TestCase):
         by = {j["id"]: j for j in done}
         runs = [(a, b) for _, a, b in self.module.spans(done, base + t)]
         holds = [(a, b) for v, a, b in self.module.spans(done, base + t) if v["spec"]["level"] in self.module.HEAVY]
+        yields = self.yields(views)
         excess = [0.0]
         for j in done:  # strict jobs split cores here: the exclusive ones drain
             if j["spec"]["level"] != "exclusive":
@@ -291,7 +292,7 @@ class Batches(unittest.TestCase):
             due = max([float(j["spec"]["submitted"]), *afters]) + 2 * self.module.SHORT_RUN * 60
             ceiling = max([due, float(st.get("build", {}).get("ended", 0)), *(b for a, b in runs if a <= due < b)])
             s = float(st["started"])
-            others = sum(max(0.0, min(b, s) - max(a, ceiling)) for a, b in holds if a != s)
+            others = covered([*((a, b) for a, b in holds if a != s), *yields], ceiling, s)
             excess.append(max(0.0, s - ceiling - others) / 60)
 
         def p50(heavy: bool) -> float:
@@ -309,6 +310,39 @@ class Batches(unittest.TestCase):
             "light_total": sum(waited[j["id"]] for j in done if j["spec"]["level"] == "light"),
             "drain_excess": max(excess),
         }
+
+    def yields(self, views: list[dict[str, Any]]) -> list[tuple[float, float]]:
+        """The batch cap's yields in VIEWS (the done jobs' phases): once a heavy job of a full batch ended, the
+        light jobs (not builds) the first tick after it starts, from that tick until the last of them ends."""
+        heavy = sorted(
+            (v["state"] for v in views if v["spec"]["level"] in self.module.HEAVY), key=lambda s: s["claimed"]
+        )
+        lights = sorted(
+            (v["state"] for v in views if v["spec"]["level"] == "light" and "job" not in v), key=lambda s: s["claimed"]
+        )
+        out: list[tuple[float, float]] = []
+        for i, st in enumerate(heavy):
+            nxt = heavy[i + 1]["claimed"] if i + 1 < len(heavy) else float("inf")
+            after = [s for s in lights if float(st["ended"]) < float(s["claimed"]) < nxt]
+            if not after:
+                continue
+            first, batch = float(after[0]["claimed"]), st["batch"]
+            if batch["jobs"] < self.module.BATCH_JOBS and first - batch["since"] < 60 * self.module.BATCH_MINUTES:
+                continue  # readmitted with room in the batch: no yield
+            tick = [float(s["ended"]) for s in after if float(s["claimed"]) - first < 1]  # claims within a tick
+            out.append((first, max(tick)))
+        return out
+
+
+def covered(spans: list[tuple[float, float]], lo: float, hi: float) -> float:
+    """How much of [LO, HI] the SPANS cover, an overlap counted once."""
+    total, reach = 0.0, lo
+    for a, b in sorted(spans):
+        start, end = max(a, reach), min(b, hi)
+        if end > start:
+            total += end - start
+        reach = max(reach, end)
+    return total
 
 
 class CpuUse(unittest.TestCase):
