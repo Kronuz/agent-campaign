@@ -650,12 +650,14 @@ def landing_record(repo: Path, main: str, intent: Json) -> Json | None:
     target = intent["target"]
     if not ancestor(repo, target, main):
         return None
-    commit = target
+    commit, onto = target, intent.get("from", "")
     if intent.get("mode") == "merge":
         for line in git(repo, "log", "--merges", "--format=%H %P", f"{target}..{main}").splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[2] == target:
-                commit = parts[0]
+                commit, onto = parts[0], parts[1]
+    # a PR GitHub merged onto another main than the one land pushed and checked
+    differs = intent.get("pr") and not intent.get("already") and intent.get("from") and onto != intent["from"]
     return {
         "commit": commit,
         "tested": target,
@@ -668,26 +670,53 @@ def landing_record(repo: Path, main: str, intent: Json) -> Json | None:
         **({"ci_skipped": intent["ci_skipped"]} if intent.get("ci_skipped") else {}),
         **({"waived": intent["waived"]} if intent.get("waived") else {}),
         **({"ci": intent["ci"]} if intent.get("ci") else {}),
+        **({"pr": intent["pr"]} if intent.get("pr") else {}),
+        **({"merge_differs": onto} if differs else {}),
     }
 
 
 def recover_landing(c: Campaign) -> None:
-    """Completes or clears a landing whose command died between moving main and recording it."""
+    """Completes or clears a landing whose command died between moving main and recording it. A PR's
+    landing is completed only from origin, through `follow_merged_pr`: main never holds it before
+    GitHub merged it."""
     intent = c.state.pop("landing", None)
     if not intent:
         return
-    p = c.quests.get(intent.get("id", ""))
-    record = landing_record(c.repo(p), main_branch(c.repo(p)), intent) if p else None
+    from .prs import follow_merged_pr, landed_body, pr_of, pr_state  # noqa: PLC0415 - prs imports this module
+
+    pid = intent.get("id", "")
+    p = c.quests.get(pid)
+    record = None
+    if p is not None and intent.get("pr"):
+        with contextlib.suppress(CampaignError):  # a writer never wedges on origin or gh
+            if follow_merged_pr(c, pid, intent["target"]):  # GitHub merged it before the command died
+                record = landing_record(c.repo(p), main_branch(c.repo(p)), intent)
+    elif p is not None:
+        record = landing_record(c.repo(p), main_branch(c.repo(p)), intent)
     if p is not None and record is not None:
         p["landed"].append(record)
         if record["final"]:
             p["status"] = "landed"
         p["updated"] = stamp()
-        c.save(f"campaign: complete the interrupted landing of {intent['id']} at {record['commit'][:12]}")
-        print(f"campaign: completed the interrupted landing of {intent['id']}", file=sys.stderr)
+        c.save(f"campaign: complete the interrupted landing of {pid} at {record['commit'][:12]}")
+        print(f"campaign: completed the interrupted landing of {pid}", file=sys.stderr)
+        if intent.get("pr") and pr_of(c, pid):
+            landed_body(c, pid, pr_of(c, pid), record)
+    elif intent.get("pr"):
+        n = intent["pr"]
+        state = pr_state(pr_of(c, pid)) if p is not None and pr_of(c, pid) else ""
+        why = f"it stopped before GitHub merged PR #{n}, and main is unchanged; `campaign land {pid}` lands it"
+        if state == "MERGED":
+            why = (
+                f"PR #{n} is merged on GitHub, but main here could not take origin's; `campaign land {pid}` records it"
+            )
+        elif not state:
+            why = f"gh cannot say whether PR #{n} merged; `campaign land {pid}` lands or records it"
+        c.save(f"campaign: clear the interrupted landing of {pid} (PR #{n} not followed)")
+        print(f"campaign: cleared an interrupted landing of {pid}: {why}", file=sys.stderr)
     else:
-        c.save(f"campaign: clear the interrupted landing of {intent.get('id')} (main never moved)")
-        print(f"campaign: cleared an interrupted landing of {intent.get('id')}; main never moved", file=sys.stderr)
+        c.save(f"campaign: clear the interrupted landing of {pid} (main never moved)")
+        print(f"campaign: cleared an interrupted landing of {pid}; main never moved", file=sys.stderr)
 
 
 def unexplained_failures(

@@ -347,6 +347,34 @@ than the home also takes that repository's lock; a busy lock fails after `CAMPAI
 seconds (120) and the landing is retried. From
 outside a home, name it: `campaign -C HOME ...`, `--campaign NAME`, or `$CAMPAIGN_HOME`.
 
+## Pull requests
+
+With `campaign config prs=github` (off by default; off, no command calls gh), a quest in a repository
+whose origin is on GitHub has one draft PR, a view of its records: `set ID status=review` (from the
+home) pushes its branch and opens it, or adopts the branch's PR (its newest open one, else its newest
+closed one, reopened; never a fork's), and records `{number, url, repo}` under state.json's `pull_requests`. After `set`, `accept`, `verify`, `start` and
+`task merge` of the quest, and on `campaign pr [ID]`, the tool rewrites its title and body when they
+changed: the quest file's Outcome; 📊 Results (the result, magnitude and findings sections of each
+result document the change adds, then the journal's Result); what changed; reviews; 🧪 Evidence
+(each criterion in words with each job as what it ran and how it ended, the gate checks, and what
+still keeps it from landing). Job ids appear only in the collapsed list at the end. `campaign pr ID
+--show` prints the body and sends nothing. A failed PR write warns; the command keeps its exit code.
+
+A whole `land` checks the merge without moving main (`git merge-tree`), pushes the branch and main,
+and merges the PR on GitHub with a merge commit (`--match-head-commit` the tested head); only then
+does main take origin's: main's first-parent history is one merge per quest, each naming its PR. A
+refused push or merge, or origin's main moving after the push, stops with "nothing landed" and main
+where it was. Origin's main moving inside GitHub's merge lands with a warning and `merge_differs`
+(the main GitHub merged onto) in the record. When GitHub merged but main could not follow (origin
+unreachable, or the command died), the next `land`, or the next writer's recovery of the
+interrupted landing, finds the PR merged and origin's main holding the head, brings origin's main
+into main (fast-forward, or a merge when main's own commits change only campaign files) and records
+the final landing with its PR; the recovery never records a PR's landing from local main alone. A
+PR merged on GitHub past an unmet gate is recorded only by `land ID --reason WHY`, with what it
+lacks as `unverified`. `--upto` increments
+merge locally, and without gh a landing merges locally with a warning. gh runs as the repository
+owner's account when gh holds it and `GH_TOKEN` is unset.
+
 ## Messages
 
 `campaign message NAME:ID "text" --from WHO` leaves a message for a quest of any campaign on the

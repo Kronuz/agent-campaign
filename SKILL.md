@@ -200,6 +200,8 @@ job passing at the exact commit; it queues no local job.
    launches the review its risk needs and the measurements its criteria name, all at once. Their
    findings become tasks; then `campaign accept ID LENS` and `campaign land ID` on a green suite
    and CI.
+   With `campaign config prs=github`, in a repository with a GitHub origin, `status=review` opens the
+   quest's draft PR and `land` merges it (references/host.md, "Pull requests"); never edit or merge it by hand.
 
 ## Exploration batches
 

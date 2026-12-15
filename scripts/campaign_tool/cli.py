@@ -12,6 +12,7 @@ import argparse
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from style import add_help, show_help
 
@@ -25,6 +26,7 @@ from .land import cmd_clean, cmd_land, cmd_pin, cmd_task_merge
 from .leads import note_lead
 from .map import cmd_map
 from .mirrors import git_mirrored
+from .prs import cmd_pr, sync_after
 from .quests import cmd_accept, cmd_config, cmd_get, cmd_init, cmd_new, cmd_set, cmd_start
 from .runner import cmd_run
 from .status import cmd_status
@@ -79,10 +81,11 @@ def parser() -> argparse.ArgumentParser:
 
     p = command(
         "config",
-        "show or set campaign-wide settings: ci, ci_later, suite, peers, outbox",
+        "show or set campaign-wide settings: ci, prs, ci_later, suite, peers, outbox",
         "With no argument, prints the settings as key=value lines; with KEYs, their values; with KEY=VALUE, sets "
         "them (in the home's main checkout). ci=github makes landing wait for green GitHub CI but its "
-        "ci_later=WORKFLOW,... workflows. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
+        "ci_later=WORKFLOW,... workflows. prs=github gives each quest in a repository with a GitHub origin one "
+        "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
         "directory name), its build plus tests, gate a quest `new` gives no check. peers=NAME=URL,... names "
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
@@ -379,6 +382,19 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--keep", action="store_true", help="keep the quest's worktrees, branches and build slot")
     p.set_defaults(fn=cmd_land)
 
+    p = command(
+        "pr",
+        "open and update the quests' GitHub PRs now",
+        "A quest in a repository with a GitHub origin has one draft PR, opened when it reaches review "
+        "(`set ID status=review`) and merged by `land` with a merge commit. Its title and body are written from "
+        "the records (the quest file's outcome, result documents and the journal's Result, what changed, "
+        "reviews, evidence, what still keeps it from landing) after each command that changes them; this "
+        "writes them now. Nobody edits a PR by hand: the next write replaces it.",
+    )
+    p.add_argument("id", metavar="ID", nargs="?", help="the quest (default: every quest with a PR or in review)")
+    p.add_argument("--show", action="store_true", help="print ID's body as it would be written, touching nothing")
+    p.set_defaults(fn=cmd_pr)
+
     tasks = command(
         "task",
         "merge a quest's task into its branch",
@@ -659,6 +675,9 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+# commands that change what a quest's PR shows: the quest's PR is written after each
+PR_WRITERS = ("set", "accept", "verify", "start", "task")
+
 # options that bypass or weaken a safeguard: each needs a non-empty reason, which is recorded
 REASONS = {"no_ci": "--no-ci", "weaken": "--weaken", "fix_scope": "--fix-scope"}
 REASONS.update(reason="--reason", force="--force", long="--long")
@@ -698,7 +717,10 @@ def main(argv: list[str] | None = None) -> int:
         except (CampaignError, OSError, subprocess.SubprocessError) as e:
             print(f"campaign: the campaign skill's changes were not announced: {e}", file=sys.stderr)
     try:
-        return int(args.fn(args))
+        code = int(args.fn(args))
     except CampaignError as e:
         print(f"campaign: {e}", file=sys.stderr)
         return 2
+    if code == 0 and args.command in PR_WRITERS and getattr(args, "id", None):
+        sync_after(Path.cwd(), [args.id])
+    return code
