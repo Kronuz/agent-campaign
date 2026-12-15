@@ -533,7 +533,8 @@ YIELD_SECONDS = 2 * 3600.0  # a full batch's yield starts light work expected to
 
 def batch_of(jobs: list[Json]) -> Json:
     """The newest heavy job's batch ({"since", "jobs"}) while one drain still serves it: the job runs,
-    or no light job started after it ended. {} once light work was readmitted, or with no heavy job."""
+    or no light job started after it ended. {} once light work was readmitted, or with no heavy job.
+    A heavy job's build (`phases`' view with "job") is that job's own phase, never light work readmitted."""
     heavy = [j for j in jobs if j["spec"].get("level") in HEAVY and j["state"].get("batch")]
     if not heavy:
         return {}
@@ -541,7 +542,10 @@ def batch_of(jobs: list[Json]) -> Json:
     ended = float(last["state"].get("ended") or 0)
     if last["state"].get("state") == "running" or not ended:
         return dict(last["state"]["batch"])
-    readmitted = any(j["spec"].get("level") == "light" and float(j["state"].get("claimed") or 0) > ended for j in jobs)
+    readmitted = any(
+        j["spec"].get("level") == "light" and "job" not in j and float(j["state"].get("claimed") or 0) > ended
+        for j in jobs
+    )
     return {} if readmitted else dict(last["state"]["batch"])
 
 
@@ -614,9 +618,10 @@ def plan(
     by max(D, E), E the expected end of the work running. From D no light job that has not started goes
     ahead of a due drain. The two ceilings:
     - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
-      by), after the due drains ahead of it in drain order, plus one batch cap's yield per BATCH_JOBS
-      drains ahead of it: after a batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light
-      work one tick starts goes first, each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
+      by), after the due drains ahead of it in drain order, plus one batch cap's yield per full batch
+      ahead of it: after a batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one
+      tick starts goes first, ahead of the drains' builds, each job expected to end by max(now, E) +
+      YIELD_SECONDS (2 h);
     - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
       run of back-to-back drains, and the light work queued before them starts then."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
@@ -817,6 +822,8 @@ def plan(
     ahead: set[str] = set()
     if not full:  # a due drain's turn: its build takes the first free light slot
         queued.sort(key=drain_order)
+    else:  # the yield: light work takes the free slots before any drain's build
+        queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY, mine(j)))
     yielded = False  # a full batch's light work started this tick
     start: list[Json] = []
     skip: list[Json] = []
@@ -870,7 +877,7 @@ def plan(
                 busy |= {slot_of(j["spec"])} - {""}
                 drain_busy = True
             continue  # its hold waits for the running work: quiet would keep new light work out meanwhile
-        yielded = yielded or (full and bool(weight))
+        yielded = yielded or (full and bool(weight) and not mine(j))
         drain_busy = drain_busy or mine(j)
         if is_heavy:
             batch = {"since": batch["since"], "jobs": batch["jobs"] + 1} if room else {"since": now, "jobs": 1}
