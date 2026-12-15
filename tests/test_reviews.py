@@ -231,6 +231,18 @@ class ReviewBinding(CampaignCase):
         self.review("feat", "correctness", "**APPROVE.**")
         self.ok(self.home, "accept", "feat", "correctness")
 
+    def test_a_verdict_line_reads_its_first_word(self) -> None:
+        read = campaign_module().read_review
+        for line, want in (
+            ("APPROVE. All findings are closed.", "APPROVE"),
+            ("**Changes** \u2014 one blocking finding", "CHANGES"),
+            ("REJECT: the design does not hold", "REJECT"),
+            ("approve", "APPROVE"),
+            ("APPROVE WITH CONDITIONS", "APPROVE WITH CONDITIONS"),
+            ("maybe", "maybe"),
+        ):
+            self.assertEqual(read(f"# r\n\nVerdict: {line}\n")["verdict"], want, line)
+
     def test_an_appended_recheck_is_the_verdict(self) -> None:
         self.feature()
         reviewed = self.review("feat", "correctness", "CHANGES", findings=(("C1", "yes", "defect"),))

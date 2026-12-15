@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import statistics
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -14,8 +15,10 @@ from pathlib import Path
 from style import mark, paint
 
 from .campaign import Campaign, find_campaign
-from .core import ASSIGNMENTS, LENSES, ROLES, Json, git, plural, span
+from .core import ASSIGNMENTS, LENSES, ROLES, CampaignError, Json, git, plural, span
 from .jobs import all_jobs
+from .journals import HISTORY, JOURNAL_CAP, journal_place, live_lines
+from .journals import trim as trim_journal
 
 # Usage: read from what the harnesses and jobs already record; agents write nothing for it.
 ROLE = re.compile(
@@ -55,6 +58,11 @@ COPILOT_TOKENS = (
     ("reasoning_tokens", "reasoningTokens"),
 )
 BREAKDOWN = ("cached_input_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "requests")
+# Per-call context, read where a harness logs each call (Claude Code): its fields, a rewrite's size
+# (tokens written to the cache in one call after the first), and the weights of a call's tokens.
+CONTEXT = ("median_context", "peak_context", "rewrites", "weighted")
+REWRITE = 50_000
+WEIGHTS = {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0}
 
 
 def copilot_runs(since: float) -> tuple[list[Json], list[Json]]:
@@ -362,16 +370,27 @@ def claude_runs(since: float) -> tuple[list[Json], list[Json]]:
                 t["calls"] += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
                 if m.get("usage") and identof(stamp) >= since:
                     seen[m.get("id") or f"line{len(seen)}"] = m["usage"]
-        totals = dict.fromkeys(("tokens", *BREAKDOWN), 0)
+        totals: Json = dict.fromkeys(("tokens", *BREAKDOWN, *CONTEXT), 0)
+        contexts: list[int] = []
         for u in seen.values():
             fresh, made = int(u.get("input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
             cached, out = int(u.get("cache_read_input_tokens") or 0), int(u.get("output_tokens") or 0)
             totals["tokens"] += fresh + made + cached + out
+            totals["rewrites"] += bool(contexts and made > REWRITE)
+            contexts.append(fresh + made + cached)
+            totals["weighted"] += (
+                fresh * WEIGHTS["input"]
+                + made * WEIGHTS["cache_write"]
+                + cached * WEIGHTS["cache_read"]
+                + out * WEIGHTS["output"]
+            )
             totals["cached_input_tokens"] += cached
             totals["cache_write_tokens"] += made
             totals["output_tokens"] += out
             totals["reasoning_tokens"] += int((u.get("output_tokens_details") or {}).get("thinking_tokens") or 0)
         totals["requests"] = len(seen)
+        totals["peak_context"] = max(contexts, default=0)
+        totals["median_context"] = int(statistics.median(contexts)) if contexts else 0
         return {**t, **totals}
 
     def seconds(t: Json) -> float:
@@ -412,7 +431,7 @@ def claude_runs(since: float) -> tuple[list[Json], list[Json]]:
                     "tool_calls": t["calls"],
                     "cost": 0.0,
                     "cost_available": False,
-                    **{k: t[k] for k in ("tokens", *BREAKDOWN)},
+                    **{k: t[k] for k in ("tokens", *BREAKDOWN, *CONTEXT)},
                 }
             )
         if mine or lead_log.stat().st_mtime >= since:
@@ -473,6 +492,57 @@ def task_attribution(c: Campaign, task: str) -> Json | None:
     return {"role": role, "quest": quest, "assignment": assignment, "lens": lens if reviewer else ""}
 
 
+def rounds_of(runs: list[Json]) -> list[Json]:
+    """A quest's runs per round: a contributor's round is one past the reviewers that began before it,
+    a reviewer's its own number among them, so a review closes the round it examined. Per round: agents,
+    calls (requests), median of the runs' median contexts, peak context, cache rewrites, tokens and
+    weighted cost (fresh input 1, cache write 1.25, cache read 0.1, output 5); harnesses that log no
+    per-call context add zeros there."""
+    found: dict[tuple[str, int], list[Json]] = {}
+    for quest in sorted({r["quest"] for r in runs}):
+        reviewed = 0
+        for r in sorted((r for r in runs if r["quest"] == quest), key=lambda r: r.get("began", "")):
+            reviewed += r["role"] == "reviewer"
+            found.setdefault((quest, reviewed if r["role"] == "reviewer" else reviewed + 1), []).append(r)
+    rows: list[Json] = []
+    for (quest, n), rs in sorted(found.items()):
+        medians = [r.get("median_context", 0) for r in rs if r.get("median_context")]
+        rows.append(
+            {
+                "quest": quest,
+                "round": n,
+                "agents": len(rs),
+                "calls": sum(r.get("requests", 0) for r in rs),
+                "median_context": int(statistics.median(medians)) if medians else 0,
+                "peak_context": max((r.get("peak_context", 0) for r in rs), default=0),
+                "rewrites": sum(r.get("rewrites", 0) for r in rs),
+                "tokens": sum(r["tokens"] for r in rs),
+                "weighted": sum(r.get("weighted", 0) for r in rs),
+            }
+        )
+    return rows
+
+
+def round_line(r: Json) -> str:
+    return (
+        f"round {r['round']}: {plural(r['agents'], 'agent')}, {plural(r['calls'], 'call')}, peak context "
+        f"{amount(r['peak_context'])}, {plural(r['rewrites'], 'rewrite')}, {amount(r['weighted'])} weighted"
+    )
+
+
+def spend_lines(c: Campaign, active: list[str]) -> dict[str, list[str]]:
+    """Per active quest, its rounds' lines (latest three) and total, from the harness logs."""
+    rows = rounds_of(usage(c)["runs"])
+    out: dict[str, list[str]] = {}
+    for pid in active:
+        mine = [r for r in rows if r["quest"] == pid]
+        if mine:
+            out[pid] = [round_line(r) for r in mine[-3:]]
+            if len(mine) > 3:
+                out[pid].insert(0, f"{len(mine) - 3} earlier rounds")
+    return out
+
+
 def usage(c: Campaign) -> Json:
     created = git(c.home, "log", "--follow", "--diff-filter=A", "--format=%ct", "--", f"{c.meta}/state.json").split()
     since = float(created[-1]) if created else 0.0
@@ -513,7 +583,44 @@ def usage(c: Campaign) -> Json:
                 "ran": max(0.0, st["ended"] - st["began"]) if st.get("ended") and st.get("began") else 0.0,
             }
         )
-    return {"campaign": c.state["campaign"], "since": since, "runs": runs, "lead": sessions, "jobs": jobs}
+    return {
+        "campaign": c.state["campaign"],
+        "since": since,
+        "runs": runs,
+        "rounds": rounds_of(runs),
+        "lead": sessions,
+        "jobs": jobs,
+    }
+
+
+def cmd_journal(a: argparse.Namespace) -> int:
+    c = find_campaign(Path.cwd())
+    c.quest(a.id.partition("--")[0])
+    wt = journal_place(c, a.id)
+    path = wt / c.meta / "journal" / f"{a.id}.md" if wt else None
+    if path is None or not path.exists():
+        raise CampaignError(f"{a.id} has no journal worktree to trim")
+    text = path.read_text()
+    n = live_lines(text)
+    if not a.trim:
+        print(f"{a.id}: {n} lines (cap {JOURNAL_CAP})")
+        return 0
+    kept, moved = trim_journal(text)
+    if not moved:
+        print(f"{a.id}: {n} lines, no older Doing entries to move")
+        return 0
+    history = path.with_name(f"{a.id}{HISTORY}.md")
+    old = (
+        history.read_text()
+        if history.exists()
+        else f"# {a.id}: journal history\n\nDoing entries trimmed from the journal, oldest first.\n\n"
+    )
+    history.write_text(old + "\n".join(moved) + "\n")
+    path.write_text(kept)
+    print(
+        f"{a.id}: moved {plural(moved.count(''), 'Doing entry').replace('entrys', 'entries')} to {history.name}; {n} -> {live_lines(kept)} lines"
+    )
+    return 0
 
 
 def amount(n: float) -> str:
@@ -576,6 +683,9 @@ def cmd_usage(a: argparse.Namespace) -> int:
                 if x
             ),
         )
+        print("\n" + paint("by quest and round", "bold"))
+        for r in u["rounds"]:
+            print(f"{'(unattributed)' if r['quest'] == '-' else r['quest']} {round_line(r)}")
         resumed = [r for r in runs if r.get("resume")]
         if resumed:
             print(

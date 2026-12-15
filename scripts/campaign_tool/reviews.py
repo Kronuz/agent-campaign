@@ -212,6 +212,9 @@ def drift(
 
 # the whole verdict is one word: "APPROVE WITH CONDITIONS" is no APPROVE
 VERDICT = re.compile(r"^Verdict:\s*\**\s*(\S[^\n]*?)[\s*.]*$", re.M)
+VERDICT_WORD = re.compile(
+    r"\**(APPROVE|CHANGES|REJECT)\**(?:\s*[.:;,\u2014\u2013-](?:\s|$)|\s+[\u2014\u2013-]\s|$)", re.I
+)
 REVIEWED = re.compile(r"^Commit:\s*\**\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b", re.M)  # sha or repo:sha
 
 
@@ -267,6 +270,8 @@ def read_review(text: str) -> Json:
         kind = cells[2].lower()
         findings.append({"id": cells[0], "blocking": cells[1].lower() == "yes" and kind != "nit", "kind": kind})
     said = verdict.group(1) if verdict else ""
+    word = VERDICT_WORD.match(said)  # "APPROVE. All closed." is APPROVE; "APPROVE WITH CONDITIONS" is not
+    said = word.group(1).upper() if word else said
     return {
         "verdict": "APPROVE" if said == "CHANGES" and findings and not any(f["blocking"] for f in findings) else said,
         "commit": reviewed.group(1) if reviewed else "",

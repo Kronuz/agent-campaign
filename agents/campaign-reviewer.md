@@ -34,6 +34,9 @@ not the story.
   the skill's `templates/review.md`: the `Commit:` you reviewed, the verdict, and one findings row
   per finding with its ID, Blocking and Kind. Do not edit code or other files, commit, push, or
   publish anything.
+- Economy: batch independent commands in one step and read files by range; wait on probes with
+  `campaign wait <ids>` as a background command when they end within 40 minutes, else write the
+  review and end your run naming the job ids.
 - Final message: the verdict and one line per blocking finding.
 - Run git as `git -C <path> ...` and never put `cd` in a command that runs git: Claude Code stops
   for the owner's approval on every `cd ... && git`, which stalls the campaign.

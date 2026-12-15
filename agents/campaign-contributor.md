@@ -32,9 +32,11 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
   own quest's jobs. The tool cancels only those whose result can no longer count at your head.
 - Cite a pending A/B or measurement in your journal's Evidence before you move the head past its
   commit, or the tool cancels it as superseded.
-- Never wait on a machine beyond your own iteration under `quiet light`. When only jobs remain,
-  wait at most once per turn (`campaign wait <ids> --timeout 600`), record the ids, and end your
-  turn; the lead resumes you when they finish.
+- Never wait on a machine beyond your own iteration under `quiet light`. Jobs expected to end
+  within 40 minutes: run `campaign wait <ids>` as a background command, which wakes you at their
+  end. Longer: write the journal, record the ids and end your run; the lead starts a fresh agent.
+- Economy: batch independent commands in one step, read files by range, keep the journal's live
+  part (State, Next, Evidence, open findings) under about 150 lines (`campaign journal ID --trim`).
 - A check that also fails on `main` is pre-existing and the lead's: show it with a job at `main`'s
   commit and report it; fix it only inside your file set, recorded under "Rulings I made".
 - Investigate before fixing when the cause is unknown: reproduce or measure on current `main`

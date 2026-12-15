@@ -9,7 +9,10 @@ ready for review, fixing <findings>, blocked on <who>: <what>.
 
 ## Doing
 
-<The current step, precisely enough for a fresh contributor to continue it.>
+One entry (a `-` bullet) per step, newest last; the live part of this journal (State, Next, Evidence,
+open findings) stays under about 150 lines: `campaign journal <id> --trim` moves old entries out.
+
+- <The current step, precisely enough for a fresh contributor to continue it.>
 
 ## Next
 
