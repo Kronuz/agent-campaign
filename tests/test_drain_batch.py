@@ -102,11 +102,11 @@ class Batch(unittest.TestCase):
         spec.update(cmd=f"bench {n}", cwd="", campaign="detent", repo="", build="make", commit="c0ffee", slot="d")
         return {"id": f"{n:06d}", "spec": spec, "state": {"state": "queued"}, "took": run, "build_took": build}
 
-    def light(self, n: int, submitted: float, minutes: int = 10) -> dict[str, Any]:
-        """A queued light job of Xapiand's that runs its declared MINUTES."""
+    def light(self, n: int, submitted: float, minutes: int = 10, cpus: int = 0) -> dict[str, Any]:
+        """A queued light job of Xapiand's that runs its declared MINUTES, keeping CPUS busy when given."""
         spec: dict[str, Any] = {"level": "light", "minutes": minutes, "priority": 0, "submitted": submitted}
         spec["after"] = list[str]()
-        spec.update(cmd=f"suite {n}", cwd="", campaign="xapiand", repo="")
+        spec.update(cmd=f"suite {n}", cwd="", campaign="xapiand", repo="", **({"cpus": cpus} if cpus else {}))
         return {"id": f"{n:06d}", "spec": spec, "state": {"state": "queued"}, "took": 60.0 * minutes}
 
     def ran(self, n: int, ended: float, batch: dict[str, float]) -> dict[str, Any]:
@@ -217,6 +217,34 @@ class Batch(unittest.TestCase):
                 self.assertLessEqual(len(during), self.jobs_cap)
                 for s in during:
                     self.assertLess(s["hold"] - s["batch"]["since"], self.minutes_cap)
+
+    def test_a3_the_yield_tick_starts_light_work_before_an_aged_drains_build(self) -> None:
+        """A3 (review F1): a full batch ended at NOW-100; the next drain, queued 83 minutes (aged, so it sorts
+        ahead of newer work), is not built yet; four light jobs at --cpus 4 (2 slots each: the host's 8) are
+        queued. The yield tick starts all four and not the build, which waits for a free slot; with no light
+        work queued, the same tick starts the build, so the series goes on."""
+        before = self.ran(1, NOW - 100, {"since": NOW - 900, "jobs": self.jobs_cap})
+        nxt = self.drain(2, NOW - 5000, 60, 120)
+        lights = [self.light(3 + k, NOW - 600, 30, cpus=4) for k in range(4)]
+        turn = {"until": NOW + 3000, "for": "drain turn", "opened": NOW - 600, "since": NOW - 600}
+        start, _, _ = self.module.plan([before, nxt, *lights], NOW, turn)
+        self.assertEqual(sorted(j["id"] for j in start), sorted(j["id"] for j in lights))
+        start, _, _ = self.module.plan([before, nxt], NOW, turn)
+        self.assertEqual([(j["id"], j["state"].get("phase")) for j in start], [(nxt["id"], "build")])
+
+    def test_a3_two_slot_light_jobs_wait_at_most_one_batch_over_an_aged_series(self) -> None:
+        """A3 (review F1): Detent's 15 built drains queued 90 minutes before (aged), and four of Xapiand's
+        light jobs at --cpus 4 queued just after the first takes its hold. Each starts at the first yield:
+        at most BATCH_JOBS drains take their hold while it waits, all of one batch."""
+        drains = [self.drain(1 + k, NOW - 5400, b, r) for k, (b, r) in enumerate(DETENT)]
+        lights = [self.light(100 + k, NOW + 100, 30, cpus=4) for k in range(4)]
+        seen = simulate(self.module, [*drains, *lights], NOW + 8 * 3600)
+        for j in lights:
+            hold = seen[j["id"]].get("hold", float("inf"))
+            during = [seen[d["id"]] for d in drains if NOW + 100 < seen[d["id"]].get("hold", float("inf")) < hold]
+            with self.subTest(light=j["id"], waited=hold - NOW - 100):
+                self.assertLessEqual(len(during), self.jobs_cap)
+                self.assertLessEqual(len({s["batch"]["since"] for s in during}), 1)
 
 
 if __name__ == "__main__":
