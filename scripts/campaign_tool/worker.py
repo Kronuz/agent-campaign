@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import json
 import math
 import os
@@ -15,7 +16,7 @@ import statistics
 import sys
 import time
 from collections import ChainMap, Counter
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1099,6 +1100,15 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     return cancelled
 
 
+@contextlib.contextmanager
+def start_lock() -> Iterator[None]:
+    """Starters check, clear and take the home one at a time, and a worker removes its own under the
+    same lock: a clear moves only the stale home it read. Never held while a worker runs."""
+    with open(jobs_dir() / ".worker.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def cmd_worker(a: argparse.Namespace) -> int:
     jd = jobs_dir()
     home = jd / ".worker"
@@ -1138,28 +1148,29 @@ def cmd_worker(a: argparse.Namespace) -> int:
             return False
 
     try:
-        ours = (home / "pid").read_text() == me  # re-executed by a restart: the home is already ours
-    except FileNotFoundError:
-        ours = False
-    try:
-        if not ours and not take():
-            held = worker_state()
-            if not held["why"]:
-                worker_log(f"worker {me} declines: worker {held['pid']} holds the home (heartbeat {held['age']:.0f}s)")
-                return 0
-            worker_log(f"worker {me} clears a stale home: {held['why']}")
-            stale = jd / f".worker.stale.{me}"
-            with contextlib.suppress(FileNotFoundError):  # its worker left meanwhile
+        with start_lock():
+            try:
+                ours = (home / "pid").read_text() == me  # re-executed by a restart: the home is already ours
+            except FileNotFoundError:
+                ours = False
+            if not ours and not take():
+                held = worker_state()
+                if not held["why"]:
+                    worker_log(
+                        f"worker {me} declines: worker {held['pid']} holds the home (heartbeat {held['age']:.0f}s)"
+                    )
+                    return 0
+                stale = jd / f".worker.stale.{me}"
                 home.rename(stale)
-            shutil.rmtree(stale, ignore_errors=True)
-            if not take():
-                worker_log(f"worker {me} declines: another worker took the home first")
-                return 0
+                worker_log(f"worker {me} clears a stale home: {held['why']}")
+                shutil.rmtree(stale, ignore_errors=True)
+                if not take():
+                    worker_log(f"worker {me} declines: another worker took the home first")
+                    return 0
     except OSError as e:
         worker_log(f"worker {me} declines: no home of its own can be put in place: {e}")
         return 1
     worker_log(f"worker {me} {'restarts on the current code' if ours else 'starts'}")
-    (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
     tick = float(os.environ.get("CAMPAIGN_WORKER_TICK", "2"))
     # its runners: a restart's execv keeps the old image's children, recorded or not; each job's CPU
     # samples and its charge
@@ -1171,6 +1182,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
     sampled = 0.0
     verdicts: dict[str, tuple[str, str]] = {}  # each queued job's superseded verdict (`cancel_superseded`)
     try:
+        (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
         while True:
             try:
                 if (owner := (home / "pid").read_text()) != me:
@@ -1231,6 +1243,6 @@ def cmd_worker(a: argparse.Namespace) -> int:
             worker_log(f"worker {me} stops: {type(e).__name__}: {e}")
         raise
     finally:
-        with contextlib.suppress(FileNotFoundError, ValueError):
+        with contextlib.suppress(OSError, ValueError), start_lock():
             if int((home / "pid").read_text()) == os.getpid():
                 shutil.rmtree(home, ignore_errors=True)

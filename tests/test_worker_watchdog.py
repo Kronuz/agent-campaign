@@ -222,6 +222,49 @@ class WorkerWatchdog(CampaignCase):
         )
         self.assertEqual(self.worker_pid(), pid)
 
+    def test_racing_starters_on_a_dead_home_leave_one_worker_that_cleared_it_once(self) -> None:
+        """Eight starters at once on a dead worker's home with a fresh heartbeat (several waits' ticks),
+        five rounds: the start lock lets one clear and take it; the rest decline, each logged once."""
+        procs: list[subprocess.Popen[bytes]] = []
+
+        def end_all() -> None:
+            for p in procs:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(p.pid, signal.SIGTERM)
+                p.wait()
+
+        self.addCleanup(end_all)
+        for rnd in range(5):
+            if rnd:
+                end_all()
+                self.wait_until(lambda: not self.home_dir.exists())
+                self.log.unlink()
+            jid, fake = self.queued(f"sleep {20 + rnd}")  # distinct: submit returns an identical live job
+            procs[:] = [
+                subprocess.Popen(
+                    [sys.executable, str(harness.CAMPAIGN), "worker"],
+                    cwd=self.home,
+                    env=self.env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                for _ in range(8)
+            ]
+            self.wait_until(lambda: sum(p.poll() is None for p in procs) <= 1)
+            log = self.logged()
+            survivors = [p.pid for p in procs if p.poll() is None]
+            self.assertEqual(len(survivors), 1, log)
+            self.assertEqual(self.worker_pid(), survivors[0], log)
+            started = {int(x) for x in re.findall(r"worker (\d+) starts", log)}
+            stopped = {int(x) for x in re.findall(r"worker (\d+) stops", log)}
+            self.assertLessEqual(started - stopped, set(survivors), log)  # no worker left without a word
+            self.assertNotIn("clears a stale home: no worker home", log)
+            for p in procs:  # one start or decline each
+                self.assertEqual(len(re.findall(rf"worker {p.pid} (?:starts|declines)", log)), 1, log)
+            self.assertEqual(started, set(survivors), log)  # the lock's guarantee: one clear, one start
+            self.assertEqual(re.findall(r"clears a stale home: (.*)", log), [f"pid {fake.pid} is dead"], log)
+            self.assertIn(self.job(jid)["state"], ("running", "done"), log)
+
     def test_a_worker_stopped_by_a_signal_logs_it(self) -> None:
         jid, _ = self.queued("sleep 30")
         self.run_cli(self.home, "wait", jid, "--timeout", "1")  # starts the worker
