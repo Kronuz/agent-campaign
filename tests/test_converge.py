@@ -440,3 +440,25 @@ class Converge(CampaignCase):
         self.assertNotIn("- A2 second", old)
         self.assertIn("- A2 second: a test\n", new)
         self.assertNotIn("a task bullet", new)
+
+    def test_f6_a_template_round_one_counts_before_appended_rounds(self) -> None:
+        """A round 1 written from the template (no heading, no commit) and rounds 2 and 3 appended under
+        `## Round N` in later commits count three rounds; rewritten in place, one stays one."""
+        round1 = (
+            "# feat review: design\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking |\n|---|---|\n| D1 | yes |\n\n"
+        )
+        later = "## Round {n}\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking |\n|---|---|\n| D{n} | yes |\n\n"
+        path = self.home / ".campaign/demo/reviews/feat-design.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        def revise(texts: list[str]) -> None:
+            for n, text in enumerate(texts):
+                path.write_text(text)
+                self.git(self.home, "add", ".")
+                self.git(self.home, "commit", "-qm", f"design revision {n}")
+
+        self.quest_with_criteria()
+        revise([round1, round1.replace("Verdict: CHANGES", "Verdict: REJECT")])
+        self.assertEqual(self.history("design"), ["REJECT"])
+        revise([round1 + later.format(n=2), round1 + later.format(n=2) + later.format(n=3)])
+        self.assertEqual(self.history("design"), ["CHANGES"] * 3)  # round 1 rewritten back to CHANGES
