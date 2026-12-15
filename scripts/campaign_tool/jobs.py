@@ -613,9 +613,8 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
 ALL = "*"  # the build directories of a job whose command names none: it may write any
 DIR = r"build(?:[-_][\w.+-]*)?"  # a build directory's name, as disk.BUILD_DIRS names them
 END = r"(?=$|[/\s'\";&|)])"
-WRITTEN = re.compile(
-    rf"(?:-[BCo]\s*|--build[=\s]+|--builddir[=\s]+|\bmkdir\s+(?:-p\s+)?|>>?\s*)['\"]?(?:\./)?({DIR}){END}"
-)
+BUILT = re.compile(rf"(?:-[BC]\s*|--build[=\s]+|--builddir[=\s]+)['\"]?(?:\./)?({DIR}){END}")
+DROPPED = re.compile(rf"(?:-o\s*|\bmkdir\s+(?:-p\s+)?|>>?\s*)['\"]?(?:\./)?({DIR}){END}")
 ENTERED = re.compile(rf"\bcd\s+['\"]?(?:\./)?({DIR}){END}")
 NAMED = re.compile(rf"(?:^|(?<=[\s'\"=(:]))(?:\./)?({DIR})(?=/)|--test-dir[=\s]+['\"]?(?:\./)?({DIR}){END}")
 BUILDS = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:ninja|make|cmake\s+--build|meson\s+compile)(?=$|[\s;&|)'\"])")
@@ -623,31 +622,41 @@ BUILDS = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:ninja|make|cmake\s+--build|meson\
 
 def dir_names(text: str) -> set[str]:
     """Every build directory TEXT names: after a build or test flag, entered, or as a path's head."""
-    found = {*WRITTEN.findall(text), *ENTERED.findall(text)}
+    found = {*BUILT.findall(text), *DROPPED.findall(text), *ENTERED.findall(text)}
     return found | {x for pair in NAMED.findall(text) for x in pair if x}
 
 
+class Dirs(NamedTuple):
+    """The build directories a job may write and those it only reads; DROPS, among WRITES, are those it
+    writes only by dropping files in (a redirection, mkdir, -o), without building them."""
+
+    writes: frozenset[str]
+    reads: frozenset[str]
+    drops: frozenset[str]
+
+
 @functools.lru_cache(maxsize=1 << 10)
-def _job_dirs(cmd: str, build: str, cwd: str) -> tuple[frozenset[str], frozenset[str]]:
-    def at(names: set[str]) -> set[str]:
-        return {os.path.normpath(os.path.join(cwd, x)) for x in names}
+def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
+    def at(names: set[str]) -> frozenset[str]:
+        return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
 
-    builds = bool(build) or bool(BUILDS.search(cmd))
-    written = at(set(WRITTEN.findall(cmd))) | at(dir_names(build))
+    built = at(set(BUILT.findall(cmd))) | at(dir_names(build))
     if BUILDS.search(cmd):
-        written |= at(set(ENTERED.findall(cmd)))
+        built |= at(set(ENTERED.findall(cmd)))
     named = at(dir_names(cmd))
-    if not written | named or (builds and not written):
-        written = {ALL}
-    return frozenset(written), frozenset() if ALL in written else frozenset(named - written)
+    if not named | built or ((build or BUILDS.search(cmd)) and not built):
+        return Dirs(frozenset({ALL}), frozenset(), frozenset())
+    drops = at(set(DROPPED.findall(cmd))) - built
+    return Dirs(built | drops, named - built - drops, drops)
 
 
-def job_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
-    """The build directories a job writes and those it only reads, relative to its checkout's root, by
-    the names its --build and command give them: written when its --build names one, or its command
-    names one after -B, --build, -C, --builddir, -o, mkdir or a redirection, or enters one and builds
-    (ninja, make, cmake --build); read when its command names one otherwise (--test-dir D, D/..., cd D). A job that builds
-    without naming where, or names none, writes ALL and reads nothing it does not build."""
+def job_dirs(spec: Json) -> Dirs:
+    """The build directories a job may write and those it only reads, relative to its checkout's root,
+    by the names its --build and command give them: built when its --build names one, or its command
+    names one after -B, --build, -C or --builddir, or enters one and builds (ninja, make, cmake
+    --build); dropped into after -o, mkdir or a redirection; read when named otherwise (--test-dir D,
+    D/..., cd D). A job that builds without naming where, or names none, writes ALL and reads nothing.
+    Whether a dropped-into directory is read or built is the slot's call (`runner.slot_dirs`)."""
     return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
 
 
@@ -658,15 +667,17 @@ def touches(writes: Collection[str], dirs: Collection[str]) -> bool:
 
 def shares(build: Json, spec: Json) -> bool:
     """Whether BUILD writes a build directory SPEC names, so SPEC runs on its outputs."""
-    writes, reads = job_dirs(spec)
-    return touches(job_dirs(build)[0], writes | reads)
+    mine = job_dirs(spec)
+    return touches(job_dirs(build).writes, mine.writes | mine.reads)
 
 
 STAMP_KEEP = 8  # a stamp's last lines, and each directory's last writers, kept beyond the awaited builds
 
 
 class Line(NamedTuple):
-    """A line of a slot's stamp: the job, its code, the build directories it writes and only reads."""
+    """A line of a slot's stamp: the job, its code, the build directories it writes and only reads in
+    the slot (`runner.slot_dirs`). It vouches for each directory in WRITES as built at CODE; ALL, a job
+    naming none, may write every directory and vouches for none."""
 
     job: str
     code: str
@@ -702,8 +713,8 @@ def stamp_lines(slot: str) -> list[Line]:
 def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
     """The (job, code) of the stamp LINES that bear on JOB's outputs: its own and those of the jobs that
     may write a build directory it names (`touches`). Every reader of a slot job's stamp reads these."""
-    writes, reads = job_dirs(job["spec"])
-    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, writes | reads)]
+    mine = job_dirs(job["spec"])
+    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, mine.writes | mine.reads)]
 
 
 def read_stamp(slot: str, job: Json | None = None) -> list[tuple[str, str]]:

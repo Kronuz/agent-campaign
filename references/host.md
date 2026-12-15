@@ -123,17 +123,22 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
   `build-*`, `build_*`): a line is `JOB CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job
   that may write every directory (a slot stamped before directories reads so too). The directories
-  come from the job's `--build` and command by name: written after `-B`, `--build`, `-C`,
-  `--builddir`, `-o`, `mkdir` or a redirection, or entered (`cd D`) by a command that builds (ninja,
-  make, `cmake --build`); read when named otherwise (`--test-dir D`, `D/...`). A job that builds
-  without naming where, or names no directory (an opaque script), counts as writing every directory:
-  the heuristic errs toward refusing, never toward a wrong result. Every reader of a job's stamp reads
-  only the lines that bear on it: its own and those that may write a directory it names.
-  - A job that reads a directory it does not write runs only when that directory's last writer is
-    at its code (or differs only in docs and `.campaign/` files), passed, and the directory exists;
-    else it ends 125 naming the stamp ("build directory D in slot S is stamped at X by J") and how
-    to resubmit: with `--build`, or `--after` a passing build of D at its code. `job rerun` of such
-    a job refuses while the stamp would refuse it again, and says the same.
+  come from the job's `--build` and command by name. A job builds D when its `--build` names D, or
+  its command names D after `-B`, `--build`, `-C` or `--builddir`, or enters it (`cd D`) and builds
+  (ninja, make, `cmake --build`). A job that only drops files into D (`-o`, `mkdir`, a redirection)
+  reads D when the slot holds D already, and builds it when it creates it. A job reads D when it
+  names D otherwise (`--test-dir D`, `D/...`). A line vouches for D as built at its code only when
+  its job built D. A job that builds without naming where, or names no directory, counts as writing
+  every directory and vouches for none. Every reader of a job's stamp reads only the lines that bear
+  on it: its own and those that may write a directory it names.
+  - The limit: a reader that reaches D only through a script or a variable (`./test.sh`,
+    `B=build; ctest --test-dir $B`) names no directory, so the tool does not check it, and it can
+    run on objects built at other code. Name D in the command (`--test-dir build`) to have it checked.
+  - A job that reads a directory it does not write runs only when that directory's last writer
+    built it at its code (or at code differing only in docs and `.campaign/` files), passed, and the
+    directory exists; else it ends 125 naming the stamp ("build directory D in slot S is stamped at
+    X by J") and how to resubmit: with `--build`, or `--after` a passing build of D at its code.
+    `job rerun` of such a job refuses while the stamp would refuse it again, and says the same.
   - A job at a build B's code `--after` B, where B writes a directory the job names, runs only if,
     since B, no job wrote those directories but B's same-code dependents and the job's own same-slot
     builds; else (a `--sync` job, other `--env`, higher-priority work, a slot made again) it ends 125
@@ -152,8 +157,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     B wrote a directory it names between them, its own prerequisites aside (`raced`: by the stamp
     while it holds both lines, else by start and end times; B pruned from the store leaves it
     unknown): a raced job is never reused, never evidence, and stays in the store. Within one
-    priority, the worker tries a slot's same-code dependents of its latest build first; priority and
-    aging come before that.
+    priority, the worker tries first the same-code dependents of the latest build of each directory
+    in a slot; priority and aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
   heavy hold, keeping the slot.

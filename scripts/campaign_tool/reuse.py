@@ -438,7 +438,7 @@ def slot_races(
             prerequisites.add(jid)
             todo.extend((jobs.get(jid) or {"spec": {}})["spec"].get("after", []))
     began = slot_start(job["state"]) or 0.0
-    writes, reads = job_dirs(spec)
+    writes, reads, _ = job_dirs(spec)
     out: list[tuple[str, list[tuple[str, str]] | None]] = []
     for bid in spec.get("after", []):
         b = jobs.get(bid)
@@ -457,7 +457,7 @@ def slot_races(
                 if slot_of(x["spec"]) == slot
                 and (start := slot_start(x["state"]))
                 and ran(x["state"])
-                and touches(job_dirs(x["spec"])[0], writes | reads)
+                and touches(job_dirs(x["spec"]).writes, writes | reads)
             )
             between = [
                 (x, slot_code(jobs[x]["spec"]))

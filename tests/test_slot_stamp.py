@@ -34,27 +34,81 @@ class Dirs(unittest.TestCase):
     def test_a1_the_directories_a_command_names(self) -> None:
         module = campaign_module()
         dirs = module.job_dirs
-        cases: list[tuple[dict[str, Any], tuple[set[str], set[str]]]] = [
-            ({"cmd": "sh -c 'ctest --test-dir build-ninja -R \"^(a|b)$\"'"}, (set(), {"build-ninja"})),
+        cases: list[tuple[dict[str, Any], tuple[set[str], set[str], set[str]]]] = [
+            ({"cmd": "sh -c 'ctest --test-dir build-ninja -R \"^(a|b)$\"'"}, (set(), {"build-ninja"}, set())),
             (
                 {"cmd": "test -x build-ninja/bin/x", "build": "cmake -B build-ninja && cmake --build build-ninja"},
-                ({"build-ninja"}, set()),
+                ({"build-ninja"}, set(), set()),
             ),
             (
                 {"cmd": "cmake -B build-tsan -G Ninja && cmake --build build-tsan && ctest --test-dir build-tsan"},
-                ({"build-tsan"}, set()),
+                ({"build-tsan"}, set(), set()),
             ),
-            ({"cmd": "cd build && ctest"}, (set(), {"build"})),
-            ({"cmd": "mkdir -p build && echo built > build/out"}, ({"build"}, set())),
-            ({"cmd": "cc -o build/x x.c && build/x >> build_log/out"}, ({"build", "build_log"}, set())),
-            ({"cmd": "cd build && ninja && ctest"}, ({"build"}, set())),
-            ({"cmd": "ctest --test-dir build", "cwd": "sub"}, (set(), {"sub/build"})),
-            ({"cmd": "python3 tests/run.py -j 4"}, ({"*"}, set())),
-            ({"cmd": "make -j4 && ctest --test-dir build"}, ({"*"}, set())),
-            ({"cmd": "npm run build"}, ({"*"}, set())),
+            ({"cmd": "cd build && ctest"}, (set(), {"build"}, set())),
+            ({"cmd": "mkdir -p build && echo built > build/out"}, ({"build"}, set(), {"build"})),
+            (
+                {"cmd": "cc -o build/x x.c && build/x >> build_log/out"},
+                ({"build", "build_log"}, set(), {"build", "build_log"}),
+            ),
+            ({"cmd": "ninja -C build && ctest --test-dir build > build/log"}, ({"build"}, set(), set())),
+            ({"cmd": "cd build && ninja && ctest"}, ({"build"}, set(), set())),
+            ({"cmd": "ctest --test-dir build", "cwd": "sub"}, (set(), {"sub/build"}, set())),
+            ({"cmd": "python3 tests/run.py -j 4"}, ({"*"}, set(), set())),
+            ({"cmd": "make -j4 && ctest --test-dir build"}, ({"*"}, set(), set())),
+            ({"cmd": "make -j4 > build/log"}, ({"*"}, set(), set())),
+            ({"cmd": "npm run build"}, ({"*"}, set(), set())),
         ]
-        for spec, (writes, reads) in cases:
-            self.assertEqual(dirs(spec), (frozenset(writes), frozenset(reads)), spec)
+        for spec, (writes, reads, drops) in cases:
+            self.assertEqual(tuple(dirs(spec)), (frozenset(writes), frozenset(reads), frozenset(drops)), spec)
+
+
+class Order(unittest.TestCase):
+    """The worker's first tier: the dependents of the latest build of each directory in a slot."""
+
+    def test_a2_a_later_build_of_another_directory_keeps_the_chains_dependents_first(self) -> None:
+        """msg-325's queue: B1 built `build` at C, then a mutant B2 built build-mutant-1 at M. B1's
+        dependent D1 stays first, ahead of a shorter outsider O writing `build` that would move it; a
+        later build of `build`, or of every directory, takes the place."""
+        module = campaign_module()
+
+        def j(
+            jid: str, cmd: str, commit: str, state: str, *, started: float = 0, after: str = "", minutes: int = 30
+        ) -> dict[str, Any]:
+            spec = {"slot": "s", "cmd": cmd, "commit": commit, "repo": "", "cwd": "", "after": [after] if after else []}
+            return {
+                "id": jid,
+                "spec": {**spec, "minutes": minutes, "submitted": 10},
+                "state": {"state": state, "started": started},
+            }
+
+        chain = [
+            j("b1", "ninja -C build", "C", "done", started=1),
+            j("b2", "ninja -C build-mutant-1", "M", "done", started=2),
+            j("d1", "ctest --test-dir build", "C", "queued", after="b1"),
+            j("d2", "ctest --test-dir build-mutant-1", "M", "queued", after="b2"),
+            j("o", "ninja -C build", "X", "queued", minutes=5),
+        ]
+        later: dict[str, tuple[list[dict[str, Any]], set[str]]] = {
+            "": ([], {"d1", "d2"}),
+            "of build": (
+                [
+                    j("b3", "ninja -C build", "Y", "done", started=3),
+                    j("d3", "ctest --test-dir build", "Y", "queued", after="b3"),
+                ],
+                {"d2", "d3"},
+            ),
+            "of every directory": (
+                [j("b3", "make -j4", "Y", "done", started=3), j("d3", "true d3", "Y", "queued", after="b3")],
+                {"d3"},
+            ),
+        }
+        for name, (extra, first) in later.items():
+            with self.subTest(later=name):
+                jobs = chain + extra
+                self.assertEqual(module.slot_dependents(jobs), first)
+                queued = [x for x in jobs if x["state"]["state"] == "queued"]
+                order = [x["id"] for x in module.queue_order(queued, set(), first=first)]
+                self.assertEqual(order.index("d1") < order.index("o"), "d1" in first, order)
 
 
 class Stamp(CampaignCase):
@@ -100,6 +154,13 @@ class Stamp(CampaignCase):
         self.assertIn(cause, s["note"])
         self.assertIn(f"campaign: {s['note']}", self.log(jid))
         self.assertNotIn(jid, self.ran())
+
+    def line(self, jid: str) -> tuple[set[str], set[str]]:
+        """The build directories JID's line in the slot's stamp says it wrote and read."""
+        module = campaign_module()
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
+            x = next(x for x in module.stamp_lines("s") if x.job == jid)
+        return set(x.writes), set(x.reads)
 
     def unbuilt(self, jid: str, why: str) -> None:
         self.refused(jid, why)
@@ -148,6 +209,52 @@ class Stamp(CampaignCase):
         (self.slot / "build").mkdir()
         reader = self.run_in(self.c, read(), "--sync")
         self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {older}")
+
+    def test_a1_a_job_dropping_files_into_a_built_directory_reads_it(self) -> None:
+        """A redirection, an append, a mkdir of a subdirectory and -o into `build`, which the slot holds:
+        each makes the job a reader of `build`. Held at C2, each refuses at C naming the stamp; after a
+        build at C, each runs, and its line reads `build` and vouches for no build of it."""
+        drops = {
+            "redirect": f"{read()} > build/test.log 2>&1",
+            "append": f"{read()} >> build/test.log",
+            "mkdir": f"mkdir -p build/reports && {read()}",
+            "-o": f"{read()} && sort -o build/sorted.txt ran.txt",
+        }
+        other = self.run_in(self.c2, build(), "--sync")
+        for name, cmd in drops.items():
+            with self.subTest(name, at="other code"):
+                self.unbuilt(self.run_in(self.c, cmd, "--sync"), f"is stamped at {self.c2[:12]} by {other}")
+        self.passed(self.run_in(self.c, f"{build()}; true mine", "--sync"))
+        for name, cmd in drops.items():
+            with self.subTest(name, at="its code"):
+                jid = self.run_in(self.c, f"{cmd}; true {name}", "--sync")
+                self.passed(jid)
+                self.assertEqual(self.line(jid), (set(), {"build"}))
+
+    def test_a1_a_job_creating_a_directory_by_dropping_files_builds_it(self) -> None:
+        """mkdir and a redirection into `build`, which the slot does not hold: the job built it at its
+        code; a reader at that code runs on it, and the same job at other code reads it and refuses."""
+        make = 'mkdir -p build && git rev-parse HEAD > build/out.txt && echo "$JOB_ID" >> built.txt'
+        first = self.run_in(self.c, make, "--sync")
+        self.passed(first)
+        self.assertEqual(self.line(first), ({"build"}, set()))
+        reader = self.run_in(self.c, read(), "--sync")
+        self.passed(reader)
+        self.assertIn(reader, self.ran())
+        again = self.run_in(self.c2, make, "--sync")
+        self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
+
+    def test_a1_a_job_naming_no_build_of_a_directory_vouches_for_none(self) -> None:
+        """After a build of `build` at C, a job at C that names no directory, or builds without naming
+        where, may have written `build` and built none: a reader at C after it refuses naming it."""
+        unnamed = {"names nothing": "true unnamed", "builds unnamed": 'ninja && echo "$JOB_ID" >> built.txt'}
+        for name, cmd in unnamed.items():
+            with self.subTest(name):
+                self.passed(self.run_in(self.c, f"{build()}; true {name}", "--sync"))
+                mid = self.run_in(self.c, cmd, "--sync")
+                self.passed(mid)
+                reader = self.run_in(self.c, f"{read()}; true {name}", "--sync")
+                self.unbuilt(reader, f"was last written at {self.c[:12]} by {mid}, which names no build of it")
 
     # A2: a job writing only its own directory never moves another chain's
 
@@ -258,6 +365,22 @@ class Stamp(CampaignCase):
         again = r.out.strip().splitlines()[-1].split()[0].rstrip(":")
         self.wait(again)
         self.passed(again)
+
+    def test_a4_a_rerun_after_a_job_naming_no_build_would_refuse_again(self) -> None:
+        """A reader refused because its prerequisite P, at its code, names no build of `build`: rerun with
+        P, or with P queued, it would refuse again, since P vouches for no build of `build`."""
+        self.passed(self.run_in(self.c, build(), "--sync"))
+        p = self.run_in(self.c, "true unnamed", "--sync")
+        reader = self.run_in(self.c, read(), "--after", p, "--sync")
+        self.unbuilt(reader, f"by {p}, which names no build of it")
+        module = campaign_module()
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
+            job = module.load_job(self.root / "jobs" / reader)
+            why = module.refused_again(job, job["spec"], {p})
+        self.assertTrue(
+            why.startswith(f"{reader} would end 125 again, its command not run: build directory build"), why
+        )
+        self.assertIn(f"by {p}, which names no build of it", why)
 
     def test_a4_a_job_building_its_own_directory_after_a_build_of_another_runs(self) -> None:
         """msg-542: TSan T builds build-tsan --after B, which built `build`; a docs-only commit's job and a
