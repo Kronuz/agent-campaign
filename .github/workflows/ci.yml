@@ -4,8 +4,8 @@ on:
     branches: [main, 'quest/**']
   pull_request:
   workflow_dispatch:
-concurrency:
-  group: ci-${{ github.ref }}
+concurrency:  # a branch's push run and its PR's run test the same commit: keep the newest
+  group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
   lint:
