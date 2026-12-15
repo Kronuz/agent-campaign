@@ -305,17 +305,17 @@ def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
     review file in git and its present text; a round without a commit is its position in the file. A later
     revision gives a round's verdict."""
     repo = c.repo(c.quests[pid])
-    rounds: list[str] = []  # (key, verdict) per revision's round, oldest first
-    keys: list[str] = []
+    rounds: list[tuple[str, str]] = []  # (key, verdict) per revision's round, oldest first
     for _, text in review_revisions(c, pid, lens):
         with contextlib.suppress(CampaignError):
             for j, part in enumerate(review_rounds(text) or [text]):
                 info = read_review(part)
-                keys.append(commit_key(repo, info["commit"]) if info["commit"] else f"position {j}")
-                rounds.append(info["verdict"])
+                key = commit_key(repo, info["commit"]) if info["commit"] else f"position {j}"
+                rounds.append((key, info["verdict"]))
+    keys = [k for k, _ in rounds]
     full = {k: max((f for f in keys if f.startswith(k)), key=len) for k in keys if re.fullmatch(r"[0-9a-f]+", k)}
     seen: dict[str, str] = {}
-    for k, said in zip(keys, rounds, strict=True):
+    for k, said in rounds:
         seen[full.get(k, k)] = said
     return list(seen.values())
 
