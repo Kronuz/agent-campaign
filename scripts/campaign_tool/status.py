@@ -766,20 +766,25 @@ SCREEN = 60  # lines brief and status print unless asked for all (--full)
 def cmd_status(a: argparse.Namespace) -> int:
     if a.all:
         return machine_status()
+    tail: list[str] = []  # the to-do list: the lead acts on it, so the cap never cuts it
     if a.json or getattr(a, "full", False):
         with frozen():
-            return show_status(a)
+            code = show_status(a, tail)
+        print("\n".join(tail))
+        return code
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), frozen():
-        code = show_status(a)
+        code = show_status(a, tail)
     lines = buf.getvalue().splitlines()
-    print("\n".join(lines[:SCREEN]))
-    if len(lines) > SCREEN:
-        print(f"... {plural(len(lines) - SCREEN, 'more line')} (`campaign {'brief' if a.brief else 'status'} --full`)")
+    room = max(SCREEN - len(tail), 0)
+    print("\n".join(lines[:room]))
+    if len(lines) > room:
+        print(f"... {plural(len(lines) - room, 'more line')} (`campaign {'brief' if a.brief else 'status'} --full`)")
+    print("\n".join(tail))
     return code
 
 
-def show_status(a: argparse.Namespace) -> int:
+def show_status(a: argparse.Namespace, tail: list[str]) -> int:
     c = find_campaign(Path.cwd())
     reap()
     if not a.json and (line := keep_title(c)):
@@ -807,8 +812,7 @@ def show_status(a: argparse.Namespace) -> int:
             print(json.dumps(b, indent=2))
         else:
             print_brief(b)
-            for line in todo_lines(listed) if listed is not None else []:
-                print(line)
+            tail += todo_lines(listed) if listed is not None else []
         return 0
     found: list[tuple[str, str]] = [] if a.brief else problems(c)
     o = overview(c)
@@ -893,9 +897,7 @@ def show_status(a: argparse.Namespace) -> int:
     for severity, message in found:
         print_problem(severity, message)
     if listed is not None:
-        print()
-        for line in todo_lines(listed, None):
-            print(line)
+        tail += ["", *todo_lines(listed, None)]
     return 0
 
 

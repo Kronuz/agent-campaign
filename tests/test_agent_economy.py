@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,8 +83,21 @@ class AgentEconomy(CampaignCase):
         for cmd in ("brief", "status"):
             out = self.ok(self.home, cmd).out.splitlines()
             self.assertEqual(len(out), 61, cmd)
-            self.assertRegex(out[-1], rf"^\.\.\. \d+ more lines \(`campaign {cmd} --full`\)$")
+            self.assertTrue(
+                any(re.search(rf"^\.\.\. \d+ more lines \(`campaign {cmd} --full`\)$", x) for x in out), cmd
+            )
             self.assertGreater(len(self.ok(self.home, cmd, "--full").out.splitlines()), 80)
+
+    def test_the_cap_never_cuts_the_to_do_list(self) -> None:
+        for k in range(3):
+            self.ok(self.home, "new", f"leaf{k}", "--title", "t", "--risk", "low", "--files", f"leaf{k}.py")
+        self.ok(self.home, "message", "demo:", "\n".join(f"note {n}" for n in range(80)), "--from", "x")
+        for cmd in ("brief", "status"):
+            for flags in ((), ("--full",)):
+                out = self.ok(self.home, cmd, *flags).out.splitlines()
+                self.assertEqual(out[-1], "todo: start leaf2: launchable: `campaign start leaf2`", (cmd, flags))
+                self.assertEqual(len([x for x in out if x.startswith("todo: start")]), 3, (cmd, flags))
+            self.assertEqual(len(self.ok(self.home, cmd).out.splitlines()), 61, cmd)
 
     def long_journal(self) -> Path:
         wt = self.started("fix", files="app.py")
