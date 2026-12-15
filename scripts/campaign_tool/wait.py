@@ -7,8 +7,12 @@ import contextlib
 import fcntl
 import os
 import select as os_select
+import signal
 import sys
+import threading
 import time
+import traceback
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +25,7 @@ from .journals import journal_state
 from .leads import watch_leads
 from .mail import fetch_peers, inbox, mailbox, peers, push_outbox
 from .repo import common_dir, frozen, has_ref, rev
-from .runner import ensure_worker, reap
+from .runner import ensure_worker, reap, worker_log
 from .state import branches
 from .title import keep_title
 from .todo import SHOWN, repeat_seconds, todo, todo_lines
@@ -191,6 +195,7 @@ def wait_events(c: Campaign, timeout: float) -> int:
     code = 0
     while True:
         with Watch(places()) as watching:  # watched before the looks below: nothing slips between
+            ensure_worker()  # first: whatever the rest of the tick blocks on, a dead worker is restarted
             reap()
             exchange()
             watch_leads()
@@ -213,8 +218,6 @@ def wait_events(c: Campaign, timeout: float) -> int:
             if timeout and time.time() - start >= timeout:
                 code = 3
                 break
-            if any(j["state"].get("state") == "queued" for j in running):
-                ensure_worker()
             if watching.paths != watched(places()):  # a job began: watch its directory too
                 continue
             watching.wait(tick)
@@ -281,8 +284,8 @@ def wait_for(ids: list[str], any_one: bool, timeout: float) -> int:
     start = time.time()
     tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
     while True:
+        ensure_worker()  # first: whatever the rest of the tick blocks on, a dead worker is restarted
         reap()
-        ensure_worker()
         watch_leads()
         watch_calls()
         jobs = {x: load_job(jobs_dir() / x) for x in ids}
@@ -302,7 +305,55 @@ def wait_for(ids: list[str], any_one: bool, timeout: float) -> int:
     return 0 if all(j["state"].get("state") == "done" for j in finished) else 1
 
 
+class Overran(Exception):
+    """A wait still in a tick at its --timeout plus one tick."""
+
+
+@contextlib.contextmanager
+def deadline(seconds: float) -> Iterator[None]:
+    """Raises Overran in the main thread SECONDS from now, whatever it blocks on (a held lock, a hung
+    read of the job store): a wait's --timeout holds. No limit for 0, nor off the main thread."""
+    if not seconds or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def fire(*_: object) -> None:
+        raise Overran
+
+    old = signal.signal(signal.SIGALRM, fire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def blocked_in(e: BaseException) -> str:
+    """The innermost call of this tool's code that E interrupted, as "function (module.py:line)"."""
+    where = "?"
+    for frame, line in list(traceback.walk_tb(e.__traceback__))[:-1]:  # the last is the alarm's handler
+        code = frame.f_code
+        if Path(code.co_filename).parent == Path(__file__).parent:
+            where = f"{code.co_name} ({Path(code.co_filename).name}:{line})"
+    return where
+
+
 def cmd_wait(a: argparse.Namespace) -> int:
+    tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
+    try:
+        with deadline(a.timeout + tick if a.timeout else 0):
+            return waiting(a)
+    except Overran as e:
+        where = blocked_in(e)
+        worker_log(f"wait {os.getpid()}: past its --timeout {a.timeout:g}, blocked in {where}")
+        if a.commits:  # nothing new is recorded as seen: the next wait shows it
+            print(woken_by([], [], [], [], a.timeout))
+        print(f"still waiting after {a.timeout:g}s: a tick blocked in {where} past the timeout")
+        return 3
+
+
+def waiting(a: argparse.Namespace) -> int:
     reap()
     with contextlib.suppress(Exception):  # waiting outside a campaign has no title to keep
         if line := keep_title(find_campaign(Path.cwd())):

@@ -115,9 +115,43 @@ def drop_quest_slot(spec: Json) -> None:
 LIGHT_BUILD_JOBS = int(os.environ.get("CAMPAIGN_LIGHT_BUILD_JOBS") or 4)  # per light job; several run at once
 
 
+WORKER_COMMAND = re.compile(r"\bcampaign(?:\.py)? worker$")  # `ps -o command=` of a worker, any install
+
+
+def worker_state() -> Json:
+    """The worker's home as starters read it: its pid, its heartbeat's age (None when gone), and why it
+    is not alive ("" when it is): its pid must run a worker (not dead, not reused) and its heartbeat
+    be fresher than STALE."""
+    home = jobs_dir() / ".worker"
+    beat = mtime(home / "heartbeat")
+    try:
+        pid = int((home / "pid").read_text())
+    except (OSError, ValueError):
+        pid = 0
+    age = None if beat is None else max(0.0, time.time() - beat)
+    if not pid:
+        why = "no worker home" if beat is None else "its home names no pid"
+    elif not alive(pid):
+        why = f"pid {pid} is dead"
+    elif not WORKER_COMMAND.search(sh(["ps", "-o", "command=", "-p", str(pid)], check=False)):
+        why = f"pid {pid} is not a worker (reused)"
+    elif age is None:
+        why = "no heartbeat"
+    elif age >= STALE:
+        why = f"heartbeat {age:.0f}s old"
+    else:
+        why = ""
+    return {"pid": pid, "age": age, "why": why}
+
+
 def worker_alive() -> bool:
-    beat = mtime(jobs_dir() / ".worker" / "heartbeat")
-    return beat is not None and time.time() - beat < STALE
+    return not worker_state()["why"]
+
+
+def worker_log(line: str) -> None:
+    """Appends LINE, stamped, to worker.log: why a worker started, declined or stopped."""
+    with contextlib.suppress(OSError), open(jobs_dir() / "worker.log", "a") as fh:
+        fh.write(f"{stamp()} {line}\n")
 
 
 def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
@@ -133,9 +167,27 @@ def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
         )
 
 
+def detach(args: list[str], log: Path) -> None:
+    """Starts the campaign command ARGS orphaned at once: an agent harness that kills a stopped call's
+    process tree by parent pid (past any session) never reaches it."""
+    with open(log, "ab") as fh:
+        subprocess.run(
+            ["/bin/sh", "-c", '"$@" &', "sh", sys.executable, str(ENTRY), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=fh,
+            stderr=fh,
+            start_new_session=True,
+            close_fds=True,
+            cwd=jobs_dir(),
+            check=False,
+        )
+
+
 def ensure_worker() -> None:
-    if not worker_alive() and any(j["state"].get("state") == "queued" for j in all_jobs()):
-        spawn(["worker"], jobs_dir() / "worker.log")
+    state = worker_state()
+    if state["why"] and any(j["state"].get("state") == "queued" for j in all_jobs()):
+        worker_log(f"pid {os.getpid()} starts a worker: jobs are queued and {state['why']}")
+        detach(["worker"], jobs_dir() / "worker.log")
 
 
 def session_pids(sid: int) -> list[int]:
