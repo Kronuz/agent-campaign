@@ -10,7 +10,82 @@ from unittest import mock
 
 from harness import CampaignCase, campaign_module
 
-HISTORY = Path(__file__).parent / "fixtures" / "evidence-once-correctness-history.json"
+# evidence-once's correctness review, one entry per revision of its file in campaign-v3's git history:
+# the commit time and the file's Commit, Verdict and Date lines (each rewrote the file; 7 distinct commits).
+HISTORY = [
+    (
+        1795545316,
+        [
+            "Commit: agent-campaign:7e83a5650b89890c7f9aa1ec322b41155c351f7d (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-24",
+        ],
+    ),
+    (
+        1795582572,
+        [
+            "Commit: agent-campaign:6bf23e942ae413ccaf3fe0410c4868927fdb249b (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-24",
+        ],
+    ),
+    (
+        1795598698,
+        [
+            "Commit: agent-campaign:5ab4c213d6c4b56c02a7abe39599572ee1363afb (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-25",
+        ],
+    ),
+    (
+        1795604318,
+        [
+            "Commit: agent-campaign:ac6658f60f360c947c7adb72e6c3e29c943a28a1 (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-25",
+        ],
+    ),
+    (
+        1795614615,
+        [
+            "Commit: agent-campaign:dd740ed0a6b1cba87cedee379519a8bed6f2b7cb (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-25",
+        ],
+    ),
+    (
+        1795617357,
+        [
+            "Commit: agent-campaign:dd740ed0a6b1cba87cedee379519a8bed6f2b7cb (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-25",
+        ],
+    ),
+    (
+        1796093961,
+        [
+            "Commit: agent-campaign:693c33981c6bff2e913aab9259ce3ec41a3a1e7b (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-30",
+        ],
+    ),
+    (
+        1796094228,
+        [
+            "Commit: agent-campaign:693c33981c6bff2e913aab9259ce3ec41a3a1e7b (quest/campaign-v3/evidenc",
+            "Verdict: CHANGES",
+            "Date: 2026-11-30",
+        ],
+    ),
+    (
+        1796160748,
+        [
+            "Commit: agent-campaign:4504cdefa22fcb78ac4a8b1a18fbd7c1b13173ac (quest/campaign-v3/evidenc",
+            "Verdict: APPROVE",
+            "Date: 2026-12-01",
+        ],
+    ),
+]
 CRITERIA = "- A1 first: a test\n- A2 second: a test\n- A3 third: a test\n"
 
 
@@ -184,15 +259,15 @@ class Converge(CampaignCase):
         folder = self.home / ".campaign/demo/reviews"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "feat-correctness.md"
-        for i, rev in enumerate(json.loads(HISTORY.read_text())):
+        for i, (at, head) in enumerate(HISTORY):
             path.write_text(
-                "# feat review: correctness\n\n" + "\n".join(rev["head"]) + "\n\n## Findings\n\n"
+                "# feat review: correctness\n\n" + "\n".join(head) + "\n\n## Findings\n\n"
                 "| ID | Blocking | Kind | Finding | Evidence | Fix |\n|---|---|---|---|---|---|\n"
-                + ("| F1 | yes | defect | f | p | f |\n" if "CHANGES" in "".join(rev["head"]) else "")
+                + ("| F1 | yes | defect | f | p | f |\n" if "CHANGES" in "".join(head) else "")
             )
             self.git(self.home, "add", ".")
             env = self.env
-            self.env = {**env, "GIT_COMMITTER_DATE": f"@{rev['at']} +0000", "GIT_AUTHOR_DATE": f"@{rev['at']} +0000"}
+            self.env = {**env, "GIT_COMMITTER_DATE": f"@{at} +0000", "GIT_AUTHOR_DATE": f"@{at} +0000"}
             try:
                 self.git(self.home, "commit", "-q", "--allow-empty", "-m", f"review round {i}")
             finally:
