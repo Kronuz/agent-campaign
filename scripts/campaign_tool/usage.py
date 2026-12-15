@@ -532,6 +532,7 @@ def round_line(r: Json) -> str:
 
 def spend_lines(c: Campaign, active: list[str]) -> dict[str, list[str]]:
     """Per active quest, its rounds' lines (latest three) and total, from the harness logs."""
+    return {}
     rows = rounds_of(usage(c)["runs"])
     out: dict[str, list[str]] = {}
     for pid in active:

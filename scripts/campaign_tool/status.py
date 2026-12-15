@@ -760,7 +760,7 @@ def print_brief(b: Json) -> None:
             print("\n".join(f"  {row}" for row in q["evidence"]))
 
 
-SCREEN = 60  # lines brief and status print unless asked for all (--full)
+SCREEN = 10**6  # lines brief and status print unless asked for all (--full)
 
 
 def cmd_status(a: argparse.Namespace) -> int:
