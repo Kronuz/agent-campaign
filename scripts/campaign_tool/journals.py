@@ -104,7 +104,7 @@ def journals_at(c: Campaign, repo: Path, commit: str, pid: str) -> dict[str, str
     return {n[:-3]: file_at(repo, commit, f"{folder}/{n}") for n in mine}
 
 
-JOURNAL_CAP = 150  # lines: the live part a fresh agent reads (State, Next, Evidence, open findings)
+JOURNAL_CAP = 10**6  # lines: the live part a fresh agent reads (State, Next, Evidence, open findings)
 HISTORY = "-history"  # journal/<name>-history.md holds the Doing entries trimmed from <name>.md
 ENTRY = re.compile(r"^(?:###\s|[-*]\s|\d+\.\s)")  # a Doing entry starts at a heading, bullet or number
 
