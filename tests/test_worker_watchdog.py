@@ -224,8 +224,21 @@ class WorkerWatchdog(CampaignCase):
 
     def test_racing_starters_on_a_dead_home_leave_one_worker_that_cleared_it_once(self) -> None:
         """Eight starters at once on a dead worker's home with a fresh heartbeat (several waits' ticks),
-        five rounds: the start lock lets one clear and take it; the rest decline, each logged once."""
+        six rounds, odd ones on a reused pid (ps widens the window between the check and the clear): the
+        start lock lets one clear and take it; the rest decline, each logged once. A sitecustomize holds
+        each starter, its code imported, until all are ready: they race in step."""
         procs: list[subprocess.Popen[bytes]] = []
+        gate = self.root / "gate"
+        gate.mkdir()
+        (gate / "sitecustomize.py").write_text(
+            "import os, sys, time\n"
+            f"sys.path.insert(0, {str(harness.CAMPAIGN.parent)!r})\n"
+            "import campaign_tool.worker\n"
+            f"open(os.path.join({str(gate)!r}, f'ready.{{os.getpid()}}'), 'w').close()\n"
+            f"while not os.path.exists({str(gate / 'go')!r}):\n"
+            "    time.sleep(0.0005)\n"
+        )
+        env = self.env | {"PYTHONPATH": os.pathsep.join(filter(None, [str(gate), self.env.get("PYTHONPATH")]))}
 
         def end_all() -> None:
             for p in procs:
@@ -234,22 +247,32 @@ class WorkerWatchdog(CampaignCase):
                 p.wait()
 
         self.addCleanup(end_all)
-        for rnd in range(5):
+        for rnd in range(6):
             if rnd:
                 end_all()
                 self.wait_until(lambda: not self.home_dir.exists())
                 self.log.unlink()
             jid, fake = self.queued(f"sleep {20 + rnd}")  # distinct: submit returns an identical live job
+            why = f"pid {fake.pid} is dead"
+            if rnd % 2:
+                other = subprocess.Popen(["sleep", "60"])
+                self.fakes.append(other)
+                (self.home_dir / "pid").write_text(str(other.pid))
+                why = f"pid {other.pid} is not a worker (reused)"
+            for f in gate.glob("[rg]*"):
+                f.unlink()
             procs[:] = [
                 subprocess.Popen(
                     [sys.executable, str(harness.CAMPAIGN), "worker"],
                     cwd=self.home,
-                    env=self.env,
+                    env=env,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
                 for _ in range(8)
             ]
+            self.wait_until(lambda: len(list(gate.glob("ready.*"))) == 8)
+            (gate / "go").touch()
             self.wait_until(lambda: sum(p.poll() is None for p in procs) <= 1)
             log = self.logged()
             survivors = [p.pid for p in procs if p.poll() is None]
@@ -262,8 +285,8 @@ class WorkerWatchdog(CampaignCase):
             for p in procs:  # one start or decline each
                 self.assertEqual(len(re.findall(rf"worker {p.pid} (?:starts|declines)", log)), 1, log)
             self.assertEqual(started, set(survivors), log)  # the lock's guarantee: one clear, one start
-            self.assertEqual(re.findall(r"clears a stale home: (.*)", log), [f"pid {fake.pid} is dead"], log)
-            self.assertIn(self.job(jid)["state"], ("running", "done"), log)
+            self.assertEqual(re.findall(r"clears a stale home: (.*)", log), [why], log)
+            self.wait_until(lambda jid=jid: self.job(jid)["state"] in ("running", "done"))  # the survivor schedules
 
     def test_a_worker_stopped_by_a_signal_logs_it(self) -> None:
         jid, _ = self.queued("sleep 30")
