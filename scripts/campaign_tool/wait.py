@@ -360,7 +360,7 @@ def cmd_wait(a: argparse.Namespace) -> int:
         print(f"still waiting after {a.timeout:g}s: a tick blocked in {where} past the timeout")
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(3)  # at once: an exit would await the threads still asking GitHub, as hung as the tick
+        return 3  # at once: an exit would await the threads still asking GitHub, as hung as the tick
 
 
 def waiting(a: argparse.Namespace, start: float) -> int:
