@@ -647,11 +647,13 @@ def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
     def at(names: set[str]) -> frozenset[str]:
         return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
 
-    steps = (text_dirs(cmd, bool(BUILDS.search(cmd))), text_dirs(build, True))  # a --build builds
-    built, named = at({x for b, _, _ in steps for x in b}), at({x for _, _, n in steps for x in n})
+    built = at(set(BUILT.findall(cmd))) | at(dir_names(build))
+    if BUILDS.search(cmd):
+        built |= at(set(ENTERED.findall(cmd)))
+    named = at(dir_names(cmd))
     if not named | built or ((build or BUILDS.search(cmd)) and not built):
         return Dirs(frozenset({ALL}), frozenset(), frozenset())
-    drops = at({x for _, d, _ in steps for x in d}) - built
+    drops = at(set(DROPPED.findall(cmd))) - built
     return Dirs(built | drops, named - built - drops, drops)
 
 
