@@ -1104,12 +1104,10 @@ def cmd_worker(a: argparse.Namespace) -> int:
     home = jd / ".worker"
     me = str(os.getpid())
     if a.restart:
-        try:
-            pid = int((home / "pid").read_text())
-        except (FileNotFoundError, ValueError):
-            pid = 0
-        if not pid or not worker_alive():
-            print("no worker is running; the next submit or wait starts one on the current code")
+        held = worker_state()
+        pid = held["pid"]
+        if held["why"]:
+            print(f"no worker is running ({held['why']}); the next submit or wait starts one on the current code")
             return 0
         os.kill(pid, signal.SIGHUP)
         print(f"worker {pid}: restarts on the current code after its tick; running jobs keep running")

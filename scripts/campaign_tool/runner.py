@@ -153,15 +153,19 @@ def signalable(pid: int) -> bool:
 
 
 def not_worker(pid: int) -> str:
-    """Why live PID is no worker: a zombie, or a reused pid; "" when it is one or ps cannot tell (no
-    process slot for ps on a full host), where the heartbeat alone decides."""
-    p = subprocess.run(["ps", "-o", "stat=,command=", "-p", str(pid)], capture_output=True, text=True)
+    """Why live PID is no worker: a zombie, or a reused pid; "" when it is one or ps cannot tell, where
+    the heartbeat alone decides: no process slot for ps on a full host, or arguments it cannot read
+    (a process mid-exec, or any under memory pressure on macOS, shown as "(Python)")."""
+    p = subprocess.run(["ps", "-ww", "-o", "stat=,command=", "-p", str(pid)], capture_output=True, text=True)
     stat, _, command = p.stdout.strip().partition(" ")
+    command = command.strip()
     if p.returncode != 0 or not stat:
         return ""
     if stat.startswith("Z"):
         return f"pid {pid} is dead"
-    return "" if WORKER_COMMAND.search(command.strip()) else f"pid {pid} is not a worker (reused)"
+    if command.startswith("(") and command.endswith(")"):
+        return ""
+    return "" if WORKER_COMMAND.search(command) else f"pid {pid} is not a worker (reused)"
 
 
 def worker_alive() -> bool:

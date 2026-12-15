@@ -104,12 +104,12 @@ class Watch:
                 os.close(fd)
 
 
-def wait_events(c: Campaign, timeout: float) -> int:
+def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
     """Returns at the first commit on a quest branch in flight or job of this campaign that ended
     since the lead last saw them (recorded in the home's .git), so nothing that happens between two
     waits is missed, or as soon as the lead's to-do list has an item it has not been shown, or one
     shown CAMPAIGN_TODO_REPEAT seconds ago and still undone; then prints what is in flight and the
-    list."""
+    list. Its TIMEOUT counts from START (default now)."""
     seen_file = Path(git(c.home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "campaign-seen.json"
     records: Json = (read_json(seen_file) if seen_file.exists() else None) or {}
     recorded: Json | None = records.get(c.ident)
@@ -132,7 +132,7 @@ def wait_events(c: Campaign, timeout: float) -> int:
             exchanged[0] = time.time()
 
     tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
-    start = time.time()
+    start = start or time.time()
     repeat = repeat_seconds()
     loaded = [state_stamp(c)]
 
@@ -220,7 +220,7 @@ def wait_events(c: Campaign, timeout: float) -> int:
                 break
             if watching.paths != watched(places()):  # a job began: watch its directory too
                 continue
-            watching.wait(tick)
+            watching.wait(nap(tick, start, timeout))
     listed = listing(heads, fresh=True)
     now = time.time()
     keys = {x["key"] for x in listed["items"]}
@@ -280,8 +280,8 @@ def state_stamp(c: Campaign) -> tuple[int, int]:
     return (st.st_mtime_ns, st.st_size)
 
 
-def wait_for(ids: list[str], any_one: bool, timeout: float) -> int:
-    start = time.time()
+def wait_for(ids: list[str], any_one: bool, timeout: float, start: float = 0.0) -> int:
+    start = start or time.time()
     tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
     while True:
         ensure_worker()  # first: whatever the rest of the tick blocks on, a dead worker is restarted
@@ -295,7 +295,7 @@ def wait_for(ids: list[str], any_one: bool, timeout: float) -> int:
         if timeout and time.time() - start >= timeout:
             print(f"still pending after {timeout:g}s: {', '.join(pending)}")
             return 3
-        time.sleep(tick)
+        time.sleep(nap(tick, start, timeout))
     for x, j in jobs.items():
         s = job_summary(j)
         took = f" in {s['seconds']}s" if s["seconds"] is not None else ""
@@ -305,8 +305,13 @@ def wait_for(ids: list[str], any_one: bool, timeout: float) -> int:
     return 0 if all(j["state"].get("state") == "done" for j in finished) else 1
 
 
-class Overran(Exception):
-    """A wait still in a tick at its --timeout plus one tick."""
+def nap(tick: float, start: float, timeout: float) -> float:
+    """A wait's sleep between ticks: TICK, cut short at its TIMEOUT from START (none for 0)."""
+    return min(tick, max(0.0, start + timeout - time.time())) if timeout else tick
+
+
+class Overran(BaseException):
+    """A wait still in a tick at its --timeout plus one tick. No `except Exception` in a tick swallows it."""
 
 
 @contextlib.contextmanager
@@ -340,26 +345,31 @@ def blocked_in(e: BaseException) -> str:
 
 
 def cmd_wait(a: argparse.Namespace) -> int:
-    tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
+    start = time.time()
+    # one tick: its sleep, or the longest its work (CI asked, the list made, a writer's lock awaited) may
+    # take before it counts as blocked
+    tick = max(float(os.environ.get("CAMPAIGN_WAIT_TICK", "5")), float(os.environ.get("CAMPAIGN_WAIT_GRACE", "60")))
     try:
         with deadline(a.timeout + tick if a.timeout else 0):
-            return waiting(a)
+            return waiting(a, start)
     except Overran as e:
         where = blocked_in(e)
         worker_log(f"wait {os.getpid()}: past its --timeout {a.timeout:g}, blocked in {where}")
         if a.commits:  # nothing new is recorded as seen: the next wait shows it
             print(woken_by([], [], [], [], a.timeout))
         print(f"still waiting after {a.timeout:g}s: a tick blocked in {where} past the timeout")
-        return 3
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)  # at once: an exit would await the threads still asking GitHub, as hung as the tick
 
 
-def waiting(a: argparse.Namespace) -> int:
+def waiting(a: argparse.Namespace, start: float) -> int:
     reap()
     with contextlib.suppress(Exception):  # waiting outside a campaign has no title to keep
         if line := keep_title(find_campaign(Path.cwd())):
             print(line)
     if a.commits:
-        return wait_events(find_campaign(Path.cwd()), a.timeout)
+        return wait_events(find_campaign(Path.cwd()), a.timeout, start)
     if a.jobs:
         ids = [resolve_job(x)["id"] for x in a.jobs]
     else:
@@ -370,4 +380,4 @@ def waiting(a: argparse.Namespace) -> int:
     if not ids:
         print("nothing to wait for")
         return 0
-    return wait_for(ids, a.any, a.timeout)
+    return wait_for(ids, a.any, a.timeout, start)
