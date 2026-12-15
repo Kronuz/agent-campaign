@@ -41,7 +41,7 @@ from .repo import (
 )
 from .reuse import docs_note, job_for_check
 from .reviews import converge_open, landing_gaps, merged_journals, task_states, verdict, waits_line
-from .runner import reap, worker_alive
+from .runner import reap, worker_state
 from .state import (
     abandoned,
     branches,
@@ -345,9 +345,13 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
     for pid, p in c.quests.items():
         if p["status"] in ("active", "review") and (text := treadmill(c, pid, jobs, now)):
             out.append(("warning", text))
-    if any(j["state"].get("state") == "queued" for j in jobs) and not worker_alive():
+    queued = sum(j["state"].get("state") == "queued" for j in jobs)
+    if queued and (why := worker_state()["why"]):
         out.append(
-            ("warning", "jobs are queued and no worker runs (`campaign worker`, or any submit or wait starts one)")
+            (
+                "warning",
+                f"{plural(queued, 'job')} queued and no worker runs: {why} (`campaign worker`, or any submit or wait starts one)",
+            )
         )
     for j in jobs:
         if j["state"].get("state") == "interrupted" and j["spec"].get("campaign") == c.ident:
@@ -831,8 +835,11 @@ def show_status(a: argparse.Namespace) -> int:
     m = o["milestone"]
     if m and m["name"]:
         print(f"  {mark('🎯')}milestone {m['name']}: {m['landed']} of {plural(m['quests'], 'quest')} landed")
-    up = worker_alive()
-    worker = f"worker {'up' if up else 'down'}"
+    w = worker_state()
+    up = not w["why"]
+    worker = f"worker: pid {w['pid']}, heartbeat {w['age']:.0f}s" if up else f"worker: down ({w['why']})"
+    if not up and queue["queued"]:
+        worker = paint(worker + " with jobs queued", "yellow")
     print(
         f"  {mark('🔬')}jobs: {queue['queued']} queued, {queue['running']} running; {mark('⚡' if up else '💤')}{worker}"
     )
