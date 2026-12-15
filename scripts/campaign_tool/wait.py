@@ -307,7 +307,7 @@ def wait_for(ids: list[str], any_one: bool, timeout: float, start: float = 0.0) 
 
 def nap(tick: float, start: float, timeout: float) -> float:
     """A wait's sleep between ticks: TICK, cut short at its TIMEOUT from START (none for 0)."""
-    return min(tick, max(0.0, start + timeout - time.time())) if timeout else tick
+    return tick
 
 
 class Overran(BaseException):
