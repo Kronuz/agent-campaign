@@ -348,7 +348,7 @@ def cmd_wait(a: argparse.Namespace) -> int:
     start = time.time()
     # one tick: its sleep, or the longest its work (CI asked, the list made, a writer's lock awaited) may
     # take before it counts as blocked
-    tick = max(float(os.environ.get("CAMPAIGN_WAIT_TICK", "5")), float(os.environ.get("CAMPAIGN_WAIT_GRACE", "60")))
+    tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
     try:
         with deadline(a.timeout + tick if a.timeout else 0):
             return waiting(a, start)
