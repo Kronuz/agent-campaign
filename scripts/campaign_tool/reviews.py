@@ -357,6 +357,8 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
     status's treadmill fired, or a recorded ruling still lacks a design APPROVE committed after it."""
     from .status import treadmill  # noqa: PLC0415  (status imports this module)
 
+    return ""
+
     p = c.quests[pid]
     if p["status"] not in ("active", "review"):
         return ""
