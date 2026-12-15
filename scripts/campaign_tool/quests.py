@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from .campaign import Campaign, blockers, find_campaign, hunt_row, is_question_id, park_met, park_target, writing
@@ -30,13 +31,26 @@ from .core import (
 )
 from .disk import DISK_WARN_GB
 from .evidence import unparsed_criteria
-from .jobs import load_job
+from .jobs import all_jobs, load_job
 from .journals import journal_worktree, plan_milestones
 from .leads import tell_dependents, tell_peers, unlocks
 from .mail import notify
 from .repo import has_ref, main_branch, main_checkout, merge_base, rev, same_repo, toplevel
 from .reuse import own_blobs
-from .reviews import blob_id, confirmations, deferrals, drift, live_task, own_diffs, read_review, review_path
+from .reviews import (
+    blob_id,
+    confirmations,
+    converge_open,
+    deferrals,
+    drift,
+    evidence_rounds,
+    live_task,
+    own_diffs,
+    plan_decision_rows,
+    read_review,
+    review_history,
+    review_path,
+)
 from .state import (
     campaigns,
     campaigns_in,
@@ -95,7 +109,8 @@ def cmd_init(a: argparse.Namespace) -> int:
 
 
 CONFIG = ("ci", "ci_later", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
-READABLE = (*CONFIG, "prs", "release")  # prs and release show in the listing only while set
+BUDGETS = ("round_budget", "evidence_budget")
+READABLE = (*CONFIG, *BUDGETS, "prs", "release")  # prs and release show in the listing only while set
 
 
 def cmd_config(a: argparse.Namespace) -> int:
@@ -142,6 +157,8 @@ def cmd_config(a: argparse.Namespace) -> int:
                     elif not was:
                         record_scopes(c)  # the quests in flight now finish; only a lead narrows that
                         c.state["release_size"] = len(release_quests(c))  # status shows its growth
+                elif key in BUDGETS and re.fullmatch(r"[1-9]\d*", value):
+                    c.state[key] = int(value)
                 elif key == "tested_docs" and sep:
                     c.state["tested_docs"] = csv(value)
                 elif key == "env" and sep and all(re.fullmatch(r"[A-Za-z_]\w*=\S*", x) for x in csv(value)):
@@ -159,7 +176,7 @@ def cmd_config(a: argparse.Namespace) -> int:
                     die(
                         "campaign config takes ci=github|'', prs=github|'', ci_later=WORKFLOW,..., suite[.REPO]=CMD, pin_check[.REPO]=CMD, peers=NAME=URL,..., "
                         f"outbox=REMOTE, disk_warn=GIB|'', tested_docs=GLOB,..., env=NAME=VALUE,... and "
-                        f"release=MILESTONE,..., not {item!r}"
+                        f"release=MILESTONE,..., round_budget=N and evidence_budget=N, not {item!r}"
                     )
             c.save("campaign: config " + " ".join(a.assignments))
     suites = {f"suite.{k}": v for k, v in c.state.get("suites", {}).items()}
@@ -575,6 +592,102 @@ def cmd_start(a: argparse.Namespace) -> int:
     if not a.task:
         for peer in tell_peers(c, a.id):
             print(f"told campaign {peer}'s lead that {a.id} overlaps its work (a message)")
+    return 0
+
+
+def note_decision(text: str, line: str) -> str:
+    """TEXT, a quest file, with LINE added at the end of its Decisions section."""
+    m = re.search(r"^## Decisions\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not m:
+        return f"{text.rstrip()}\n\n## Decisions\n\n{line}\n"
+    return f"{text[: m.start(1)].rstrip()}\n\n{m.group(1).strip()}\n\n{line}\n\n{text[m.end(1) :].lstrip()}".replace(
+        "\n\n\n", "\n\n"
+    )
+
+
+def split_criteria(c: Campaign, pid: str, new: str, ids: list[str]) -> str:
+    """Moves criteria IDS from quest PID's file into the new quest NEW's file; returns the moved lines."""
+    brief = c.home / c.meta / "quests" / f"{pid}.md"
+    text = brief.read_text()
+    sec = re.search(r"^## Acceptance criteria[ \t]*\n.*?(?=^## |\Z)", text, re.M | re.S)
+    start, body = (sec.start(), sec.group(0)) if sec else (0, "")
+    blocks = {
+        m.group(1): m.group(0) for m in re.finditer(r"^[ \t]*[-*][ \t]*\**(A\d+)\b.*(?:\n[ \t]+\S.*)*\n?", body, re.M)
+    }
+    if missing := [x for x in ids if x not in blocks]:
+        die(f"{pid} has no criterion {', '.join(missing)}")
+    if len(ids) == len(blocks):
+        die("--criteria names every criterion: split moves some of them, the rest may land")
+    moved = "".join(blocks[x] if blocks[x].endswith("\n") else blocks[x] + "\n" for x in ids)
+    for x in ids:
+        body = body.replace(blocks[x], "", 1)
+    brief.write_text(text[:start] + body + text[start + len(sec.group(0)) :] if sec else text)
+    p = c.quests[pid]
+    out = template("quest.md", id=new, title=f"{p['title']} (split from {pid})", risk=p["risk"])
+    head = out.split("- A1 <criterion>: <evidence>")[0]
+    tail = out.split("- A1 <criterion>: <evidence>")[1]
+    (c.home / c.meta / "quests" / f"{new}.md").write_text(f"{head}{moved}{tail}")
+    return moved
+
+
+def cmd_converge(a: argparse.Namespace) -> int:
+    """Closes a quest's converge item with one recorded choice: a ruling (the count resets once a design
+    review approves after it), a split (criteria move to a new quest), or an extension (an owner decision)."""
+    chosen = [x for x in (a.ruling, a.split, a.extend) if x is not None]
+    if len(chosen) != 1:
+        die("give one of --ruling TEXT, --split NEWID --criteria A3,A7, --extend N --reason PLAN-DECISION-ID")
+    with writing() as c:
+        p = c.quest(a.id)
+        if not (why := converge_open(c, a.id)):
+            die(f"{a.id} has no open converge item")
+        files = [f"{c.meta}/quests/{a.id}.md"]
+        if a.ruling is not None and "design" not in p["lenses"]:
+            p["lenses"].append("design")
+        conv: Json = {
+            "at": time.time(),
+            "base": {lens: len(review_history(c, a.id, lens)) for lens in p["lenses"]},
+            "evidence": evidence_rounds(c, a.id, all_jobs()),
+        }
+        if a.ruling is not None:
+            conv["ruling"] = {"text": a.ruling}
+            what = f"ruling: {a.ruling}; the count resets after a design-lens APPROVE reviewed after it"
+        elif a.extend is not None:
+            if a.extend < 1:
+                die("--extend N: N rounds, at least 1")
+            rows = plan_decision_rows(c.home / c.meta / "PLAN.md") if (c.home / c.meta / "PLAN.md").exists() else {}
+            cited = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
+            if not cited:
+                die("--extend needs --reason citing the owner's decision id in PLAN.md's Decisions table")
+            conv["extend"] = a.extend  # the review budget only; evidence keeps `evidence_budget`
+            what = f"extended by {a.extend} rounds: {a.reason}"
+        else:
+            if not a.criteria or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.split) or a.split in c.quests:
+                die("--split NEWID (a new quest id) needs --criteria A3,A7")
+            split_criteria(c, a.id, a.split, csv(a.criteria))
+            c.quests[a.split] = {
+                **{k: p[k] for k in ("risk", "repo", "milestone", "files") if k in p},
+                "title": f"{p['title']} (split from {a.id})",
+                "status": "planned",
+                "needs": [],
+                "after": [],
+                "provides": [],
+                "consumes": [],
+                "checks": [dict(x) for x in p["checks"]],
+                "lenses": list(p["lenses"]),
+                "accepted": {},
+                "landed": [],
+                "updated": stamp(),
+            }
+            files.append(f"{c.meta}/quests/{a.split}.md")
+            what = f"split {', '.join(csv(a.criteria))} into {a.split}"
+        held = c.state.setdefault("converge", {})
+        decisions = [*held.get(a.id, {}).get("decisions", []), {"at": stamp(), "what": what, "was": why}]
+        held[a.id] = conv | {"decisions": decisions}
+        brief = c.home / files[0]
+        brief.write_text(note_decision(brief.read_text(), f"Lead, {stamp()[:10]} (converge): {what}."))
+        p["updated"] = stamp()
+        c.save(f"campaign: converge {a.id}: {what}", tuple(files))
+    print(f"{a.id}: {what}")
     return 0
 
 

@@ -70,8 +70,14 @@ The reviewer carries every question the lead names; the lens decides the emphasi
 3. **A failing probe stays blocking** until it is root-caused to a finding whose fix has a
    fails-without test. "Unreachable" is shown by a run, never argued, and the lead never relabels
    a failing probe as non-blocking.
-4. **A re-review covers the whole mechanism.** Once a finding's fix lands in a lifecycle or state
-   machine, the re-review checks every state and event of that mechanism, not the fix's diff.
+4. **A re-review checks the class's closure and the diff.** A class is an invariant in one line plus
+   the sites the contributor's journal lists; the fix closes it with a test per site. Add a site
+   only with a probe or a `file:line`, never as a hunch. Once a fix lands in a lifecycle or state
+   machine, the re-review checks every state and event of that mechanism, not only the diff. Review
+   again only at a head whose evidence and CI are green. The budget-th round on a lens ending CHANGES
+   or REJECT opens a converge item: the lead rules, splits or extends (`campaign converge`) before
+   another round runs. Fill the `Class` and `Regression` columns of the findings table: the
+   invariant the finding belongs to, and the round whose fix introduced it ("" when it was always there).
 5. **Stop when the named risks are answered.** A consequential question you cannot settle is a
    blocking gap, not a reason to keep digging. List non-blocking notes in a line each.
 6. **Write the review file** from `templates/review.md`: `Commit:` (the commit reviewed),

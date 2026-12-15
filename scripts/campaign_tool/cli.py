@@ -27,7 +27,7 @@ from .leads import note_lead
 from .map import cmd_map
 from .mirrors import git_mirrored
 from .prs import cmd_pr, sync_after
-from .quests import cmd_accept, cmd_config, cmd_get, cmd_init, cmd_new, cmd_set, cmd_start
+from .quests import cmd_accept, cmd_config, cmd_converge, cmd_get, cmd_init, cmd_new, cmd_set, cmd_start
 from .runner import cmd_run
 from .status import cmd_status
 from .usage import cmd_usage
@@ -324,6 +324,24 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--note", metavar="TEXT", help="a remark kept with the acceptance")
     p.set_defaults(fn=cmd_accept)
+
+    p = command(
+        "converge",
+        "close a quest's converge item: a ruling, a split or an extension",
+        "A quest's rounds stop for a decision when a lens ends CHANGES or REJECT at the round budget "
+        "(config round_budget), evidence rounds reach evidence_budget, or status's treadmill fires; "
+        "`job submit --for`, `verify`, `job rerun` and `accept` refuse until this records one choice. "
+        "--ruling TEXT: the design that ends the class; the count resets after a design-lens APPROVE reviewed "
+        "after it. --split NEWID --criteria A3,A7: those criteria move to a new quest. --extend N --reason ID: "
+        "N more rounds, citing the owner's decision in PLAN.md.",
+    )
+    p.add_argument("id", metavar="ID", help="the quest")
+    p.add_argument("--ruling", metavar="TEXT", help="the design ruling that ends the class")
+    p.add_argument("--split", metavar="NEWID", help="move the --criteria to this new quest")
+    p.add_argument("--criteria", metavar="A3,A7", help="the criteria --split moves")
+    p.add_argument("--extend", type=int, metavar="N", help="N more rounds, with --reason")
+    p.add_argument("--reason", metavar="TEXT", help="cites the owner's decision id in PLAN.md's Decisions")
+    p.set_defaults(fn=cmd_converge)
 
     p = command(
         "land",

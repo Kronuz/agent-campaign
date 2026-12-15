@@ -40,7 +40,7 @@ from .evidence import (
     unmet_why,
     verify_hold,
 )
-from .jobs import job_summary, load_job, quest_jobs
+from .jobs import all_jobs, job_summary, load_job, quest_jobs
 from .journals import id_ranges, journal_gaps, journal_state, journals_at, landing_journals
 from .mail import answered, inbox
 from .repo import (
@@ -227,7 +227,7 @@ def review_path(c: Campaign, pid: str, lens: str) -> Path:
 
 def review_rounds(text: str) -> list[str]:
     """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
-    carries `(Commit: X)`; a `Commit:` line right under such a heading is that round's own. `Round N`
+    carries `(Commit: X)` or is a `Round N`; a `Commit:` line right under such a heading is that round's own. `Round N`
     headings must not descend (a repeat is allowed), else the file is refused: the form is never guessed."""
     heads = [int(n) for n in ROUND.findall(text)]
     if heads != sorted(heads):
@@ -235,9 +235,12 @@ def review_rounds(text: str) -> list[str]:
             "review rounds are out of order: `## Round N` headings must ascend, each round after the older "
             f"one (found {', '.join(map(str, heads))}); move the rounds into file order, newest last"
         )
-    starts: list[tuple[int, bool]] = []  # (offset, a heading carrying its commit)
-    for m in sorted([*REVIEWED.finditer(text), *HEADED.finditer(text)], key=lambda x: x.start()):
-        heading = m.re is HEADED
+    starts: list[tuple[int, bool]] = []  # (offset, a round heading)
+    marks = [*REVIEWED.finditer(text), *HEADED.finditer(text), *ROUND.finditer(text)]
+    for m in sorted(marks, key=lambda x: (x.start(), x.re is REVIEWED)):
+        heading = m.re is not REVIEWED
+        if starts and starts[-1][0] == m.start():
+            continue
         if not heading and starts and starts[-1][1] and not HEADING.search(text, starts[-1][0] + 1, m.start()):
             continue
         starts.append((m.start(), heading))
@@ -269,6 +272,130 @@ def read_review(text: str) -> Json:
         "commit": reviewed.group(1) if reviewed else "",
         "findings": findings,
     }
+
+
+ROUND_BUDGET = 3  # review rounds on one lens that end CHANGES or REJECT before the converge item opens
+EVIDENCE_BUDGET = 6  # evidence rounds (heads with `--for` jobs) since the quest's last converge decision
+
+
+def review_revisions(c: Campaign, pid: str, lens: str) -> list[tuple[float, str]]:
+    """A lens's review file as (commit time, text) per git revision, oldest first, then its present text
+    (dated by its mtime) when it differs from the last revision."""
+    path = review_path(c, pid, lens)
+    rel = str(path.relative_to(c.home))
+    out: list[tuple[float, str]] = []
+    for line in git(c.home, "log", "--reverse", "--format=%H %ct", "--", rel, check=False).splitlines():
+        h, when = line.split()
+        out.append((float(when), git(c.home, "show", f"{h}:{rel}", check=False)))
+    if path.exists() and (not out or path.read_text().strip() != out[-1][1].strip()):
+        out.append((path.stat().st_mtime, path.read_text()))
+    return out
+
+
+def commit_key(repo: Path, sha: str) -> str:
+    """A review's `Commit:` value as one key: the full sha it resolves to in REPO, else its lowercased prefix."""
+    sha = sha.lower()
+    full = git(repo, "rev-parse", "--verify", "-q", f"{sha}^{{commit}}", check=False).strip()
+    return full if re.fullmatch(r"[0-9a-f]{40,64}", full) else sha
+
+
+def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
+    """The verdict of each review round of a lens, oldest first. A round is a reviewed commit (normalized
+    by `commit_key`; an unresolvable prefix joins the full sha it prefixes) across every revision of the
+    review file in git and its present text; a round without a commit is its position in the file. A later
+    revision gives a round's verdict."""
+    repo = c.repo(c.quests[pid])
+    rounds: list[tuple[str, str]] = []  # (key, verdict) per revision's round, oldest first
+    for _, text in review_revisions(c, pid, lens):
+        with contextlib.suppress(CampaignError):
+            parts = review_rounds(text)
+            head = text[: text.index(parts[0])] if parts else ""
+            if re.search(r"(?m)^\W*Verdict:", head):  # a template round 1 above the first `## Round` heading
+                parts = [head, *parts]
+            for j, part in enumerate(parts or [text]):
+                info = read_review(part)
+                key = commit_key(repo, info["commit"]) if info["commit"] else f"position {j}"
+                rounds.append((key, info["verdict"]))
+    keys = [k for k, _ in rounds]
+    full = {k: max((f for f in keys if f.startswith(k)), key=len) for k in keys if re.fullmatch(r"[0-9a-f]+", k)}
+    seen: dict[str, str] = {}
+    for k, said in rounds:
+        seen[full.get(k, k)] = said
+    return list(seen.values())
+
+
+def approved_since(c: Campaign, pid: str, lens: str, at: float) -> bool:
+    """Whether a revision of the lens's review committed at or after AT (second resolution) has an APPROVE
+    as its newest round."""
+    for when, text in review_revisions(c, pid, lens):
+        if when >= int(at):
+            with contextlib.suppress(CampaignError):
+                if read_review(text)["verdict"] == "APPROVE":
+                    return True
+    return False
+
+
+def proving(c: Campaign, pid: str, jobs: list[Json]) -> list[Json]:
+    """The quest's jobs tagged `--for` some criterion: its evidence rounds' jobs."""
+    return [
+        j
+        for j in quest_jobs(jobs, c.ident, pid)
+        if any((t.get("campaign"), t.get("quest")) == (c.ident, pid) and t.get("for") for t in j.get("tags", []))
+    ]
+
+
+def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
+    from .status import rounds  # noqa: PLC0415  (status imports this module)
+
+    return len(rounds(proving(c, pid, jobs)))
+
+
+def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
+    """Why the quest's rounds are stopped for a converge decision, "" when they are not: the budget-th
+    review round on a lens ended CHANGES or REJECT, `evidence_budget` evidence rounds ran since the
+    last decision,
+    status's treadmill fired, or a recorded ruling still lacks a design APPROVE committed after it."""
+    from .status import treadmill  # noqa: PLC0415  (status imports this module)
+
+    p = c.quests[pid]
+    if p["status"] not in ("active", "review"):
+        return ""
+    conv = c.state.get("converge", {}).get(pid, {})
+    budget = conv.get("extend") or int(c.state.get("round_budget", ROUND_BUDGET))
+    ebudget = int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
+    why = ""
+    if conv.get("ruling") and not approved_since(c, pid, "design", conv["at"]):
+        why = "its ruling waits for a design-lens APPROVE reviewed after it"
+    for lens in p["lenses"] if not why else ():
+        said = review_history(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
+        if len(said) >= budget and said[-1] in ("CHANGES", "REJECT"):
+            why = f"{len(said)} {lens} review rounds, the last {said[-1]}"
+            break
+    if not why:
+        jobs = all_jobs() if jobs is None else jobs
+        n = evidence_rounds(c, pid, jobs) - conv.get("evidence", 0)
+        recent = [j for j in jobs if float(j["spec"].get("submitted") or 0) > conv.get("at", 0)]
+        if n >= ebudget:
+            why = f"{n} evidence rounds since its last decision"
+        elif treadmill(c, pid, recent, time.time()):
+            why = "its evidence rounds are barren (status shows the counts)"
+    if not why:
+        return ""
+    return (
+        f"converge {pid}: {why}. Stop fixing instances: name the class and its sites, or the design that ends it. "
+        f"Lead: `campaign converge {pid} --ruling TEXT` (reviewed again by design), "
+        f"`--split NEWID --criteria A3,A7` or `--extend N --reason PLAN-DECISION-ID`"
+    )
+
+
+def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = None) -> None:
+    """Refuses a new round of a quest with an open converge item: evidence, a verification or a rerun at
+    COMMIT, unless COMMIT already has its round."""
+    jobs = all_jobs() if jobs is None else jobs
+    if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
+        return
+    if text := converge_open(c, pid, jobs):
+        die(text)
 
 
 def blob_id(repo: Path, data: bytes) -> str:
