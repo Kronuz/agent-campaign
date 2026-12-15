@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
+import io
 import json
 import os
 import re
@@ -19,7 +21,7 @@ from .ci import ci_covers, main_ci_problems, warm_views
 from .core import CI_CHECK, FAILED, FLIGHT, STATUSES, Json, git, jobs_dir, plural
 from .evidence import criteria, criteria_evidence, evidence_table, replaced_citations, stray_rows
 from .jobs import all_jobs, job_summary, load_job, quest_jobs
-from .journals import checkouts, id_ranges, journal_place, journal_text, next_step, state_of
+from .journals import JOURNAL_CAP, checkouts, id_ranges, journal_place, journal_text, live_lines, next_step, state_of
 from .mail import answered, inbox
 from .map import STAGES, acceptance
 from .repo import (
@@ -63,6 +65,7 @@ from .state import (
 )
 from .title import keep_title
 from .todo import todo, todo_lines
+from .usage import spend_lines
 from .worker import childless, cpu_lines, health_lines, queue_health
 
 GUARD_HOURS = 24  # the window the treadmill guard reads
@@ -424,6 +427,7 @@ def quest_view(c: Campaign, pid: str, jobs: list[Json], brief: bool = False, tab
             for name, branch, _, _ in branches(c, pid):
                 texts[name] = journal_text(c, name, branch)
             texts.update(merged_journals(c, pid))
+            view["long_journals"] = {n: live_lines(t) for n, t in texts.items() if live_lines(t) > JOURNAL_CAP}
         if table:
             tips = [rev(repo, b) for _, b, _, _ in branches(c, pid) if has_ref(repo, b)]
             view["evidence"] = evidence_table(criteria_evidence(c, pid, tips, texts, jobs))
@@ -665,6 +669,7 @@ def brief(c: Campaign, views: list[Json], queue: dict[str, int], scoped: bool) -
         out["messages"] = [{k: m[k] for k in ("id", "by", "at", "text")} for m in inbox(c, "")]
     quests: list[Json] = []
     out["quests"] = quests
+    spend = spend_lines(c, [v["id"] for v in views if v["status"] in ("active", "review")])
     for v in views:
         if v["status"] in ("landed", "dropped") and not scoped:
             continue
@@ -694,6 +699,8 @@ def brief(c: Campaign, views: list[Json], queue: dict[str, int], scoped: bool) -
         q["treadmill"] = v["treadmill"]
         q["stray"] = v["stray"]
         q["pending"] = {s: k for s, k in v["jobs"].items() if k}
+        q["spend"] = spend.get(v["id"], [])
+        q["long_journals"] = v.get("long_journals", {})
         if "evidence" in v:
             q["evidence"] = v["evidence"]
         quests.append(q)
@@ -742,6 +749,10 @@ def print_brief(b: Json) -> None:
                 f"  - {r['criteria']} in {r['journal']} cites {r['job']}; {r['by']} replaces it "
                 f"({r['state']} at {r['commit']}): cite that one"
             )
+        for name, n in q.get("long_journals", {}).items():
+            print(f"  - journal {name} is {n} lines (cap {JOURNAL_CAP}): `campaign journal {name} --trim`")
+        for line in q.get("spend", []):
+            print(f"  spend: {line}")
         if q["pending"]:
             print(f"  - jobs: {', '.join(f'{k} {s}' for s, k in q['pending'].items())}")
         if len(q.get("evidence", [])) > 2:
@@ -749,11 +760,23 @@ def print_brief(b: Json) -> None:
             print("\n".join(f"  {row}" for row in q["evidence"]))
 
 
+SCREEN = 60  # lines brief and status print unless asked for all (--full)
+
+
 def cmd_status(a: argparse.Namespace) -> int:
     if a.all:
         return machine_status()
-    with frozen():
-        return show_status(a)
+    if a.json or getattr(a, "full", False):
+        with frozen():
+            return show_status(a)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), frozen():
+        code = show_status(a)
+    lines = buf.getvalue().splitlines()
+    print("\n".join(lines[:SCREEN]))
+    if len(lines) > SCREEN:
+        print(f"... {plural(len(lines) - SCREEN, 'more line')} (`campaign {'brief' if a.brief else 'status'} --full`)")
+    return code
 
 
 def show_status(a: argparse.Namespace) -> int:

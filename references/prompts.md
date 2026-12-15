@@ -27,6 +27,9 @@ commits and merges from main; run each job once. A round: commit the code, commi
 "ready for review", submit its evidence, then commit State "waiting on jobs <ids>". Done means `campaign
 brief` shows every criterion met (paste its Evidence table into the journal) and the Result says
 what changed with its numbers and the docs it wrote; commit the journal before your final message.
+Economy: batch independent commands, read files by range, and keep the journal's live part under
+about 150 lines (`campaign journal <ID> --trim`). Jobs ending within 40 minutes: `campaign wait <ids>`
+as a background command; longer: write the journal, name the job ids and end your run.
 ```
 
 Add when relevant: the review to fold in ("fix the blocking findings C1, C2 in
@@ -67,7 +70,8 @@ step needs them. Uncommitted changes are the previous contributor's work: keep w
 discard them blindly. Jobs it submitted are in `campaign job list --quest <ID>`; their results
 stand: do not rerun a finished or pending one (submitting an identical one returns it). An
 interrupted one may have run partway: resubmit it when its command is safe to repeat (builds, tests
-and measurements are), otherwise check what it changed first. Continue from the journal's "Doing".
+and measurements are), otherwise check what it changed first. Continue from the journal's "Doing"; the live part (State, Next, Evidence, open findings) is the
+orientation, and `journal/<ID>-history.md` is not read.
 <The Contributor prompt's rules apply.>
 ```
 
