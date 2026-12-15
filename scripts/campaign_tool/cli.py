@@ -86,7 +86,7 @@ def parser() -> argparse.ArgumentParser:
         "them (in the home's main checkout). ci=github makes landing wait for green GitHub CI but its "
         "ci_later=WORKFLOW,... workflows. prs=github gives each quest in a repository with a GitHub origin one "
         "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
-        "directory name), its build plus tests, gate a quest `new` gives no check. peers=NAME=URL,... names "
+        "directory name), its build plus tests, gate a quest `new` gives no check; pin_check=CMD and pin_check.REPO=CMD are the pin checks `campaign pin` runs (empty clears). peers=NAME=URL,... names "
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
         "release=MILESTONE,... names the release: `status` leads with it, a quest in flight with commits when it is "
@@ -418,8 +418,10 @@ def parser() -> argparse.ArgumentParser:
         "pin",
         "record a version-pin bump the lead committed on main",
         "Records a commit on main that changes only version strings (tags, release numbers, commit ids) in "
-        "existing lines: the lead's lane for dependency pins, outside any quest. It runs `config pin_check` "
-        "at the commit when one is set and refuses on a failure; CI gates it after --push.",
+        "existing lines: the lead's lane for dependency pins, outside any quest. It runs the repository's own "
+        "pin check at the commit (`config pin_check` for the home, `pin_check.REPO` for another; it must build "
+        'and test what consumes the pin) and refuses on a failure. A repository with none records "no pin check '
+        'for REPO", and --push refuses there. CI gates it after --push.',
     )
     p.add_argument("commit", nargs="?", metavar="REF", help="the pin commit (default: main's newest code commit)")
     p.add_argument("--repo", metavar="PATH", help="the repository (default: the home)")

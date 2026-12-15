@@ -107,7 +107,7 @@ shrink a review or check, or trim a criterion to save quota.
   areas, and a test failing without it. The lead or one economical agent commits fix and test to
   `main`, pushes, and fixes forward on red CI; the commit message is the record. A design choice
   or growth makes it a quest. A pin bump is the lead's: `campaign pin --push` checks that only
-  version strings changed, runs `config pin_check` and records it; quests merge `main`, never
+  version strings changed, runs the repository's own pin check (`config pin_check` for the home, `pin_check.REPO` for another; it must build and test what consumes the pin, not only read declarations) and records it, noting "no pin check for REPO" and refusing `--push` where there is none; quests merge `main`, never
   claiming the build file.
 - **`needs`** must land before a quest starts; **`after`** before it lands, which a quest may
   start against only because that quest file fixes the contract. Any other wait is a park (`set ID

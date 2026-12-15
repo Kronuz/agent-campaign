@@ -96,7 +96,7 @@ def pin_problems(repo: Path, commit: str) -> list[str]:
 
 def cmd_pin(a: argparse.Namespace) -> int:
     """Records a version-pin bump the lead committed on main: only version strings changed, and the
-    repository's own pin check (`config pin_check`) passed at it. CI gates it after the push."""
+    repository's own pin check (`pin_check`, or `pin_check.REPO`) passed at it. CI gates it after the push."""
     c = find_campaign(Path.cwd())
     repo = (c.home / a.repo).resolve() if a.repo else c.home
     main = main_branch(repo)
@@ -112,13 +112,16 @@ def cmd_pin(a: argparse.Namespace) -> int:
     if problems:
         die(f"{commit[:12]} is not a pin bump ({'; '.join(problems)}): land it as a quick fix or a quest")
     jid = ""
-    if c.state.get("pin_check"):
+    home = same_repo(repo, c.home)
+    check = c.state.get("pin_check") if home else c.state.get("pin_checks", {}).get(repo.name)
+    note = "" if check else f"no pin check for {repo.name}"
+    if check:
         spec: Json = {
             "repo": str(repo),
             "commit": commit,
             "refs": {},
             "cwd": "",
-            "cmd": c.state["pin_check"],
+            "cmd": check,
             "level": "light",
             "minutes": 30,
             "env": {},
@@ -133,15 +136,22 @@ def cmd_pin(a: argparse.Namespace) -> int:
             die(f"the pin check {jid} did not pass at {commit[:12]}: `campaign job log {jid}`")
     with writing() as c:
         rel = os.path.relpath(repo, c.home)
-        c.state.setdefault("pins", []).append({"repo": rel, "commit": commit, "check": jid, "at": stamp()})
+        c.state.setdefault("pins", []).append(
+            {"repo": rel, "commit": commit, "check": jid, "at": stamp(), **({"note": note} if note else {})}
+        )
         c.save(f"campaign: pin bump {commit[:12]}" + (f" in {repo.name}" if rel != "." else ""))
+    if a.push and not check:
+        die(
+            f"recorded, but not pushed: nothing built this pin: push it yourself once a build passes, "
+            f"or set pin_check{'' if home else '.' + repo.name}"
+        )
     if a.push:
         for where in dict.fromkeys([main_checkout(repo), c.home]):
             if refused := push_main(where):
                 die(f"recorded, but the push from {where} failed: {refused}")
     print(
         f"pin bump {commit[:12]}: recorded"
-        + (f", pin check {jid} passed" if jid else "")
+        + (f", pin check {jid} passed" if jid else f", {note}" if note else "")
         + ("; pushed" if a.push else "")
     )
     return 0
