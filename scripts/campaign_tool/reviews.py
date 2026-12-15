@@ -40,7 +40,7 @@ from .evidence import (
     unmet_why,
     verify_hold,
 )
-from .jobs import job_summary, load_job, quest_jobs
+from .jobs import all_jobs, job_summary, load_job, quest_jobs
 from .journals import id_ranges, journal_gaps, journal_state, journals_at, landing_journals
 from .mail import answered, inbox
 from .repo import (
@@ -271,6 +271,91 @@ def read_review(text: str) -> Json:
     }
 
 
+ROUND_BUDGET = 3  # review rounds on one lens that end CHANGES or REJECT before the converge item opens
+EVIDENCE_BUDGET = 6  # evidence rounds (heads with `--for` jobs) since the quest's last converge decision
+
+
+def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
+    """The verdict of each review round of a lens, oldest first: a round is a distinct reviewed `Commit:`
+    across every revision of the review file in git (reviewers rewrite it) and its present text; a round
+    without a commit (a design) is one per revision. A later revision of a commit's round gives its verdict."""
+    path = review_path(c, pid, lens)
+    rel = str(path.relative_to(c.home))
+    texts = [
+        git(c.home, "show", f"{h}:{rel}", check=False)
+        for h in git(c.home, "log", "--reverse", "--format=%H", "--", rel, check=False).split()
+    ]
+    if path.exists() and (not texts or path.read_text().strip() != texts[-1].strip()):
+        texts.append(path.read_text())
+    seen: dict[str, str] = {}
+    for i, text in enumerate(texts):
+        with contextlib.suppress(CampaignError):
+            for j, part in enumerate(review_rounds(text) or [text]):
+                info = read_review(part)
+                seen[info["commit"] or f"revision {i}.{j}"] = info["verdict"]
+    return list(seen.values())
+
+
+def proving(c: Campaign, pid: str, jobs: list[Json]) -> list[Json]:
+    """The quest's jobs tagged `--for` some criterion: its evidence rounds' jobs."""
+    return [
+        j
+        for j in quest_jobs(jobs, c.ident, pid)
+        if any((t.get("campaign"), t.get("quest")) == (c.ident, pid) and t.get("for") for t in j.get("tags", []))
+    ]
+
+
+def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
+    from .status import rounds  # noqa: PLC0415  (status imports this module)
+
+    return len(rounds(proving(c, pid, jobs)))
+
+
+def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
+    """Why the quest's rounds are stopped for a converge decision, "" when they are not: the budget-th
+    review round on a lens ended CHANGES or REJECT, `evidence_budget` evidence rounds ran since the
+    last decision, status's treadmill fired, or a recorded ruling still lacks its design APPROVE."""
+    from .status import treadmill  # noqa: PLC0415  (status imports this module)
+
+    p = c.quests[pid]
+    if p["status"] not in ("active", "review"):
+        return ""
+    conv = p.get("converge", {})
+    budget = conv.get("extend") or int(c.state.get("round_budget", ROUND_BUDGET))
+    ebudget = conv.get("extend") or int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
+    why = ""
+    if (ruling := conv.get("ruling")) and "APPROVE" not in review_history(c, pid, "design")[ruling["design"] :]:
+        why = "its ruling waits for a design-lens APPROVE reviewed after it"
+    for lens in p["lenses"] if not why else ():
+        said = review_history(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
+        if len(said) >= budget and said[-1] in ("CHANGES", "REJECT"):
+            why = f"{len(said)} {lens} review rounds, the last {said[-1]}"
+            break
+    if not why:
+        jobs = all_jobs() if jobs is None else jobs
+        n = evidence_rounds(c, pid, jobs) - conv.get("evidence", 0)
+        recent = [j for j in jobs if float(j["spec"].get("submitted") or 0) > conv.get("at", 0)]
+        if n >= ebudget:
+            why = f"{n} evidence rounds since its last decision"
+        elif treadmill(c, pid, recent, time.time()):
+            why = "its evidence rounds are barren (status shows the counts)"
+    if not why:
+        return ""
+    return (
+        f"converge {pid}: {why}. Stop fixing instances: name the class and its sites, or the design that ends it. "
+        f"Lead: `campaign converge {pid} --ruling TEXT` (reviewed again by design), "
+        f"`--split NEWID --criteria A3,A7` or `--extend N --reason PLAN-DECISION-ID`"
+    )
+
+
+def converge_gate(c: Campaign, pid: str, commit: str = "", jobs: list[Json] | None = None) -> None:
+    """Refuses a new round of a quest with an open converge item: evidence at a head with no round yet
+    (COMMIT; "" is any), a verification, a rerun or an acceptance."""
+    text = converge_open(c, pid, jobs)
+    if text and not (commit and any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs or all_jobs()))):
+        die(text)
+
+
 def blob_id(repo: Path, data: bytes) -> str:
     p = subprocess.run(["git", "-C", str(repo), "hash-object", "--stdin"], input=data, capture_output=True)
     if p.returncode != 0:
@@ -357,6 +442,8 @@ def landing_gap_kinds(
     repo = c.repo(p)
     main = main_branch(repo)
     gaps: list[Gap] = []
+    if text := converge_open(c, pid, jobs):
+        gaps.append(Gap("converge", text))
     unmet = [d for d in p["needs"] + (p["after"] if final else []) if not c.met(d)]
     if unmet:
         gaps.append(Gap("needs", waits_line(c, unmet)))

@@ -18,13 +18,14 @@ REJECT: the approach is wrong; the quest is re-planned.
 
 ## Findings
 
-| ID | Blocking | Kind | Finding | Evidence | Fix |
-|---|---|---|---|---|---|
+| ID | Blocking | Kind | Finding | Evidence | Fix | Class | Regression |
+|---|---|---|---|---|---|---|---|
 
 Blocking: yes or no. Kind: defect (wrong behavior), gap (unproven claim or missing test), nit. A
 failing probe is blocking until root-caused to a finding whose fix has a fails-without test. A
 finding that would remove or narrow user-visible behavior offers options, including keeping it,
-and is never blocking.
+and is never blocking. Class: the invariant the finding belongs to, in a few words. Regression: the
+round whose fix introduced it, "" when it was always there. People read both; the tool does not.
 
 ## Not run
 

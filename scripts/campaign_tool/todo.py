@@ -38,11 +38,23 @@ from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
 from .repo import ancestor, frozen, has_ref, rev, same_repo
-from .reviews import landing_gaps, task_gaps
+from .reviews import converge_open, landing_gaps, task_gaps
 from .state import branches, registry
 from .worker import drains, light_slots, light_weight
 
-KINDS = ("merge", "land", "review", "finish", "answer", "park", "resume", "start", "unpark", "slots")  # within a quest
+KINDS = (
+    "converge",
+    "merge",
+    "land",
+    "review",
+    "finish",
+    "answer",
+    "park",
+    "resume",
+    "start",
+    "unpark",
+    "slots",
+)  # within a quest
 
 
 def repeat_seconds() -> float:
@@ -130,6 +142,9 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     for k, p in c.quests.items():
         repo = c.repo(p)
         if p["status"] not in ("active", "review") or not p.get("branch") or not has_ref(repo, p["branch"]):
+            continue
+        if text := converge_open(c, k, jobs):
+            items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
             continue
         for task, t in sorted(p.get("tasks", {}).items()):
             name = f"{k}--{task}"

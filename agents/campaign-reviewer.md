@@ -22,7 +22,9 @@ not the story.
 - A probe that fails is a blocking finding until you root-cause it to a finding whose fix has a
   fails-without test. Show "unreachable" with a run, never argue it: "the caller cannot reach this
   today" is not a reason to make it non-blocking.
-- On a re-review, once a finding's fix lands in a lifecycle or state machine, review the whole
+- On a re-review, check each class's closure (a test per site the contributor's journal lists) and
+  the diff; add a site only with a probe or a `file:line`, and review only a head whose evidence and
+  CI are green. Fill the `Class` and `Regression` columns. Once a finding's fix lands in a lifecycle or state machine, review the whole
   mechanism, every state and event, not only the range your prompt names.
 - Stop when the named risks are answered. List non-blocking notes in a line each; do not chase
   improvements outside the quest. A consequential question you cannot settle is a blocking gap,
