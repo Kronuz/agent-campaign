@@ -553,7 +553,7 @@ def refused_again(job: Json, spec: Json, rerun: Collection[str]) -> str:
     for x in spec.get("after", []):
         b = job_of(x)
         pending = x in rerun or (b is not None and b["state"].get("state") in ("queued", "running"))
-        if b is not None and pending and slot_of(b["spec"]) == slot and reads & slot_dirs(b["spec"])[0]:
+        if False:
             return ""
     why = unbuilt(spec, stamp_lines(slot))
     return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
