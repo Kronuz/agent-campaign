@@ -3,8 +3,11 @@ that stops the quest's new rounds until `campaign converge` records a ruling, a 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -125,6 +128,44 @@ class Converge(CampaignCase):
             r = self.fails(self.home if args[0] != "job" else wt, *args, match=f"converge {pid}:")
             for choice in ("--ruling", "--split", "--extend"):
                 self.assertIn(choice, r.text)
+
+    @contextlib.contextmanager
+    def dated(self, when: int) -> Iterator[None]:
+        """Git commits made inside are dated at WHEN (epoch seconds)."""
+        env = self.env
+        self.env = {**env, "GIT_COMMITTER_DATE": f"@{when} +0000", "GIT_AUTHOR_DATE": f"@{when} +0000"}
+        try:
+            yield
+        finally:
+            self.env = env
+
+    def architecture(self, text: str, when: int = 0, commit: bool = True) -> str:
+        """Writes reviews/feat-architecture.md and commits it (dated WHEN when given); returns HEAD."""
+        path = self.home / ".campaign/demo/reviews/feat-architecture.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        if commit:
+            self.git(self.home, "add", str(path))
+            with self.dated(when) if when else contextlib.nullcontext():
+                self.git(self.home, "commit", "-qm", "architecture review")
+        return self.git(self.home, "rev-parse", "HEAD")
+
+    def undecidable(self) -> None:
+        """Each of the three converge choices is refused for the missing architecture review."""
+        for args in (
+            ("--ruling", "x"),
+            ("--split", "feat-rest", "--criteria", "A2"),
+            ("--extend", "1", "--reason", "D9"),
+        ):
+            self.fails(self.home, "converge", "feat", *args, match="feat-architecture.md")
+
+    def mutant(self, wt: Path, of: str) -> str:
+        """A commit off every branch whose first parent is OF (its tree is OF's parent's: the change reverted)."""
+        return self.git(wt, "commit-tree", f"{of}~1^{{tree}}", "-p", of, "-m", "mutant")
+
+    def submit_for(self, commit: str, *extra: str) -> list[str]:
+        """A `--for A1` submission at COMMIT."""
+        return ["job", "submit", "--quest", "feat", "--for", "A1", *extra, "--commit", commit, "--", "true"]
 
     def test_a1_the_round_budget_opens_on_a_budget_th_changes_only(self) -> None:
         self.quest_with_criteria()
@@ -462,3 +503,82 @@ class Converge(CampaignCase):
         self.assertEqual(self.history("design"), ["REJECT"])
         revise([round1 + later.format(n=2), round1 + later.format(n=2) + later.format(n=3)])
         self.assertEqual(self.history("design"), ["CHANGES"] * 3)  # round 1 rewritten back to CHANGES
+
+    def test_a1_a_repeat_converge_needs_an_architecture_review_committed_after_it_opened(self) -> None:
+        self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        self.assertNotIn("A repeat", self.open_item())
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")  # the first keeps today's options
+        self.assertNotIn("architecture", self.state()["converge"]["feat"]["decisions"][0])
+        self.rounds(["APPROVE"], lens="design")
+        self.rounds(["CHANGES"] * 3, start=10)
+        item = self.open_item()
+        self.assertIn("A repeat", item)
+        self.assertIn("feat-architecture.md", item)
+        self.undecidable()
+        review = ".campaign/demo/reviews/feat-correctness.md"
+        opened = int(self.git(self.home, "log", "-1", "--format=%ct", "--", review))
+        self.architecture("# Architecture\n\nVerdict: split the mode\n", when=opened - 100)
+        self.undecidable()  # committed before the item opened
+        self.architecture("# Architecture\n\nNo verdict yet.\n")
+        self.undecidable()  # no Verdict line
+        self.architecture("# Architecture\n\nVerdict: delete the closed mode\n", commit=False)
+        self.undecidable()  # not committed
+        cited = self.architecture("# Architecture\n\nVerdict: delete the closed mode\n")
+        self.ok(self.home, "converge", "feat", "--ruling", "delete the closed mode")
+        self.assertEqual(self.state()["converge"]["feat"]["decisions"][-1]["architecture"], cited)
+
+    def test_a1_a_second_ruling_before_its_design_approve_is_a_repeat(self) -> None:
+        self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        self.assertIn("waits for a design-lens APPROVE", self.open_item())
+        self.undecidable()
+        cited = self.architecture("# Architecture\n\nVerdict: revert round 95\n")
+        self.ok(self.home, "converge", "feat", "--ruling", "revert round 95")
+        self.assertEqual(self.state()["converge"]["feat"]["decisions"][-1]["architecture"], cited)
+
+    def test_a2_the_opened_head_and_its_mutant_are_evidence_a_later_commit_is_not(self) -> None:
+        wt = self.quest_with_criteria()
+        with self.dated(int(time.time()) - 60):
+            head = self.commit(wt, {"app.py": "print('written')\n"})
+        self.rounds(["CHANGES"] * 3)
+        self.assertIn("converge feat:", self.open_item())
+        self.ok(wt, *self.submit_for(self.mutant(wt, head), "--fails-without"))
+        self.ok(wt, *self.submit_for(head))
+        later = self.commit(wt, {"app.py": "print('new')\n"})  # on the quest branch, after it opened
+        self.fails(wt, *self.submit_for(later), match="converge feat:")
+        self.fails(wt, *self.submit_for(self.mutant(wt, later), "--fails-without"), match="converge feat:")
+        self.fails(self.home, "verify", "feat", match="converge feat:")
+
+    def test_a2_a_task_commit_on_the_opened_head_is_a_new_round(self) -> None:
+        wt = self.quest_with_criteria()
+        with self.dated(int(time.time()) - 60):
+            head = self.commit(wt, {"app.py": "print('written')\n"})
+        self.ok(self.home, "start", "feat", "--task", "lib", "--files", "app.py")
+        self.rounds(["CHANGES"] * 3)
+        self.git(self.wt("feat--lib"), "reset", "-q", "--soft", head)  # the task's commit sits on the head
+        task = self.commit(self.wt("feat--lib"), {"app.py": "print('task')\n"})
+        self.assertEqual(self.git(wt, "rev-parse", f"{task}^1"), head)
+        self.fails(wt, *self.submit_for(task), match="converge feat:")
+
+    def test_a2_an_evidence_opened_item_admits_its_round_s_mutant(self) -> None:
+        wt = self.quest_with_criteria()
+        self.ok(self.home, "config", "evidence_budget=2")
+        for n in range(2):
+            with self.dated(int(time.time()) - 60 + n):
+                head = self.commit(wt, {"app.py": f"print({n})\n"})
+            self.ok(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true")
+        self.assertIn("2 evidence rounds", self.open_item())
+        self.ok(wt, *self.submit_for(self.mutant(wt, head), "--fails-without"))
+
+    def test_a2_a_ruling_s_open_item_admits_the_mutant_of_its_head(self) -> None:
+        wt = self.quest_with_criteria()
+        with self.dated(int(time.time()) - 60):
+            head = self.commit(wt, {"app.py": "print('written')\n"})
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        self.assertIn("waits for a design-lens APPROVE", self.open_item())
+        self.ok(wt, *self.submit_for(self.mutant(wt, head), "--fails-without"))
+        later = self.commit(wt, {"app.py": "print('new')\n"})
+        self.fails(wt, *self.submit_for(self.mutant(wt, later), "--fails-without"), match="converge feat:")

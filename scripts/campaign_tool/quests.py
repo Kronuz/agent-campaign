@@ -38,6 +38,7 @@ from .mail import notify
 from .repo import has_ref, main_branch, main_checkout, merge_base, rev, same_repo, toplevel
 from .reuse import own_blobs
 from .reviews import (
+    architecture_review,
     blob_id,
     confirmations,
     converge_open,
@@ -640,6 +641,7 @@ def cmd_converge(a: argparse.Namespace) -> int:
         p = c.quest(a.id)
         if not (why := converge_open(c, a.id)):
             die(f"{a.id} has no open converge item")
+        cited = architecture_review(c, a.id)  # a repeat cites its architecture review
         files = [f"{c.meta}/quests/{a.id}.md"]
         if a.ruling is not None and "design" not in p["lenses"]:
             p["lenses"].append("design")
@@ -681,7 +683,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             files.append(f"{c.meta}/quests/{a.split}.md")
             what = f"split {', '.join(csv(a.criteria))} into {a.split}"
         held = c.state.setdefault("converge", {})
-        decisions = [*held.get(a.id, {}).get("decisions", []), {"at": stamp(), "what": what, "was": why}]
+        row = {"at": stamp(), "what": what, "was": why} | ({"architecture": cited} if cited else {})
+        decisions = [*held.get(a.id, {}).get("decisions", []), row]
         held[a.id] = conv | {"decisions": decisions}
         brief = c.home / files[0]
         brief.write_text(note_decision(brief.read_text(), f"Lead, {stamp()[:10]} (converge): {what}."))

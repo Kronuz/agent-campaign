@@ -262,9 +262,15 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
   lead records one choice with `campaign converge ID`: `--ruling TEXT` (the design that ends the
   class; the count resets after a design-lens APPROVE reviewed after it), `--split NEWID --criteria
   A3,A7` (those criteria become a new quest, the rest may land) or `--extend N --reason ID` (an
-  owner's row in PLAN.md's Decisions). Rounds are counted from the review file's git history, so a
-  rewritten file still counts each reviewed `Commit:`. At planning, a high-risk quest with more than
-  about 8 criteria is split.
+  owner's row in PLAN.md's Decisions). Every decision first answers three questions: is the class
+  this quest's; does an existing mechanism already hold the invariant; what does reverting the
+  introducing fix cost. Delete and revert are options, and the decision names an increment that
+  lands. An item that opens again after a decision is a repeat: before any choice, a fresh agent on
+  the strongest model reads the whole history and commits `reviews/ID-architecture.md`
+  (`templates/architecture.md`, with a Verdict line), which the decision cites. The gate stops code
+  rounds, not evidence: `--for` jobs at the head the item opened at, and at its mutants, still run.
+  Rounds are counted from the review file's git history, so a rewritten file still counts each
+  reviewed `Commit:`. At planning, a high-risk quest with more than about 8 criteria is split.
 - **A design is reviewed once,** with one text fix round; the reviewer's probes, run as jobs, settle
   what is still disputed, never another text round.
 - **What a quest must pass changes only on the record:** `set ID --check NAME=CMD` (`--later`)
