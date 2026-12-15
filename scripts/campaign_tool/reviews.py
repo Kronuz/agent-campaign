@@ -271,7 +271,6 @@ def read_review(text: str) -> Json:
         findings.append({"id": cells[0], "blocking": cells[1].lower() == "yes" and kind != "nit", "kind": kind})
     said = verdict.group(1) if verdict else ""
     word = VERDICT_WORD.match(said)  # "APPROVE. All closed." is APPROVE; "APPROVE WITH CONDITIONS" is not
-    said = word.group(1).upper() if word else said
     return {
         "verdict": "APPROVE" if said == "CHANGES" and findings and not any(f["blocking"] for f in findings) else said,
         "commit": reviewed.group(1) if reviewed else "",
