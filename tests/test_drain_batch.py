@@ -165,14 +165,18 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.admitted([before, bare], bare)["batch"], {"since": NOW - 400, "jobs": 2})
 
     def test_a2_a_full_batch_yields_to_light_work_beside_the_next_drains_build(self) -> None:
-        """A2: a full batch (BATCH_JOBS drains) ended at NOW-100 and the next drain was built after it: a
-        queued light job starts first, the built drain waits for it."""
-        before = self.ran(1, NOW - 100, {"since": NOW - 900, "jobs": self.jobs_cap})
+        """A2: a full batch (BATCH_JOBS drains) ended at NOW-100 and the next drain's build was claimed after
+        it. While the build runs the batch stays full and nothing starts: the yield waits at most for the
+        build. Built, a queued light job starts first, and the built drain waits for it."""
+        batch = {"since": NOW - 900, "jobs": self.jobs_cap}
+        before = self.ran(1, NOW - 100, batch)
         nxt = self.drain(2, NOW - 2000, 60, 120)
-        nxt["state"] = {"state": "running", "phase": "built", "claimed": NOW - 90, "build": {"started": NOW - 90}}
-        nxt["state"]["build"]["ended"] = NOW - 30
+        nxt["state"] = {"state": "running", "phase": "build", "claimed": NOW - 90, "build": {"started": NOW - 90}}
         light = self.light(3, NOW - 600)
         turn = {"until": NOW + 3000, "for": "drain turn", "opened": NOW - 600, "since": NOW - 600}
+        self.assertEqual(self.module.batch_of(self.module.phases([before, nxt, light])), batch)
+        self.assertEqual(self.module.plan([before, nxt, light], NOW, turn)[0], [])
+        nxt["state"].update(phase="built", build={"started": NOW - 90, "ended": NOW - 30})
         start, _, _ = self.module.plan([before, nxt, light], NOW, turn)
         self.assertEqual([j["id"] for j in start], [light["id"]])
 
