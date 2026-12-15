@@ -64,7 +64,7 @@ from .jobs import (
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
 from .reuse import raced, submit
-from .reviews import EVIDENCE_GAPS, Gap, landing_gap_kinds
+from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
 from .runner import ensure_worker, reap, slot_claim, spawn
 from .state import campaigns
 from .status import JOB_MARKS
@@ -251,6 +251,8 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
             print(
                 f"note: uncommitted changes in {top} are not in the job; it runs {spec['commit'][:12]}", file=sys.stderr
             )
+    if c and ids:
+        converge_gate(c, a.quest, spec["commit"])  # the commit the job runs at
     if spec.get("inputs") and not (
         spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], spec["inputs"])
     ):
@@ -590,6 +592,10 @@ def rerun_jobs(
             die(f"{jid} is unversioned: submit it again")
 
     aims = {jid: rerun_aim(c, specs[jid], at, found) for jid in order}
+    for jid in order if c else ():
+        for t in found[jid].get("tags", []):
+            if t.get("campaign") == c.ident and t.get("for") and t["quest"] in c.quests:
+                converge_gate(c, t["quest"], aims[jid][0].get("commit", ""))
     known: dict[str, str] = {}  # what each rerun's id will be, where the hold already knows it
     refused: list[str] = []
     for jid in order:  # every job passes the hold before any is queued

@@ -245,10 +245,20 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
   saw goes back to the reviewer, unless `--fix-scope REASON` says why it adds no mechanism; a fix in
   a lifecycle is re-reviewed as the whole mechanism, not its diff. A failing probe stays blocking
   until root-caused to a finding with a fails-without; the lead never relabels it non-blocking.
-- **Two fix rounds, then stop.** A third means the quest or design is wrong: re-plan or ask the
-  owner. When every earlier finding is fixed and the new one sits in the same mechanism, the lead
-  runs a third round with the lifecycle table and the class sweep, and informs the owner; a changed
-  goal or design still goes to the owner.
+- **Rounds converge, and the tool stops them.** A class is an invariant plus the sites the
+  contributor's journal lists; a fix closes the class with a test per site, and a re-review checks
+  that closure and the diff (the whole mechanism when the fix lands in a state machine). A reviewer
+  adds a site only with a probe or a `file:line`, and a re-review runs only at a head whose evidence
+  and CI are green. A converge item opens at the budget-th review round on a lens ending CHANGES or
+  REJECT (`round_budget`, default 3; a budget-th APPROVE lands), at `evidence_budget` evidence rounds
+  (default 6) since the last decision, or when status's treadmill fires. While it is open the tool
+  refuses the quest's `job submit --for`, `verify`, `job rerun` at a new head and `accept`, until the
+  lead records one choice with `campaign converge ID`: `--ruling TEXT` (the design that ends the
+  class; the count resets after a design-lens APPROVE reviewed after it), `--split NEWID --criteria
+  A3,A7` (those criteria become a new quest, the rest may land) or `--extend N --reason ID` (an
+  owner's row in PLAN.md's Decisions). Rounds are counted from the review file's git history, so a
+  rewritten file still counts each reviewed `Commit:`. At planning, a high-risk quest with more than
+  about 8 criteria is split.
 - **A design is reviewed once,** with one text fix round; the reviewer's probes, run as jobs, settle
   what is still disputed, never another text round.
 - **What a quest must pass changes only on the record:** `set ID --check NAME=CMD` (`--later`)

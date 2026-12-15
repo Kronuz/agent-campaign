@@ -43,9 +43,10 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
   change the quest, a contract, or user-visible behavior are not: write them under "Blocked on"
   with options and a recommendation, and stop that step.
 - Fold in review findings by id; each fix gets a test that fails without it, run as a job. Each
-  blocking finding's fix sweeps its class: name the class (the other transitions that share its
-  cause), check every transition in it, and add one value-checking test per transition; the
-  journal names the class and its tests.
+  blocking finding's fix sweeps its class: name the class (an invariant, one line) and its sites
+  (the other transitions that share its cause), check every site, and add one value-checking test
+  per site; the journal lists both. When `brief` shows a converge item, stop: the lead rules,
+  splits or extends before another round runs.
 - A fix round that adds a mechanism or state machine starts with its lifecycle table in the
   repository's docs (states x events: what each event bumps, what is watched, what a lookup
   answers). Commit it, set State to "blocked on lead: design check of the lifecycle table", and

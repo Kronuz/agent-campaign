@@ -29,7 +29,7 @@ from .journals import journal_place
 from .leads import stuck_warnings
 from .repo import frozen, has_ref, main_branch, rev, same_repo
 from .reuse import build_test, submit
-from .reviews import Gap
+from .reviews import Gap, converge_gate
 from .runner import LIGHT_BUILD_JOBS, ensure_worker, reap
 from .state import branches, ci_owned, deferred, gates, locate, select, validate
 from .status import print_problem, problems
@@ -242,6 +242,7 @@ def cmd_verify(a: argparse.Namespace) -> int:
     if not p.get("branch") and not a.commit:
         die(f"{a.id} has no branch")
     commit = rev(c.repo(p), a.commit or p["branch"])
+    converge_gate(c, a.id, commit)
     ids = criteria_for(c, a.id, a.criteria or "")
     queued = submit_checks(
         c, a.id, checks, commit, priority=GATE_PRIORITY, fresh=a.fresh, force=a.force, hold=not a.force

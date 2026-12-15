@@ -40,7 +40,7 @@ from .repo import (
     warm_repos,
 )
 from .reuse import docs_note, job_for_check
-from .reviews import landing_gaps, merged_journals, task_states, verdict, waits_line
+from .reviews import converge_open, landing_gaps, merged_journals, task_states, verdict, waits_line
 from .runner import reap, worker_state
 from .state import (
     abandoned,
@@ -411,6 +411,7 @@ def quest_view(c: Campaign, pid: str, jobs: list[Json], brief: bool = False, tab
         )
         view.update(branch=p["branch"], head=head[:12], ahead=int(ahead))
         view["missing"] = landing_gaps(c, pid, head, final=True, ci=True, jobs=jobs)
+        view["converge"] = converge_open(c, pid, jobs)
         view["docs_only"] = [
             f"{x['name']}: {j['id']} {docs_note(j)}"
             for x in gates(p)
@@ -589,6 +590,8 @@ def print_quest(v: Json, full: bool) -> None:
             print_criteria(v["id"], g["detail"])
     if "branch" in v:
         print(f"  {mark('🌿')}branch {v['branch']} at {v['head']}, {plural(v['ahead'], 'commit')} ahead of main")
+        if v.get("converge"):
+            print(f"  {mark('🛑')}" + paint(v["converge"], "yellow"))
         if v["missing"]:
             print(f"  {mark('🛬')}" + paint("to land:", "yellow"))
             for gap in v["missing"]:
@@ -680,6 +683,7 @@ def brief(c: Campaign, views: list[Json], queue: dict[str, int], scoped: bool) -
             else ""
         )
         q["to_land"] = v["missing"]
+        q["converge"] = v.get("converge", "")
         q["tasks"] = v.get("tasks", {})
         q["docs_only"] = v.get("docs_only", [])
         q["messages"] = [
@@ -717,6 +721,8 @@ def print_brief(b: Json) -> None:
             print(f"  files: {', '.join(q['files']) or '(none)'}")
         if q["next"]:
             print(f"  ready to {q['next'].split()[1]}: `{q['next']}`")
+        if q.get("converge"):
+            print(f"  - {q['converge']}")
         for gap in q["to_land"]:
             print(f"  - {gap}")
         for task, state in q["tasks"].items():
