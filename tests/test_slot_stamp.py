@@ -9,7 +9,7 @@ import os
 import shutil
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
@@ -57,6 +57,15 @@ class Dirs(unittest.TestCase):
             ({"cmd": "make -j4 && ctest --test-dir build"}, ({"*"}, set(), set())),
             ({"cmd": "make -j4 > build/log"}, ({"*"}, set(), set())),
             ({"cmd": "npm run build"}, ({"*"}, set(), set())),
+            ({"cmd": "cd build && make > build/log"}, ({"build"}, set(), set())),
+            ({"cmd": "true", "build": "make > build/log"}, ({"*"}, set(), set())),
+            ({"cmd": "true", "build": "ninja -C build-x > build/x.log"}, ({"build-x", "build"}, set(), {"build"})),
+            (
+                {"cmd": "true", "build": "mkdir -p build_log && ninja -C build"},
+                ({"build", "build_log"}, set(), {"build_log"}),
+            ),
+            ({"cmd": "true", "build": "cd build && ./compile.sh"}, ({"build"}, set(), set())),
+            ({"cmd": "ctest --test-dir build", "build": "./compile.sh build/"}, ({"*"}, set(), set())),
         ]
         for spec, (writes, reads, drops) in cases:
             self.assertEqual(tuple(dirs(spec)), (frozenset(writes), frozenset(reads), frozenset(drops)), spec)
@@ -109,6 +118,10 @@ class Order(unittest.TestCase):
                 queued = [x for x in jobs if x["state"]["state"] == "queued"]
                 order = [x["id"] for x in module.queue_order(queued, set(), first=first)]
                 self.assertEqual(order.index("d1") < order.index("o"), "d1" in first, order)
+
+
+def module_keep() -> int:
+    return int(campaign_module().STAMP_KEEP)
 
 
 class Stamp(CampaignCase):
@@ -185,10 +198,10 @@ class Stamp(CampaignCase):
         """Each site of the reader check: never built, built by a build that failed, the directory gone,
         its writer gone from the store; and another directory's build never builds it."""
         never = self.run_in(self.c, read(), "--sync")
-        self.unbuilt(never, "was never built there (no stamp line writes it)")
+        self.unbuilt(never, "was never built there (no stamp line builds it by name)")
         self.run_in(self.c, build("build-other"), "--sync")
         elsewhere = self.run_in(self.c, f"{read()}; true elsewhere", "--sync")
-        self.unbuilt(elsewhere, "was never built there (no stamp line writes it)")
+        self.unbuilt(elsewhere, "was never built there (no stamp line builds it by name)")
         failed = self.run_in(self.c, f"{build()} && false", "--sync")
         after_failed = self.run_in(self.c, f"{read()}; true after_failed", "--sync")
         self.unbuilt(after_failed, f"was last built at {self.c[:12]} by {failed}, which did not pass")
@@ -202,13 +215,15 @@ class Stamp(CampaignCase):
         self.unbuilt(pruned, f"by {lost}, which is gone from the store")
 
     def test_a1_a_slot_stamped_before_directories_reads_as_each_directorys(self) -> None:
-        """An old slot's `JOB CODE` lines stand for every directory: its last line at other code refuses
-        a reader, at its code (passed) admits one."""
+        """An old slot's `JOB CODE` lines may have written every directory and build none by name: a
+        reader refuses naming the last one, until a build of its directory at its code."""
         older = self.run_in(self.c2, "true older", "--sync")
         self.assertEqual(self.slot.with_name("s.commit").read_text().count("\t"), 0)
         (self.slot / "build").mkdir()
         reader = self.run_in(self.c, read(), "--sync")
-        self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {older}")
+        self.unbuilt(reader, f"no stamp line builds it by name; {older} at {self.c2[:12]} names no build of it")
+        self.passed(self.run_in(self.c, build(), "--sync"))
+        self.passed(self.run_in(self.c, f"{read()}; true again", "--sync"))
 
     def test_a1_a_job_dropping_files_into_a_built_directory_reads_it(self) -> None:
         """A redirection, an append, a mkdir of a subdirectory and -o into `build`, which the slot holds:
@@ -245,16 +260,49 @@ class Stamp(CampaignCase):
         self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
 
     def test_a1_a_job_naming_no_build_of_a_directory_vouches_for_none(self) -> None:
-        """After a build of `build` at C, a job at C that names no directory, or builds without naming
-        where, may have written `build` and built none: a reader at C after it refuses naming it."""
+        """A job that names no directory, or builds without naming where, may write `build` and builds
+        none by name. After a build of `build` at C2, such a job at C vouches for none: a reader at C
+        refuses naming the build. After a build at C, one at C keeps it C's (a reader at C runs), and
+        one at C2 may have written it (a reader at C refuses naming that job)."""
         unnamed = {"names nothing": "true unnamed", "builds unnamed": 'ninja && echo "$JOB_ID" >> built.txt'}
         for name, cmd in unnamed.items():
-            with self.subTest(name):
-                self.passed(self.run_in(self.c, f"{build()}; true {name}", "--sync"))
-                mid = self.run_in(self.c, cmd, "--sync")
+            with self.subTest(name, built="other code"):
+                b = self.run_in(self.c2, f"{build()}; true {name} b2", "--sync")
+                self.passed(self.run_in(self.c, f"{cmd}; true {name} c", "--sync"))
+                reader = self.run_in(self.c, f"{read()}; true {name} b2", "--sync")
+                self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {b}")
+            with self.subTest(name, then="same code"):
+                b = self.run_in(self.c, f"{build()}; true {name} b", "--sync")
+                self.passed(self.run_in(self.c, f"{cmd}; true {name} same", "--sync"))
+                reader = self.run_in(self.c, f"{read()}; true {name} same", "--sync")
+                self.passed(reader)
+                self.assertIn(reader, self.ran())
+            with self.subTest(name, then="other code"):
+                mid = self.run_in(self.c2, f"{cmd}; true {name} other", "--sync")
                 self.passed(mid)
-                reader = self.run_in(self.c, f"{read()}; true {name}", "--sync")
-                self.unbuilt(reader, f"was last written at {self.c[:12]} by {mid}, which names no build of it")
+                reader = self.run_in(self.c, f"{read()}; true {name} other", "--sync")
+                self.unbuilt(
+                    reader, f"was built at {self.c[:12]} by {b}, then {mid} at {self.c2[:12]} may have written it"
+                )
+
+    def test_a1_a_build_step_that_only_drops_into_a_directory_reads_it(self) -> None:
+        """A --build that builds build-x and only redirects its log into `build`, held at C2: the job at
+        C reads `build` and refuses, and so does a reader at C after it; `build` stays C2's."""
+        other = self.run_in(self.c2, build(), "--sync")
+        j = self.run_in(self.c, "true dropper", "--build", "ninja -C build-x > build/x.log", "--sync")
+        self.unbuilt(j, f"is stamped at {self.c2[:12]} by {other}")
+        reader = self.run_in(self.c, f"{read()}; true after", "--sync")
+        self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {other}")
+
+    def test_a1_a_later_job_at_other_code_stays_in_the_stamp(self) -> None:
+        """Built at C, then a job naming no directory at C2, then more such jobs at C than the stamp keeps
+        lines: the C2 line stays, and a reader at C still refuses naming it."""
+        b = self.run_in(self.c, build(), "--sync")
+        mid = self.run_in(self.c2, "true other", "--sync")
+        for n in range(module_keep() + 1):
+            self.passed(self.run_in(self.c, f"true same {n}", "--sync"))
+        reader = self.run_in(self.c, read(), "--sync")
+        self.unbuilt(reader, f"was built at {self.c[:12]} by {b}, then {mid} at {self.c2[:12]} may have written it")
 
     # A2: a job writing only its own directory never moves another chain's
 
@@ -276,6 +324,18 @@ class Stamp(CampaignCase):
         self.passed(reader)
         self.passed(writer)
         self.chain_holds(b, reader, writer)
+
+    def test_a2_a_same_code_sibling_naming_no_directory_leaves_the_chain_running(self) -> None:
+        """Xapiand 261214-070656-9a0153: B builds `build` at C; its dependent U at C names no directory (a
+        script) and runs first; then its reader R --after B, and a plain reader at C, run on B's outputs."""
+        b = self.run_in(self.c, build(), "--sync")
+        u = self.run_in(self.c, "true sibling-script", "--after", b, "--sync")
+        r = self.run_in(self.c, read(), "--after", b, "--sync")
+        plain = self.run_in(self.c, f"{read()}; true plain", "--sync")
+        for jid in (u, r, plain):
+            self.passed(jid)
+        self.assertEqual([x for x in self.ran()], [r, plain])
+        self.chain_holds(b, u, r)
 
     def chain_holds(self, b: str, *dependents: str) -> None:
         """Every reader of the stamp that judges a passed slot job sees B's chain whole: neither
@@ -341,7 +401,7 @@ class Stamp(CampaignCase):
         self.assertIn(
             f"{reader} would end 125 again, its command not run: build directory build in slot s is stamped", r.err
         )
-        self.assertIn("To run it, submit it again with --build", r.err)
+        self.assertIn("To run it, submit it again with a --build that builds that directory by name", r.err)
         self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir()), before)
         r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c2)
         self.assertEqual(r.code, 0, r.text)
@@ -366,21 +426,66 @@ class Stamp(CampaignCase):
         self.wait(again)
         self.passed(again)
 
-    def test_a4_a_rerun_after_a_job_naming_no_build_would_refuse_again(self) -> None:
-        """A reader refused because its prerequisite P, at its code, names no build of `build`: rerun with
-        P, or with P queued, it would refuse again, since P vouches for no build of `build`."""
-        self.passed(self.run_in(self.c, build(), "--sync"))
-        p = self.run_in(self.c, "true unnamed", "--sync")
+    def test_a4_a_rerun_after_builds_at_other_code_would_refuse_again(self) -> None:
+        """A reader at C refused because P at C2, its prerequisite naming no directory, ran after C's
+        build: rerun with P, or with P's rerun building `build` at C2, it would refuse again; with P's
+        rerun building `build` at C, it would run."""
+        b = self.run_in(self.c, build(), "--sync")
+        p = self.run_in(self.c2, "true unnamed", "--sync")
         reader = self.run_in(self.c, read(), "--after", p, "--sync")
-        self.unbuilt(reader, f"by {p}, which names no build of it")
+        moved = f"was built at {self.c[:12]} by {b}, then {p} at {self.c2[:12]} may have written it"
+        self.unbuilt(reader, moved)
         module = campaign_module()
         with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
             job = module.load_job(self.root / "jobs" / reader)
-            why = module.refused_again(job, job["spec"], {p})
-        self.assertTrue(
-            why.startswith(f"{reader} would end 125 again, its command not run: build directory build"), why
-        )
-        self.assertIn(f"by {p}, which names no build of it", why)
+            spec = module.load_job(self.root / "jobs" / p)["spec"]
+            aims = {
+                "unnamed": (spec, moved),
+                "a build at other code": ({**spec, "cmd": build()}, moved),
+                "a build at its code": ({**spec, "cmd": build(), "commit": self.c}, ""),
+            }
+            for name, (aim, why) in aims.items():
+                with self.subTest(name):
+                    got = module.refused_again(job, job["spec"], {p: aim})
+                    if why:
+                        self.assertTrue(got.startswith(f"{reader} would end 125 again, its command not run: "), got)
+                        self.assertIn(why, got)
+                    else:
+                        self.assertEqual(got, "")
+
+    def test_a4_every_refusal_names_a_resubmission_that_runs(self) -> None:
+        """Each way a reader at C refuses (never built, built at C2, a failed build, written since at C2,
+        the directory gone) logs the remedy, and each resubmission it names runs: with a --build that
+        builds the directory, or --after a new build of it at C. --after the old build refuses again."""
+        module = campaign_module()
+
+        def setups(d: str) -> dict[str, Callable[[], object]]:
+            return {
+                "never built": lambda: None,
+                "built at other code": lambda: self.run_in(self.c2, build(d), "--sync"),
+                "failed": lambda: self.run_in(self.c, f"{build(d)} && false", "--sync"),
+                "written since": lambda: self.run_in(self.c2, f"true {d}", "--sync"),
+                "gone": lambda: shutil.rmtree(self.slot / d),
+            }
+
+        for n, name in enumerate(setups("")):
+            for remedy in ("--build", "--after"):
+                d = f"build-{n}{remedy[2]}"
+                with self.subTest(name, remedy=remedy):
+                    old = self.run_in(self.c, build(d), "--sync") if name != "never built" else ""
+                    setups(d)[name]()
+                    reader = self.run_in(self.c, read(d), "--sync")
+                    self.assertEqual(self.job(reader)["exit"], 125, self.log(reader))
+                    self.assertIn(f"The command did not run: {module.UNBUILT_REMEDY}", self.log(reader))
+                    if old:
+                        stale = self.run_in(self.c, f"{read(d)}; true stale", "--after", old, "--sync")
+                        self.assertEqual(self.job(stale)["exit"], 125, self.log(stale))
+                    if remedy == "--build":
+                        again = self.run_in(self.c, f"{read(d)}; true again", "--build", f"ninja -C {d}", "--sync")
+                    else:
+                        new = self.run_in(self.c, f"{build(d)}; true new", "--sync")
+                        again = self.run_in(self.c, f"{read(d)}; true again", "--after", new, "--sync")
+                    self.passed(again)
 
     def test_a4_a_job_building_its_own_directory_after_a_build_of_another_runs(self) -> None:
         """msg-542: TSan T builds build-tsan --after B, which built `build`; a docs-only commit's job and a

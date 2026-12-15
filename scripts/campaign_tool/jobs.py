@@ -635,27 +635,33 @@ class Dirs(NamedTuple):
     drops: frozenset[str]
 
 
+def text_dirs(text: str, builds: bool) -> tuple[set[str], set[str], set[str]]:
+    """The build directories shell TEXT builds, only drops files into, and names: built when named
+    after -B, --build, -C or --builddir, or entered (`cd D`) when TEXT BUILDS."""
+    built = set(BUILT.findall(text)) | (set(ENTERED.findall(text)) if builds else set())
+    return built, set(DROPPED.findall(text)) - built, dir_names(text)
+
+
 @functools.lru_cache(maxsize=1 << 10)
 def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
     def at(names: set[str]) -> frozenset[str]:
         return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
 
-    built = at(set(BUILT.findall(cmd))) | at(dir_names(build))
-    if BUILDS.search(cmd):
-        built |= at(set(ENTERED.findall(cmd)))
-    named = at(dir_names(cmd))
+    steps = (text_dirs(cmd, bool(BUILDS.search(cmd))), text_dirs(build, True))  # a --build builds
+    built, named = at({x for b, _, _ in steps for x in b}), at({x for _, _, n in steps for x in n})
     if not named | built or ((build or BUILDS.search(cmd)) and not built):
         return Dirs(frozenset({ALL}), frozenset(), frozenset())
-    drops = at(set(DROPPED.findall(cmd))) - built
+    drops = at({x for _, d, _ in steps for x in d}) - built
     return Dirs(built | drops, named - built - drops, drops)
 
 
 def job_dirs(spec: Json) -> Dirs:
     """The build directories a job may write and those it only reads, relative to its checkout's root,
-    by the names its --build and command give them: built when its --build names one, or its command
-    names one after -B, --build, -C or --builddir, or enters one and builds (ninja, make, cmake
-    --build); dropped into after -o, mkdir or a redirection; read when named otherwise (--test-dir D,
-    D/..., cd D). A job that builds without naming where, or names none, writes ALL and reads nothing.
+    by the names its --build and command give them, each read alike (`text_dirs`, a --build as a step
+    that builds): built when named after -B, --build, -C or --builddir, or entered by a step that builds
+    (ninja, make, cmake --build); dropped into after -o, mkdir or a redirection; read when named
+    otherwise (--test-dir D, D/..., cd D). A job that builds without naming where, or names none,
+    writes ALL and reads nothing.
     Whether a dropped-into directory is read or built is the slot's call (`runner.slot_dirs`)."""
     return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
 
@@ -734,7 +740,8 @@ def write_stamp(
 ) -> None:
     """Appends job JID at CODE, writing and reading those build directories, to SLOT's stamp, under the
     slot's lock, before the job builds or runs. It keeps the lines from the oldest of AWAITED (the
-    builds pending jobs run after), the last ones, and each directory's last writers while it exists."""
+    builds pending jobs run after), the last ones, each directory's last writers while it exists, and
+    after its last build the first ALL line at each other code (`runner.unbuilt` reads them)."""
     lines = [*stamp_lines(slot), Line(jid, code, frozenset(writes), frozenset(reads) - frozenset(writes))]
     first = min((i for i, x in enumerate(lines) if x.job in awaited), default=len(lines))
     kept = set(range(min(first, max(0, len(lines) - STAMP_KEEP)), len(lines)))
@@ -745,6 +752,14 @@ def write_stamp(
             if d == ALL or (root / d).is_dir():
                 by_dir.setdefault(d, []).append(i)
     kept.update(i for found in by_dir.values() for i in found[-STAMP_KEEP:])
+    for d, found in by_dir.items():
+        if d == ALL:
+            continue
+        codes = {lines[found[-1]].code}
+        for i in range(found[-1] + 1, len(lines)):
+            if ALL in lines[i].writes and lines[i].code not in codes:
+                codes.add(lines[i].code)
+                kept.add(i)
 
     def shown(x: Line) -> str:
         if x.writes == {ALL} and not x.reads:

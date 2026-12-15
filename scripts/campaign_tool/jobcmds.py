@@ -613,7 +613,7 @@ def rerun_jobs(
         else:
             known[jid] = said if kind == "reused" else "(new)"
     for jid in order:  # a job the guard refused finds the same stamp unless a build of its code comes first
-        if jid in specs and (why := refused_again(found[jid], aims[jid][0], specs)):
+        if jid in specs and (why := refused_again(found[jid], aims[jid][0], {x: aims[x][0] for x in specs})):
             refused.append(why)
     if refused:
         die("\n".join(refused))

@@ -123,22 +123,27 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
   `build-*`, `build_*`): a line is `JOB CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job
   that may write every directory (a slot stamped before directories reads so too). The directories
-  come from the job's `--build` and command by name. A job builds D when its `--build` names D, or
-  its command names D after `-B`, `--build`, `-C` or `--builddir`, or enters it (`cd D`) and builds
-  (ninja, make, `cmake --build`). A job that only drops files into D (`-o`, `mkdir`, a redirection)
-  reads D when the slot holds D already, and builds it when it creates it. A job reads D when it
-  names D otherwise (`--test-dir D`, `D/...`). A line vouches for D as built at its code only when
-  its job built D. A job that builds without naming where, or names no directory, counts as writing
-  every directory and vouches for none. Every reader of a job's stamp reads only the lines that bear
-  on it: its own and those that may write a directory it names.
+  come from the job's `--build` and command by name, each read the same way, a `--build` as a step
+  that builds. A job builds D when either names D after `-B`, `--build`, `-C` or `--builddir`, or
+  enters it (`cd D`) in a step that builds (a `--build`, or ninja, make, `cmake --build`). A job that
+  only drops files into D (`-o`, `mkdir`, a redirection) reads D when the slot holds D already, and
+  builds it when it creates it. A job reads D when it names D otherwise (`--test-dir D`, `D/...`). A
+  line vouches for D as built at its code only when its job built D. A job that builds without
+  naming where, or names no directory, counts as writing every directory and vouches for none. Every
+  reader of a job's stamp reads only the lines that bear on it: its own and those that may write a
+  directory it names.
   - The limit: a reader that reaches D only through a script or a variable (`./test.sh`,
     `B=build; ctest --test-dir $B`) names no directory, so the tool does not check it, and it can
     run on objects built at other code. Name D in the command (`--test-dir build`) to have it checked.
-  - A job that reads a directory it does not write runs only when that directory's last writer
-    built it at its code (or at code differing only in docs and `.campaign/` files), passed, and the
+  - A job that reads a directory it does not write runs only when the last job that built that
+    directory by name did so at its code (or at code differing only in docs and `.campaign/` files)
+    and passed, no job that may write it (naming no directory) ran since at other code, and the
     directory exists; else it ends 125 naming the stamp ("build directory D in slot S is stamped at
-    X by J") and how to resubmit: with `--build`, or `--after` a passing build of D at its code.
-    `job rerun` of such a job refuses while the stamp would refuse it again, and says the same.
+    X by J") and how to resubmit: with a `--build` that builds D by name, or `--after` a new build of
+    D at its code (a build already stamped is behind the refusal). `job rerun` of such a job refuses
+    while the stamp would refuse it again, unless a build of D at its code runs first (rerun with it,
+    queued or running), and says the same. The stamp keeps, after each directory's last build, the
+    first line at each other code that may write it.
   - A job at a build B's code `--after` B, where B writes a directory the job names, runs only if,
     since B, no job wrote those directories but B's same-code dependents and the job's own same-slot
     builds; else (a `--sync` job, other `--env`, higher-priority work, a slot made again) it ends 125
