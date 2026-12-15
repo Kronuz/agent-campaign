@@ -752,14 +752,6 @@ def write_stamp(
             if d == ALL or (root / d).is_dir():
                 by_dir.setdefault(d, []).append(i)
     kept.update(i for found in by_dir.values() for i in found[-STAMP_KEEP:])
-    for d, found in by_dir.items():
-        if d == ALL:
-            continue
-        codes = {lines[found[-1]].code}
-        for i in range(found[-1] + 1, len(lines)):
-            if ALL in lines[i].writes and lines[i].code not in codes:
-                codes.add(lines[i].code)
-                kept.add(i)
 
     def shown(x: Line) -> str:
         if x.writes == {ALL} and not x.reads:
