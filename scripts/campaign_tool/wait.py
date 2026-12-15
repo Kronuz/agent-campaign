@@ -310,7 +310,7 @@ def nap(tick: float, start: float, timeout: float) -> float:
     return min(tick, max(0.0, start + timeout - time.time())) if timeout else tick
 
 
-class Overran(BaseException):
+class Overran(Exception):
     """A wait still in a tick at its --timeout plus one tick. No `except Exception` in a tick swallows it."""
 
 
