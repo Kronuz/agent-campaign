@@ -211,7 +211,7 @@ def ensure_worker() -> None:
     state = worker_state()
     if state["why"] and any(j["state"].get("state") == "queued" for j in all_jobs()):
         worker_log(f"pid {os.getpid()} starts a worker: jobs are queued and {state['why']}")
-        detach(["worker"], jobs_dir() / "worker.log")
+        spawn(["worker"], jobs_dir() / "worker.log")
 
 
 def session_pids(sid: int) -> list[int]:
