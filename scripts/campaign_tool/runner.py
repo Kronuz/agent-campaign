@@ -163,8 +163,6 @@ def not_worker(pid: int) -> str:
         return ""
     if stat.startswith("Z"):
         return f"pid {pid} is dead"
-    if command.startswith("(") and command.endswith(")"):
-        return ""
     return "" if WORKER_COMMAND.search(command) else f"pid {pid} is not a worker (reused)"
 
 
