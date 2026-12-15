@@ -103,7 +103,7 @@ def cmd_config(a: argparse.Namespace) -> int:
     keys = [x for x in a.assignments if "=" not in x]
     if keys and len(keys) < len(a.assignments):
         die("give either KEYs to read or KEY=VALUE assignments")
-    unknown = [k for k in keys if k not in READABLE and not k.startswith("suite.")]
+    unknown = [k for k in keys if k not in READABLE and not k.startswith(("suite.", "pin_check."))]
     if unknown:
         die(f"no setting {', '.join(unknown)}; the settings are {', '.join(READABLE)}")
     if not a.assignments or keys:
@@ -123,6 +123,9 @@ def cmd_config(a: argparse.Namespace) -> int:
                 elif key.startswith("suite.") and NAME_RE.fullmatch(key[6:]) and sep:
                     c.state.setdefault("suites", {})[key[6:]] = value
                     c.state["suites"] = {k: v for k, v in c.state["suites"].items() if v}
+                elif key.startswith("pin_check.") and NAME_RE.fullmatch(key[10:]) and sep:
+                    c.state.setdefault("pin_checks", {})[key[10:]] = value
+                    c.state["pin_checks"] = {k: v for k, v in c.state["pin_checks"].items() if v}
                 elif key == "release" and sep:
                     release = csv(value)
                     known = {m["name"] for m in plan_milestones(c)} | {
@@ -154,12 +157,13 @@ def cmd_config(a: argparse.Namespace) -> int:
                         c.state["disk_warn"] = float(value)
                 else:
                     die(
-                        "campaign config takes ci=github|'', prs=github|'', ci_later=WORKFLOW,..., suite[.REPO]=CMD, peers=NAME=URL,..., "
-                        f"outbox=REMOTE, disk_warn=GIB|'', tested_docs=GLOB,..., pin_check=CMD, env=NAME=VALUE,... and "
+                        "campaign config takes ci=github|'', prs=github|'', ci_later=WORKFLOW,..., suite[.REPO]=CMD, pin_check[.REPO]=CMD, peers=NAME=URL,..., "
+                        f"outbox=REMOTE, disk_warn=GIB|'', tested_docs=GLOB,..., env=NAME=VALUE,... and "
                         f"release=MILESTONE,..., not {item!r}"
                     )
             c.save("campaign: config " + " ".join(a.assignments))
     suites = {f"suite.{k}": v for k, v in c.state.get("suites", {}).items()}
+    suites |= {f"pin_check.{k}": v for k, v in c.state.get("pin_checks", {}).items()}
     shown = [k for k in ("prs", "release") if c.state.get(k)]
     for key in keys or [*CONFIG, *suites, *shown]:
         value = suites.get(key) or c.state.get(key, DISK_WARN_GB if key == "disk_warn" else "") or ""
