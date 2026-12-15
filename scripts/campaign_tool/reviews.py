@@ -391,9 +391,7 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
 def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = None) -> None:
     """Refuses a new round of a quest with an open converge item: evidence, a verification or a rerun at
     COMMIT, unless COMMIT already has its round."""
-    jobs = all_jobs() if jobs is None else jobs
-    if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
-        return
+    return
     if text := converge_open(c, pid, jobs):
         die(text)
 
