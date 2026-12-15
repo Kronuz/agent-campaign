@@ -613,7 +613,9 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
 ALL = "*"  # the build directories of a job whose command names none: it may write any
 DIR = r"build(?:[-_][\w.+-]*)?"  # a build directory's name, as disk.BUILD_DIRS names them
 END = r"(?=$|[/\s'\";&|)])"
-WRITTEN = re.compile(rf"(?:-B\s*|--build[=\s]+|-C\s+|--builddir[=\s]+)['\"]?(?:\./)?({DIR}){END}")
+WRITTEN = re.compile(
+    rf"(?:-[BCo]\s*|--build[=\s]+|--builddir[=\s]+|\bmkdir\s+(?:-p\s+)?|>>?\s*)['\"]?(?:\./)?({DIR}){END}"
+)
 ENTERED = re.compile(rf"\bcd\s+['\"]?(?:\./)?({DIR}){END}")
 NAMED = re.compile(rf"(?:^|(?<=[\s'\"=(:]))(?:\./)?({DIR})(?=/)|--test-dir[=\s]+['\"]?(?:\./)?({DIR}){END}")
 BUILDS = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:ninja|make|cmake\s+--build|meson\s+compile)(?=$|[\s;&|)'\"])")
@@ -643,8 +645,8 @@ def _job_dirs(cmd: str, build: str, cwd: str) -> tuple[frozenset[str], frozenset
 def job_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
     """The build directories a job writes and those it only reads, relative to its checkout's root, by
     the names its --build and command give them: written when its --build names one, or its command
-    names one after -B, --build, -C or --builddir, or enters one and builds (ninja, make, cmake
-    --build); read when its command names one otherwise (--test-dir D, D/..., cd D). A job that builds
+    names one after -B, --build, -C, --builddir, -o, mkdir or a redirection, or enters one and builds
+    (ninja, make, cmake --build); read when its command names one otherwise (--test-dir D, D/..., cd D). A job that builds
     without naming where, or names none, writes ALL and reads nothing it does not build."""
     return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
 

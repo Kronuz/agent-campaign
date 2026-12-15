@@ -45,6 +45,8 @@ class Dirs(unittest.TestCase):
                 ({"build-tsan"}, set()),
             ),
             ({"cmd": "cd build && ctest"}, (set(), {"build"})),
+            ({"cmd": "mkdir -p build && echo built > build/out"}, ({"build"}, set())),
+            ({"cmd": "cc -o build/x x.c && build/x >> build_log/out"}, ({"build", "build_log"}, set())),
             ({"cmd": "cd build && ninja && ctest"}, ({"build"}, set())),
             ({"cmd": "ctest --test-dir build", "cwd": "sub"}, (set(), {"sub/build"})),
             ({"cmd": "python3 tests/run.py -j 4"}, ({"*"}, set())),
