@@ -36,6 +36,17 @@ from .journals import journals_at, land_journals, landing_journals
 from .leads import unlocks
 from .mail import inbox, mailbox, notify
 from .map import refresh_map
+from .prs import (
+    follow_merged_pr,
+    landed_body,
+    landing_pr,
+    merge_origin,
+    merge_pr,
+    merged_pr,
+    pr_landing,
+    quest_body,
+    write_body,
+)
 from .repo import (
     ancestor,
     changed,
@@ -166,14 +177,7 @@ def sync_main(c: Campaign, where: Path) -> None:
             f"campaign's files or its state (e.g. {code[0]}); nothing landed: merge origin's {main} into {main} "
             "and land again"
         )
-    merged = subprocess.run(
-        ["git", "-C", str(where), "merge", "-q", "--no-edit", "-m", f"campaign: merge origin's {main}", tracking],
-        capture_output=True,
-        text=True,
-    )
-    if merged.returncode != 0:
-        git(where, "merge", "--abort", check=False)
-        die(f"merging origin's {main} into {where} failed: {merged.stderr.strip()}; nothing landed")
+    merge_origin(where)
 
 
 def push_main(where: Path) -> str:
@@ -388,9 +392,11 @@ def cmd_land(a: argparse.Namespace) -> int:
             die(f"{checkout} is not on {main}")
         if git(checkout, "status", "--porcelain", "--untracked-files=no"):
             die(f"{checkout} has uncommitted changes")
-        for where in dict.fromkeys([checkout, c.home]) if a.push else ():
+        github = final and pr_landing(c, a.id)  # a whole landing merges the quest's PR there
+        already = github and bool(merged_pr(c, a.id, target))  # GitHub merged it; no land recorded it
+        for where in () if already else dict.fromkeys([checkout, c.home]) if a.push else [checkout] if github else ():
             sync_main(c, where)
-        merged = merge_main_into(c, a.id) if a.merge_main else ""
+        merged = merge_main_into(c, a.id) if a.merge_main and not already else ""
         if merged:
             target = rev(repo, p["branch"])
         carried = landing_journals(c, a.id) if not same_repo(repo, c.home) else journals_at(c, repo, target, a.id)
@@ -399,8 +405,14 @@ def cmd_land(a: argparse.Namespace) -> int:
         waived = waivers(c, a.id, target, carried, waive=a.waive, reason=a.reason or "") if final else {}
         with frozen():  # the gaps only read
             gaps = landing_gap_kinds(c, a.id, target, final=final, ci=a.no_ci is None, waived=waived)
-        if gaps:
-            die(merged + landing_refusal(c, a.id, gaps, merged=bool(merged)))
+        if gaps and not (already and a.reason):  # a PR merged past the gate is recorded only with a reason
+            refusal = landing_refusal(c, a.id, gaps, merged=bool(merged))
+            if already:
+                refusal += (
+                    f"\n  its PR is merged on GitHub already: `campaign land {a.id} --reason WHY` records it"
+                    " with what it lacks"
+                )
+            die(merged + refusal)
         if merged:
             print(merged.rstrip("; "))
         evidence = check_evidence(c, p, target, ci=a.no_ci is None and ci_covers(c))[1]
@@ -408,10 +420,18 @@ def cmd_land(a: argparse.Namespace) -> int:
             criteria_evidence(c, a.id, [target], carried, ci=a.no_ci is None, waived=waived) if final else {}
         )
         met = {x: "; ".join(r["evidence"] for r in rows if r["met"]) for x, rows in proven.items()}
+        pr = landing_pr(c, a.id) if github else {}
         main_head = rev(repo, main)
         base = merge_base(repo, main_head, target)
-        message = f"campaign: land {a.id}" + ("" if final else f" increment ({a.reason})")
-        mode = "ff" if base == main_head else "merge"
+        message = f"campaign: land {a.id}" + (
+            f" (#{pr['number']})" if pr else "" if final else f" increment ({a.reason})"
+        )
+        mode = "ff" if base == main_head and not pr else "merge"  # GitHub merges a PR with a merge commit
+        if pr:
+            try:
+                write_body(c, a.id, pr["repo"], pr["number"], quest_body(c, a.id))
+            except CampaignError as e:
+                print(f"campaign: warning: PR #{pr['number']}'s body is not current: {e}", file=sys.stderr)
         c.state["landing"] = {
             "id": a.id,
             "target": target,
@@ -425,11 +445,23 @@ def cmd_land(a: argparse.Namespace) -> int:
             **({"ci_skipped": a.no_ci} if a.no_ci and c.state.get("ci") else {}),
             **({"waived": waived} if waived else {}),
             **({"ci": ci_landing(c, p, target)} if a.no_ci is None and c.state.get("ci") == "github" else {}),
+            **({"pr": pr["number"]} if pr else {}),
+            **({"already": True} if already else {}),
         }
         write_json(c.path, c.state)
         before = rev(checkout, "HEAD")
         try:
-            if mode == "ff":
+            if already:
+                if not follow_merged_pr(c, a.id, target):
+                    die(
+                        f"PR #{pr['number']} is merged, but {checkout}'s {main} could not take origin's: it has "
+                        f"code origin's lacks, or origin is unreachable; nothing recorded: merge origin's {main} "
+                        "into it and land again"
+                    )
+            elif pr:  # GitHub's merge of the same parents lands it; main moves only once GitHub merged
+                check_merge(checkout, main_head, target)
+                merge_pr(c, a.id, pr, target, message)
+            elif mode == "ff":
                 git(checkout, "merge", "-q", "--ff-only", target)
             else:
                 merged = subprocess.run(
@@ -443,7 +475,7 @@ def cmd_land(a: argparse.Namespace) -> int:
                 if not git_ok(checkout, "diff", "--quiet", target, "HEAD", "--", ".", *EXCLUDE_META):
                     git(checkout, "reset", "-q", "--keep", before)
                     die("the merge changed code outside the campaign's files; nothing landed")
-            if a.push and (refused := push_main(checkout)):  # the code first: a refused push records nothing
+            if not pr and a.push and (refused := push_main(checkout)):  # the code first: a refused push records nothing
                 git(checkout, "reset", "-q", "--keep", before)
                 die(
                     f"the push of {main} to origin failed, so {a.id} did not land and {main} is back at "
@@ -457,6 +489,14 @@ def cmd_land(a: argparse.Namespace) -> int:
         record = landing_record(repo, main, c.state.pop("landing"))
         if record is None:
             die(f"{main} does not contain {target[:12]} after landing it")
+        if already and gaps:
+            record["unverified"] = [g.text for g in gaps]
+        if record.get("merge_differs"):
+            print(
+                f"campaign: warning: PR #{pr['number']} merged onto {record['merge_differs'][:12]}, not the "
+                f"{main} it checked ({main_head[:12]}): origin's {main} moved before GitHub merged",
+                file=sys.stderr,
+            )
         warnings: list[str] = []  # main moved: from here a failed step warns, and the landing is recorded
         if not same_repo(repo, c.home):
             warnings += after_landing("merging its journal", lambda: land_journals(c, a.id), undo=c.home)
@@ -486,8 +526,11 @@ def cmd_land(a: argparse.Namespace) -> int:
                 f"{a.id} landed and origin has it, but the push of its record from {c.home} failed: {refused}"
                 f"\n  push {main_branch(c.home)} from {c.home} once origin's changes are merged"
             )
-    via = "" if landed == target else f" (merge {landed[:12]})"
-    print(f"{a.id}: landed {target[:12]} on {main}{via}" + ("" if final else " (increment)"))
+    if pr:
+        landed_body(c, a.id, pr, record)
+    via = "" if landed == target else f" (merge {landed[:12]}" + (f", PR #{pr['number']})" if pr else ")")
+    lacks = f"; never verified: {'; '.join(record['unverified'])}" if record.get("unverified") else ""
+    print(f"{a.id}: landed {target[:12]} on {main}{via}" + ("" if final else " (increment)") + lacks)
     for item in kept:
         print(f"kept {item} (`campaign clean {a.id}` once resolved)")
     for warning in warnings:
@@ -495,6 +538,21 @@ def cmd_land(a: argparse.Namespace) -> int:
     if opened:
         print(opened)
     return 0
+
+
+def check_merge(checkout: Path, main_head: str, target: str) -> None:
+    """Merges TARGET onto MAIN_HEAD without moving main (`git merge-tree`), as GitHub will: dies when it
+    conflicts or changes code beside TARGET's."""
+    tried = subprocess.run(
+        ["git", "-C", str(checkout), "merge-tree", "--write-tree", "--name-only", "--no-messages", main_head, target],
+        capture_output=True,
+        text=True,
+    )
+    tree, *conflicts = tried.stdout.splitlines() or [""]
+    if tried.returncode != 0:
+        die(f"merge failed: {', '.join(x for x in conflicts if x) or tried.stderr.strip()}; nothing landed")
+    if not git_ok(checkout, "diff", "--quiet", target, tree, "--", ".", *EXCLUDE_META):
+        die("the merge changed code outside the campaign's files; nothing landed")
 
 
 def after_landing(step: str, run: Callable[[], object], undo: Path | None = None) -> list[str]:

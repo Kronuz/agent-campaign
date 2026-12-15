@@ -95,7 +95,7 @@ def cmd_init(a: argparse.Namespace) -> int:
 
 
 CONFIG = ("ci", "ci_later", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
-READABLE = (*CONFIG, "release")  # release shows in the listing only while one is set
+READABLE = (*CONFIG, "prs", "release")  # prs and release show in the listing only while set
 
 
 def cmd_config(a: argparse.Namespace) -> int:
@@ -112,8 +112,8 @@ def cmd_config(a: argparse.Namespace) -> int:
         with writing() as c:
             for item in a.assignments:
                 key, sep, value = item.partition("=")
-                if key == "ci" and sep and value in ("github", ""):
-                    c.state["ci"] = value
+                if key in ("ci", "prs") and sep and value in ("github", ""):
+                    c.state[key] = value
                 elif key == "ci_later" and sep:
                     c.state["ci_later"] = csv(value)
                 elif key == "peers" and sep and all(re.fullmatch(r"[\w.-]+=\S+", x) for x in csv(value)):
@@ -154,13 +154,14 @@ def cmd_config(a: argparse.Namespace) -> int:
                         c.state["disk_warn"] = float(value)
                 else:
                     die(
-                        "campaign config takes ci=github|'', ci_later=WORKFLOW,..., suite[.REPO]=CMD, peers=NAME=URL,..., "
+                        "campaign config takes ci=github|'', prs=github|'', ci_later=WORKFLOW,..., suite[.REPO]=CMD, peers=NAME=URL,..., "
                         f"outbox=REMOTE, disk_warn=GIB|'', tested_docs=GLOB,..., pin_check=CMD, env=NAME=VALUE,... and "
                         f"release=MILESTONE,..., not {item!r}"
                     )
             c.save("campaign: config " + " ".join(a.assignments))
     suites = {f"suite.{k}": v for k, v in c.state.get("suites", {}).items()}
-    for key in keys or [*CONFIG, *suites, *(["release"] if c.state.get("release") else [])]:
+    shown = [k for k in ("prs", "release") if c.state.get(k)]
+    for key in keys or [*CONFIG, *suites, *shown]:
         value = suites.get(key) or c.state.get(key, DISK_WARN_GB if key == "disk_warn" else "") or ""
         text = ",".join(value) if isinstance(value, list) else f"{value:g}" if isinstance(value, float) else str(value)
         print(text if keys else f"{key}={text}")
