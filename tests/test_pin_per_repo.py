@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from harness import CampaignCase
 
 PINS = "dep GIT_TAG v1.2.3\nproject(x)\n"
 
 
 class PinPerRepo(CampaignCase):
-    def bump(self, repo, tag: str) -> str:
+    def bump(self, repo: Path, tag: str) -> str:
         return self.commit(repo, {"CMakeLists.txt": PINS.replace("v1.2.3", tag)})
 
     def setUp(self) -> None:
