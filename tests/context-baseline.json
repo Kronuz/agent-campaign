@@ -1,50 +1,50 @@
 {
   "group: core": {
-    "words": 4659,
-    "tokens": 7182
+    "words": 4931,
+    "tokens": 7612
   },
   "group: references": {
-    "words": 11815,
-    "tokens": 18234
+    "words": 12804,
+    "tokens": 19667
   },
   "group: agents": {
-    "words": 1222,
-    "tokens": 1838
+    "words": 1340,
+    "tokens": 2009
   },
   "group: templates": {
-    "words": 1086,
-    "tokens": 1672
+    "words": 1121,
+    "tokens": 1722
   },
   "every session (skill and agent lists)": {
     "words": 232,
     "tokens": 374
   },
   "lead": {
-    "words": 4659,
-    "tokens": 7182
+    "words": 4931,
+    "tokens": 7612
   },
   "lead, launching": {
-    "words": 879,
-    "tokens": 1439
+    "words": 911,
+    "tokens": 1480
   },
   "contributor": {
-    "words": 1361,
-    "tokens": 2090
+    "words": 1445,
+    "tokens": 2212
   },
   "contributor, on a design": {
-    "words": 1605,
-    "tokens": 2472
+    "words": 1689,
+    "tokens": 2594
   },
   "contributor, resumed": {
-    "words": 1232,
-    "tokens": 1911
+    "words": 1316,
+    "tokens": 2033
   },
   "contributor, exploring": {
-    "words": 1750,
-    "tokens": 2646
+    "words": 1826,
+    "tokens": 2757
   },
   "reviewer": {
-    "words": 1800,
-    "tokens": 2772
+    "words": 2008,
+    "tokens": 3063
   }
 }
