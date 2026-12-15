@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -38,7 +38,6 @@ from .core import (
     boot_id,
     die,
     git,
-    git_env,
     git_ok,
     jobs_dir,
     mtime,
@@ -50,31 +49,26 @@ from .core import (
 )
 from .jobs import (
     FAILS_WITHOUT,
-    Line,
     all_jobs,
     attempt_dir,
     awaited,
-    bearing,
     campaign_env,
     claim,
     fails_without_miss,
     fails_without_shown,
     finish,
-    job_dirs,
-    job_of,
     load_job,
+    read_stamp,
     shown,
     slot_code,
     slot_moved,
     slot_of,
     stamp_file,
-    stamp_lines,
-    touches,
     write_stamp,
 )
 from .mirrors import mirror_env, mirror_pins
-from .repo import _listed, is_meta, rev
-from .reuse import STRACE_ARGS, doc_path, record_reads, save_reads, tested_docs, tracer
+from .repo import _listed, rev
+from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
 # the FetchContent cache entries that detach a dependency from its pin when set: its source taken from a
 # path, an installed package instead (TRY_FIND_), no update (FULLY_), or before CMake 3.27 none on a pin
@@ -476,118 +470,22 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
 
 def restamp(spec: Json, jid: str, log: Path) -> str:
     """Logs the stamp a slot job finds at its start and adds its own line, under the slot's lock; a job
-    whose build the slot no longer holds (slot_moved), or that reads a build directory not built at its
-    code (`unbuilt`), leaves the stamp and gets the cause."""
+    whose build the slot no longer holds (slot_moved) leaves the stamp and gets the cause."""
     slot = spec["slot"]
-    lines = stamp_lines(slot)
-    writes, reads = slot_dirs(spec)
-    moved = slot_moved(spec, bearing(lines, {"id": jid, "spec": spec}))
-    unready = "" if moved else unbuilt(spec, lines)
+    lines = read_stamp(slot)
+    moved = slot_moved(spec, lines)
     with open(log, "a") as note:
         last = (
-            f"stamped at {shown(lines[-1].job, lines[-1].code)} by {lines[-1].job} ({len(lines)} kept)"
+            f"stamped at {shown(lines[-1][0], lines[-1][1])} by {lines[-1][0]} ({len(lines)} kept)"
             if lines
             else "not stamped"
         )
         print(f"campaign: slot {slot} {last}", file=note)
         if moved:  # `job rerun` takes the job's stale same-slot ancestry with it, each build afresh
             print(f"campaign: {moved}. The command did not run: `campaign job rerun {jid}`", file=note)
-        if unready:  # a rerun finds the same stamp: the job needs a build of its own code
-            print(f"campaign: {unready}. The command did not run: {UNBUILT_REMEDY}", file=note)
-    if not moved and not unready:
-        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()), writes=writes, reads=reads)
-    return moved or unready
-
-
-UNBUILT_REMEDY = (
-    "submit it again with --build (its build first, in the slot) or --after a passing build of that directory "
-    "at its code"
-)
-
-
-def slot_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
-    """The build directories job SPEC writes and only reads in its slot now (`job_dirs`): one it only
-    drops files into is read when the slot holds it, and written (built at its code) when it creates it."""
-    dirs, root = job_dirs(spec), jobs_dir() / "slots" / spec["slot"]
-    held = frozenset(d for d in dirs.drops if (root / d).is_dir())
-    return dirs.writes - held, dirs.reads | held
-
-
-def unbuilt(spec: Json, lines: list[Line]) -> str:
-    """Why job SPEC must not read a build directory it reads in its slot (`slot_dirs`), from the slot's
-    stamp LINES: the directory's last writer is missing, at other code than SPEC's (beyond docs,
-    `docs_apart`), named no build of it (ALL), did not pass, or the directory is gone. "" when each was
-    built at its code."""
-    slot = spec["slot"]
-    for d in sorted(slot_dirs(spec)[1]):
-        last = next((x for x in reversed(lines) if touches(x.writes, {d})), None)
-        if last is None:
-            why = "was never built there (no stamp line writes it)"
-        else:
-            writer = job_of(last.job)
-            at = f"{shown(last.job, last.code)} by {last.job}"
-            if writer is None:
-                why = f"was last built at {at}, which is gone from the store"
-            elif not (last.code == slot_code(spec) or docs_apart(spec, writer["spec"])):
-                why = f"is stamped at {at}"
-            elif d not in last.writes:
-                why = f"was last written at {at}, which names no build of it"
-            elif not built_ok(writer):
-                why = f"was last built at {at}, which did not pass"
-            elif not (jobs_dir() / "slots" / slot / d).is_dir():
-                why = f"is gone (last built at {at})"
-            else:
-                continue
-        return f"build directory {d} in slot {slot} {why}: a job without a build step runs only on a directory built at its code"
-    return ""
-
-
-def refused_again(job: Json, spec: Json, rerun: Collection[str]) -> str:
-    """Why `job rerun` of JOB, a slot job that ended 125 without running, at SPEC (`rerun_aim`) would
-    end 125 again: SPEC reads a build directory the slot's stamp does not hold at its code (`unbuilt`)
-    and no build it runs after, rerun with it (RERUN) or queued or running, builds that directory by name."""
-    st, slot = job["state"], slot_of(spec)
-    if not slot or (st.get("state"), st.get("exit")) != ("failed", 125):
-        return ""
-    reads = slot_dirs(spec)[1]
-    for x in spec.get("after", []):
-        b = job_of(x)
-        pending = x in rerun or (b is not None and b["state"].get("state") in ("queued", "running"))
-        if b is not None and pending and slot_of(b["spec"]) == slot and reads & slot_dirs(b["spec"])[0]:
-            return ""
-    why = unbuilt(spec, stamp_lines(slot))
-    return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
-
-
-def built_ok(job: Json) -> bool:
-    """Whether JOB's build passed: its --build's exit 0, else the job itself passed."""
-    st = job["state"]
-    return (st.get("build") or {}).get("exit") == 0 if job["spec"].get("build") else st.get("state") == "done"
-
-
-def docs_apart(spec: Json, other: Json) -> bool:
-    """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC's command
-    neither names nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
-    if set(spec.get("refs", {})) != set(other.get("refs", {})) or not other.get("commit"):
-        return False
-    pairs = [(str(spec["repo"]), str(spec["commit"]), str(other["commit"]))]
-    pairs += [(r["repo"], r["commit"], other["refs"][k]["commit"]) for k, r in spec.get("refs", {}).items()]
-    tested = tested_docs(spec)
-    for repo, mine, theirs in pairs:
-        if mine == theirs:
-            continue
-        p = subprocess.run(
-            ["git", "-C", repo, "diff", "--name-only", "--no-renames", mine, theirs, "--"],
-            capture_output=True,
-            text=True,
-            env=git_env(),
-        )
-        if p.returncode:
-            return False
-        paths = p.stdout.splitlines()
-        if not all(is_meta(x) or doc_path(x, spec["cmd"], tested, spec.get("cwd") or "") for x in paths):
-            return False
-    return True
+    if not moved:
+        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
+    return moved
 
 
 def checkout_refs(spec: Json, d: Path) -> None:

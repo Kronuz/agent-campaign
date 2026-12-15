@@ -14,7 +14,7 @@ import shutil
 import time
 from collections.abc import Callable, Collection
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from .core import (
     HOST,
@@ -604,154 +604,35 @@ def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
 
 
 def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
-    """The builds whose outputs SPEC runs on: those at its own code that write a build directory it
-    names (`shares`). A build at other code (a gate a mutant is ordered after), or of directories it
-    does not name, only orders it."""
-    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec) and shares(b["spec"], spec)]
+    """The builds whose outputs SPEC runs on: those at its own code. A build at other code (a gate a
+    mutant is ordered after) only orders it."""
+    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec)]
 
 
-ALL = "*"  # the build directories of a job whose command names none: it may write any
-DIR = r"build(?:[-_][\w.+-]*)?"  # a build directory's name, as disk.BUILD_DIRS names them
-END = r"(?=$|[/\s'\";&|)])"
-BUILT = re.compile(rf"(?:-[BC]\s*|--build[=\s]+|--builddir[=\s]+)['\"]?(?:\./)?({DIR}){END}")
-DROPPED = re.compile(rf"(?:-o\s*|\bmkdir\s+(?:-p\s+)?|>>?\s*)['\"]?(?:\./)?({DIR}){END}")
-ENTERED = re.compile(rf"\bcd\s+['\"]?(?:\./)?({DIR}){END}")
-NAMED = re.compile(rf"(?:^|(?<=[\s'\"=(:]))(?:\./)?({DIR})(?=/)|--test-dir[=\s]+['\"]?(?:\./)?({DIR}){END}")
-BUILDS = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:ninja|make|cmake\s+--build|meson\s+compile)(?=$|[\s;&|)'\"])")
-
-
-def dir_names(text: str) -> set[str]:
-    """Every build directory TEXT names: after a build or test flag, entered, or as a path's head."""
-    found = {*BUILT.findall(text), *DROPPED.findall(text), *ENTERED.findall(text)}
-    return found | {x for pair in NAMED.findall(text) for x in pair if x}
-
-
-class Dirs(NamedTuple):
-    """The build directories a job may write and those it only reads; DROPS, among WRITES, are those it
-    writes only by dropping files in (a redirection, mkdir, -o), without building them."""
-
-    writes: frozenset[str]
-    reads: frozenset[str]
-    drops: frozenset[str]
-
-
-@functools.lru_cache(maxsize=1 << 10)
-def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
-    def at(names: set[str]) -> frozenset[str]:
-        return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
-
-    built = at(set(BUILT.findall(cmd))) | at(dir_names(build))
-    if BUILDS.search(cmd):
-        built |= at(set(ENTERED.findall(cmd)))
-    named = at(dir_names(cmd))
-    if not named | built or ((build or BUILDS.search(cmd)) and not built):
-        return Dirs(frozenset({ALL}), frozenset(), frozenset())
-    drops = at(set(DROPPED.findall(cmd))) - built
-    return Dirs(built | drops, named - built - drops, drops)
-
-
-def job_dirs(spec: Json) -> Dirs:
-    """The build directories a job may write and those it only reads, relative to its checkout's root,
-    by the names its --build and command give them: built when its --build names one, or its command
-    names one after -B, --build, -C or --builddir, or enters one and builds (ninja, make, cmake
-    --build); dropped into after -o, mkdir or a redirection; read when named otherwise (--test-dir D,
-    D/..., cd D). A job that builds without naming where, or names none, writes ALL and reads nothing.
-    Whether a dropped-into directory is read or built is the slot's call (`runner.slot_dirs`)."""
-    return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
-
-
-def touches(writes: Collection[str], dirs: Collection[str]) -> bool:
-    """Whether a job writing WRITES may change one of DIRS: ALL on either side matches every directory."""
-    return bool(writes) and (ALL in writes or ALL in dirs or bool(set(writes) & set(dirs)))
-
-
-def shares(build: Json, spec: Json) -> bool:
-    """Whether BUILD writes a build directory SPEC names, so SPEC runs on its outputs."""
-    mine = job_dirs(spec)
-    return touches(job_dirs(build).writes, mine.writes | mine.reads)
-
-
-STAMP_KEEP = 8  # a stamp's last lines, and each directory's last writers, kept beyond the awaited builds
-
-
-class Line(NamedTuple):
-    """A line of a slot's stamp: the job, its code, the build directories it writes and only reads in
-    the slot (`runner.slot_dirs`). It vouches for each directory in WRITES as built at CODE; ALL, a job
-    naming none, may write every directory and vouches for none."""
-
-    job: str
-    code: str
-    writes: frozenset[str]
-    reads: frozenset[str]
+STAMP_KEEP = 8  # a stamp's last lines kept beyond the builds a pending job still runs after
 
 
 def stamp_file(slot: str) -> Path:
-    """Build slot SLOT's stamp, beside its lock: one line per job that ran there, oldest first, `JOB
-    CODE` for a job writing ALL (every line of a slot stamped before directories) and `JOB
-    CODE<TAB>writes=D,... reads=D,...` for one naming its build directories."""
+    """Build slot SLOT's stamp, beside its lock: one `JOB CODE` line per job that ran there, oldest first."""
     return jobs_dir() / "slots" / f"{slot}.commit"
 
 
-def stamp_lines(slot: str) -> list[Line]:
-    """SLOT's stamp, oldest first; none when no job stamped it."""
+def read_stamp(slot: str) -> list[tuple[str, str]]:
+    """The (job, code) lines of SLOT's stamp, oldest first; none when no job stamped it."""
     try:
         text = stamp_file(slot).read_text()
     except (FileNotFoundError, NotADirectoryError):
         return []
-    out: list[Line] = []
-    for x in text.splitlines():
-        head, tab, dirs = x.partition("\t")
-        jid, _, code = head.partition(" ")
-        fields = {k: v for k, _, v in (f.partition("=") for f in dirs.split())} if tab else {"writes": ALL}
-        if jid:
-            out.append(
-                Line(jid, code, *(frozenset(filter(None, fields.get(k, "").split(","))) for k in ("writes", "reads")))
-            )
-    return out
+    return [(jid, code) for jid, _, code in (x.partition(" ") for x in text.splitlines()) if jid]
 
 
-def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
-    """The (job, code) of the stamp LINES that bear on JOB's outputs: its own and those of the jobs that
-    may write a build directory it names (`touches`). Every reader of a slot job's stamp reads these."""
-    mine = job_dirs(job["spec"])
-    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, mine.writes | mine.reads)]
-
-
-def read_stamp(slot: str, job: Json | None = None) -> list[tuple[str, str]]:
-    """The (job, code) lines of SLOT's stamp, oldest first: all of them, or those bearing on JOB's."""
-    lines = stamp_lines(slot)
-    return bearing(lines, job) if job is not None else [(x.job, x.code) for x in lines]
-
-
-def write_stamp(
-    slot: str,
-    jid: str,
-    code: str,
-    awaited: Collection[str],
-    *,
-    writes: Collection[str] = (ALL,),
-    reads: Collection[str] = (),
-) -> None:
-    """Appends job JID at CODE, writing and reading those build directories, to SLOT's stamp, under the
-    slot's lock, before the job builds or runs. It keeps the lines from the oldest of AWAITED (the
-    builds pending jobs run after), the last ones, and each directory's last writers while it exists."""
-    lines = [*stamp_lines(slot), Line(jid, code, frozenset(writes), frozenset(reads) - frozenset(writes))]
-    first = min((i for i, x in enumerate(lines) if x.job in awaited), default=len(lines))
-    kept = set(range(min(first, max(0, len(lines) - STAMP_KEEP)), len(lines)))
-    root = jobs_dir() / "slots" / slot
-    by_dir: dict[str, list[int]] = {}
-    for i, x in enumerate(lines):
-        for d in x.writes:
-            if d == ALL or (root / d).is_dir():
-                by_dir.setdefault(d, []).append(i)
-    kept.update(i for found in by_dir.values() for i in found[-STAMP_KEEP:])
-
-    def shown(x: Line) -> str:
-        if x.writes == {ALL} and not x.reads:
-            return f"{x.job} {x.code}\n"
-        return f"{x.job} {x.code}\twrites={','.join(sorted(x.writes))} reads={','.join(sorted(x.reads))}\n"
-
-    atomic_write(stamp_file(slot), "".join(shown(x) for i, x in enumerate(lines) if i in kept))
+def write_stamp(slot: str, jid: str, code: str, awaited: Collection[str]) -> None:
+    """Appends job JID at CODE to SLOT's stamp, under the slot's lock, before the job builds or runs. It
+    keeps the lines from the oldest of AWAITED (the builds pending jobs run after) and the last ones."""
+    lines = [*read_stamp(slot), (jid, code)]
+    first = min((i for i, (x, _) in enumerate(lines) if x in awaited), default=len(lines))
+    kept = lines[min(first, max(0, len(lines) - STAMP_KEEP)) :]
+    atomic_write(stamp_file(slot), "".join(f"{x} {c}\n" for x, c in kept))
 
 
 def awaited(slot: str, jobs: list[Json]) -> set[str]:
