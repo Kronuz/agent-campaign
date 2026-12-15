@@ -192,8 +192,14 @@ job passing at the exact commit; it queues no local job.
    CI answers: a commit's runs for 2 minutes while live (`CAMPAIGN_CI_SECONDS`), 10 once
    completed, and a run's jobs for good once green. Waiting on a job, CI or a drain is never a reason for the
    list to be empty. The lead acts on every item at every wake: it resumes a contributor by message
-   while its context is small (about 150k tokens), else starts a fresh one with the "Resume"
-   prompt; "wait again" is printed only when the list is empty. The worker also mails the list to
+   only while the agent is warm (its last call under 50 minutes ago, inside the 1 h cache) and its
+   context is under 120k, else starts a fresh one with the "Resume" prompt, whose orientation is the
+   journal's live part (kept under about 150 lines: `brief` flags more, `campaign journal ID --trim`
+   moves old Doing entries to a history file). Agents wait on jobs ending within 40 minutes with
+   `campaign wait` as a background command and end their run for longer ones; they batch independent
+   commands and read files by range; `campaign usage` reports each round's calls, peak context and
+   cache rewrites, and `brief` shows a quest's spend so far; `brief` and `status` stop at 60 lines
+   (`--full` for all); "wait again" is printed only when the list is empty. The worker also mails the list to
    the lead, and again every 30 minutes while an item is undone; at 2 hours the owner is told. Closing
    the mail declines nothing: park the quest with a reason, or answer it.
 4. When every task is in, the quest is the feature: the lead sets `status=review`, runs the suite,

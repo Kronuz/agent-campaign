@@ -67,7 +67,7 @@ def journal_gaps(c: Campaign, pid: str) -> list[str]:
     main = main_branch(c.home)
     main_head = rev(c.home, main)
     names = [pid, *(f"{pid}--{task}" for task in c.quests[pid].get("tasks", {}))]  # merged tasks' too
-    own = {f"{c.meta}/journal/{name}.md" for name in names}
+    own = {f"{c.meta}/journal/{name}{end}.md" for name in names for end in ("", HISTORY)}
     gaps: list[str] = []
     for name, branch, _, _ in branches(c, pid):
         if not has_ref(c.home, branch):
@@ -96,8 +96,51 @@ def journals_at(c: Campaign, repo: Path, commit: str, pid: str) -> dict[str, str
     """The quest's and its tasks' journals in a commit: what a landing would carry."""
     folder = f"{c.meta}/journal"
     names = names_at(repo, commit, folder)
-    mine = sorted(n for n in names if n == f"{pid}.md" or (n.startswith(f"{pid}--") and n.endswith(".md")))
+    mine = sorted(
+        n
+        for n in names
+        if (n == f"{pid}.md" or (n.startswith(f"{pid}--") and n.endswith(".md"))) and not n.endswith(HISTORY + ".md")
+    )
     return {n[:-3]: file_at(repo, commit, f"{folder}/{n}") for n in mine}
+
+
+JOURNAL_CAP = 150  # lines: the live part a fresh agent reads (State, Next, Evidence, open findings)
+HISTORY = "-history"  # journal/<name>-history.md holds the Doing entries trimmed from <name>.md
+ENTRY = re.compile(r"^(?:###\s|[-*]\s|\d+\.\s)")  # a Doing entry starts at a heading, bullet or number
+
+
+def live_lines(journal: str) -> int:
+    return len(journal.splitlines())
+
+
+def over_cap(journal: str) -> str:
+    """A journal's gap line when its live part is past the cap, else ''."""
+    n = live_lines(journal)
+    return (
+        f"journal is {n} lines (cap {JOURNAL_CAP}): `campaign journal ID --trim` moves old Doing entries out"
+        if n > JOURNAL_CAP
+        else ""
+    )
+
+
+def trim(journal: str, cap: int = JOURNAL_CAP) -> tuple[str, list[str]]:
+    """The journal without the oldest Doing entries needed to fit CAP lines (the last entry stays),
+    and those entries. An entry runs from a heading, bullet or numbered line to the next one."""
+    lines = journal.splitlines()
+    start = next((i for i, x in enumerate(lines) if re.match(r"##\s+Doing\b", x)), -1)
+    if start < 0:
+        return journal, []
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    starts = [i for i in range(start + 1, end) if ENTRY.match(lines[i])]
+    moved: list[str] = []
+    dropped: set[int] = set()
+    for a, b in list(zip(starts, [*starts[1:], end]))[:-1]:  # the last entry stays
+        if len(lines) - len(dropped) <= cap:
+            break
+        dropped.update(range(a, b))
+        moved += [*lines[a:b], ""]
+    kept = [x for i, x in enumerate(lines) if i not in dropped]
+    return "\n".join(kept) + "\n", moved
 
 
 def journal_state(c: Campaign, name: str, branch: str) -> str:

@@ -30,7 +30,7 @@ from .prs import cmd_pr, sync_after
 from .quests import cmd_accept, cmd_config, cmd_converge, cmd_get, cmd_init, cmd_new, cmd_set, cmd_start
 from .runner import cmd_run
 from .status import cmd_status
-from .usage import cmd_usage
+from .usage import cmd_journal, cmd_usage
 from .wait import cmd_wait
 from .worker import cmd_window, cmd_worker
 
@@ -213,6 +213,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("id", metavar="ID", nargs="?", help="only this quest")
     p.add_argument("--json", action="store_true", help="the same as JSON")
     p.add_argument("--all", action="store_true", help="every campaign on this machine")
+    p.add_argument("--full", action="store_true", help="every line (the default stops at 60 and counts the rest)")
     p.set_defaults(fn=cmd_status, brief=False)
 
     p = command(
@@ -224,7 +225,19 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("id", metavar="ID", nargs="?", help="only this quest")
     p.add_argument("--json", action="store_true", help="the same as JSON")
+    p.add_argument("--full", action="store_true", help="every line (the default stops at 60 and counts the rest)")
     p.set_defaults(fn=cmd_status, brief=True, all=False)
+
+    p = command(
+        "journal",
+        "a journal's size, or move its old Doing entries out",
+        "A journal's live part (State, Next, Evidence, open findings) stays under about 150 lines: brief flags a "
+        "longer one. --trim moves the oldest Doing entries to journal/ID-history.md, which the Resume prompt "
+        "does not read, until it fits (the last entry stays); commit both files.",
+    )
+    p.add_argument("id", metavar="ID", help="the quest, or QUEST--TASK")
+    p.add_argument("--trim", action="store_true", help="move old Doing entries to the history file")
+    p.set_defaults(fn=cmd_journal)
 
     p = command(
         "usage",
