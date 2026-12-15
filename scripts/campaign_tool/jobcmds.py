@@ -223,10 +223,6 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         ids = criteria_for(c, a.quest, a.criteria or "")
         repo = Path(a.repo).resolve() if a.repo else c.repo(p)
         default_ref = p.get("branch") or "HEAD"
-        if ids:
-            converge_gate(
-                c, a.quest, rev(repo, a.commit or default_ref) if git_ok(repo, "rev-parse", "--git-dir") else ""
-            )
         if a.task:
             task = p.get("tasks", {}).get(a.task)
             if task is None:
@@ -255,6 +251,8 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
             print(
                 f"note: uncommitted changes in {top} are not in the job; it runs {spec['commit'][:12]}", file=sys.stderr
             )
+    if c and ids:
+        converge_gate(c, a.quest, spec["commit"])  # the commit the job runs at
     if spec.get("inputs") and not (
         spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], spec["inputs"])
     ):

@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Collection, Generator, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -275,25 +275,50 @@ ROUND_BUDGET = 3  # review rounds on one lens that end CHANGES or REJECT before 
 EVIDENCE_BUDGET = 6  # evidence rounds (heads with `--for` jobs) since the quest's last converge decision
 
 
-def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
-    """The verdict of each review round of a lens, oldest first: a round is a distinct reviewed `Commit:`
-    across every revision of the review file in git (reviewers rewrite it) and its present text; a round
-    without a commit (a design) is one per revision. A later revision of a commit's round gives its verdict."""
+def review_revisions(c: Campaign, pid: str, lens: str) -> list[tuple[float, str]]:
+    """A lens's review file as (commit time, text) per git revision, oldest first, then its present text
+    (dated by its mtime) when it differs from the last revision."""
     path = review_path(c, pid, lens)
     rel = str(path.relative_to(c.home))
-    texts = [
-        git(c.home, "show", f"{h}:{rel}", check=False)
-        for h in git(c.home, "log", "--reverse", "--format=%H", "--", rel, check=False).split()
-    ]
-    if path.exists() and (not texts or path.read_text().strip() != texts[-1].strip()):
-        texts.append(path.read_text())
+    out: list[tuple[float, str]] = []
+    for line in git(c.home, "log", "--reverse", "--format=%H %ct", "--", rel, check=False).splitlines():
+        h, when = line.split()
+        out.append((float(when), git(c.home, "show", f"{h}:{rel}", check=False)))
+    if path.exists() and (not out or path.read_text().strip() != out[-1][1].strip()):
+        out.append((path.stat().st_mtime, path.read_text()))
+    return out
+
+
+def same_commit(keys: Iterable[str], sha: str) -> str:
+    """The longer of SHA and the key of KEYS it abbreviates or extends (a short and a full sha), else SHA."""
+    k = next((k for k in keys if re.fullmatch(r"[0-9a-f]+", k) and (k.startswith(sha) or sha.startswith(k))), sha)
+    return max(k, sha, key=len)
+
+
+def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
+    """The verdict of each review round of a lens, oldest first. A round is a reviewed commit (a short and
+    a full sha of one commit are one) across every revision of the review file in git and its present
+    text; a round without a commit is its position in the file. A later revision gives a round's verdict."""
     seen: dict[str, str] = {}
-    for i, text in enumerate(texts):
+    for _, text in review_revisions(c, pid, lens):
         with contextlib.suppress(CampaignError):
             for j, part in enumerate(review_rounds(text) or [text]):
                 info = read_review(part)
-                seen[info["commit"] or f"revision {i}.{j}"] = info["verdict"]
+                key = same_commit(seen, info["commit"].lower()) if info["commit"] else f"position {j}"
+                seen = {key if same_commit([k], key) == k else k: v for k, v in seen.items()}
+                seen[key] = info["verdict"]
     return list(seen.values())
+
+
+def approved_since(c: Campaign, pid: str, lens: str, at: float) -> bool:
+    """Whether a revision of the lens's review committed at or after AT (second resolution) has an APPROVE
+    as its newest round."""
+    for when, text in review_revisions(c, pid, lens):
+        if when >= int(at):
+            with contextlib.suppress(CampaignError):
+                if read_review(text)["verdict"] == "APPROVE":
+                    return True
+    return False
 
 
 def proving(c: Campaign, pid: str, jobs: list[Json]) -> list[Json]:
@@ -311,10 +336,11 @@ def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
     return len(rounds(proving(c, pid, jobs)))
 
 
-def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
+def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None, new: bool = False) -> str:
     """Why the quest's rounds are stopped for a converge decision, "" when they are not: the budget-th
     review round on a lens ended CHANGES or REJECT, `evidence_budget` evidence rounds ran since the
-    last decision, status's treadmill fired, or a recorded ruling still lacks its design APPROVE."""
+    last decision (NEW: a round at a new head would be one more, so `evidence_budget` of them refuse it),
+    status's treadmill fired, or a recorded ruling still lacks a design APPROVE committed after it."""
     from .status import treadmill  # noqa: PLC0415  (status imports this module)
 
     p = c.quests[pid]
@@ -322,9 +348,9 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
         return ""
     conv = c.state.get("converge", {}).get(pid, {})
     budget = conv.get("extend") or int(c.state.get("round_budget", ROUND_BUDGET))
-    ebudget = conv.get("extend") or int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
+    ebudget = int(c.state.get("evidence_budget", EVIDENCE_BUDGET)) + (0 if new else 1)
     why = ""
-    if (ruling := conv.get("ruling")) and "APPROVE" not in review_history(c, pid, "design")[ruling["design"] :]:
+    if conv.get("ruling") and not approved_since(c, pid, "design", conv["at"]):
         why = "its ruling waits for a design-lens APPROVE reviewed after it"
     for lens in p["lenses"] if not why else ():
         said = review_history(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
@@ -351,8 +377,9 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
 def converge_gate(c: Campaign, pid: str, commit: str = "", jobs: list[Json] | None = None) -> None:
     """Refuses a new round of a quest with an open converge item: evidence at a head with no round yet
     (COMMIT; "" is any), a verification, a rerun or an acceptance."""
-    text = converge_open(c, pid, jobs)
-    if text and not (commit and any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs or all_jobs()))):
+    jobs = all_jobs() if jobs is None else jobs
+    held = bool(commit) and any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs))
+    if (text := converge_open(c, pid, jobs, new=bool(commit) and not held)) and not held:
         die(text)
 
 

@@ -154,7 +154,9 @@ class Converge(CampaignCase):
             self.assertEqual(self.open_item(), "")
             self.commit(wt, {"app.py": f"print({n})\n"})
             self.ok(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true")
-        self.assertIn("converge feat: 2 evidence rounds since its last decision", self.open_item())
+        self.assertEqual(self.open_item(), "", "the budget-th round can still be accepted and land")
+        self.commit(wt, {"app.py": "print(9)\n"})  # the (budget+1)-th is refused
+        self.fails(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true", match="2 evidence rounds")
 
     def test_a1_the_treadmill_opens_it(self) -> None:
         self.quest_with_criteria()
@@ -278,3 +280,126 @@ class Converge(CampaignCase):
             c = tool.Campaign(self.home, "demo")
             said = tool.reviews.review_history(c, "feat", "correctness")
         self.assertEqual(said, ["CHANGES"] * 6 + ["APPROVE"])
+
+    # --- fix round 1: the gate's commit, a round counted once, a decision's budget, split's section
+
+    def history(self, lens: str) -> list[str]:
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return tool.reviews.review_history(tool.Campaign(self.home, "demo"), "feat", lens)
+
+    def test_f1_a_task_head_is_gated_too(self) -> None:
+        wt = self.quest_with_criteria()
+        first = self.submit(wt, "--quest", "feat", "--for", "A1", "--", "true")
+        self.ok(self.home, "wait", first)
+        self.ok(self.home, "start", "feat", "--task", "lib", "--files", "app.py")
+        task = self.wt("feat--lib")
+        self.rounds(["CHANGES"] * 3)
+        self.assertIn("converge feat:", self.open_item())
+        self.commit(task, {"app.py": "print('task')\n"})
+        self.fails(
+            task,
+            "job",
+            "submit",
+            "--quest",
+            "feat",
+            "--task",
+            "lib",
+            "--for",
+            "A1",
+            "--",
+            "true",
+            match="converge feat:",
+        )
+
+    def test_f1_a_relative_commit_is_judged_where_the_job_runs(self) -> None:
+        wt = self.quest_with_criteria()
+        first = self.submit(wt, "--quest", "feat", "--for", "A1", "--", "true")
+        self.ok(self.home, "wait", first)
+        self.rounds(["CHANGES"] * 3)
+        self.commit(wt, {"app.py": "print('new')\n"})
+        self.fails(
+            wt,
+            "job",
+            "submit",
+            "--quest",
+            "feat",
+            "--for",
+            "A1",
+            "--commit",
+            "HEAD",
+            "--",
+            "true",
+            match="converge feat:",
+        )
+        # HEAD~1 of the worktree is the head that has its round
+        self.ok(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--commit", "HEAD~1", "--", "true")
+
+    def test_f2_a_ruling_s_design_approve_at_an_already_reviewed_head_counts(self) -> None:
+        self.quest_with_criteria()
+        self.ok(self.home, "set", "feat", "lenses=correctness,design")
+        self.rounds(["CHANGES"] * 3)
+        self.review("feat", "design", "CHANGES", commit=f"{3:040x}", findings=(("D1", "yes", "defect"),))
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        self.assertIn("waits for a design-lens APPROVE", self.open_item())
+        self.review("feat", "design", "APPROVE", commit=f"{3:040x}")  # the head has not moved: the gate froze it
+        self.assertEqual(self.open_item(), "")
+
+    def test_f2_a_short_and_a_full_sha_are_one_round(self) -> None:
+        self.quest_with_criteria()
+        full = f"{7:040x}"
+        for sha in (full[:12], full, full[:9]):
+            self.review("feat", "correctness", "CHANGES", commit=sha, findings=(("F1", "yes", "defect"),))
+        self.assertEqual(self.history("correctness"), ["CHANGES"])
+
+    def test_f2_a_commitless_round_rewritten_is_one_round(self) -> None:
+        self.quest_with_criteria()
+        path = self.home / ".campaign/demo/reviews/feat-design.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for n in range(3):
+            path.write_text(
+                "# feat review: design\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking | Kind |\n"
+                f"|---|---|---|\n| D1 | yes | defect{' ' * n} |\n"
+            )
+            self.git(self.home, "add", ".")
+            self.git(self.home, "commit", "-qm", f"rev {n}")
+        self.assertEqual(self.history("design"), ["CHANGES"])
+
+    def test_f2_a_ruling_adding_design_counts_from_its_own_history(self) -> None:
+        self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        self.rounds(["CHANGES"] * 2, lens="design", start=20)
+        self.ok(self.home, "converge", "feat", "--ruling", "root accessor")
+        self.assertEqual(self.state()["converge"]["feat"]["base"]["design"], 2)
+
+    def test_f3_an_extend_of_one_round_can_land_that_round(self) -> None:
+        wt = self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        plan = self.home / ".campaign/demo/PLAN.md"
+        table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
+        plan.write_text(plan.read_text().replace(table, f"{table}| D9 | 2026-12-14 | one more round | owner | x |\n"))
+        self.git(self.home, "commit", "-qam", "plan")
+        self.ok(self.home, "converge", "feat", "--extend", "1", "--reason", "D9")
+        self.assertEqual(self.open_item(), "")
+        head = self.commit(wt, {"app.py": "print('fixed')\n"})
+        jid = self.submit(wt, "--quest", "feat", "--for", "A1", "--", "true")
+        self.ok(self.home, "wait", jid)
+        self.review("feat", "correctness", "APPROVE", commit=head)
+        self.assertEqual(self.open_item(), "", "the extended round's own evidence reopened the item")
+
+    def test_n7_split_moves_only_the_criteria_bullets(self) -> None:
+        self.quest_with_criteria()
+        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief.write_text(
+            brief.read_text().replace("## Acceptance criteria\n\n", "## Acceptance criteria\n\n\n\n").rstrip()
+            + "\n\n## Tasks\n\n- A2 a task bullet\n"
+        )
+        self.git(self.home, "commit", "-qam", "tasks")
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--split", "feat-rest", "--criteria", "A2")
+        old = brief.read_text()
+        new = (self.home / ".campaign/demo/quests/feat-rest.md").read_text()
+        self.assertIn("- A2 a task bullet", old)
+        self.assertNotIn("- A2 second", old)
+        self.assertIn("- A2 second: a test\n", new)
+        self.assertNotIn("a task bullet", new)

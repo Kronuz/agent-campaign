@@ -610,15 +610,19 @@ def split_criteria(c: Campaign, pid: str, new: str, ids: list[str]) -> str:
     """Moves criteria IDS from quest PID's file into the new quest NEW's file; returns the moved lines."""
     brief = c.home / c.meta / "quests" / f"{pid}.md"
     text = brief.read_text()
-    blocks = {m.group(1): m.group(0) for m in re.finditer(r"^\s*[-*]\s*\**(A\d+)\b.*(?:\n[ \t]+\S.*)*\n?", text, re.M)}
+    sec = re.search(r"^## Acceptance criteria[ \t]*\n.*?(?=^## |\Z)", text, re.M | re.S)
+    start, body = (sec.start(), sec.group(0)) if sec else (0, "")
+    blocks = {
+        m.group(1): m.group(0) for m in re.finditer(r"^[ \t]*[-*][ \t]*\**(A\d+)\b.*(?:\n[ \t]+\S.*)*\n?", body, re.M)
+    }
     if missing := [x for x in ids if x not in blocks]:
         die(f"{pid} has no criterion {', '.join(missing)}")
     if len(ids) == len(blocks):
         die("--criteria names every criterion: split moves some of them, the rest may land")
     moved = "".join(blocks[x] if blocks[x].endswith("\n") else blocks[x] + "\n" for x in ids)
     for x in ids:
-        text = text.replace(blocks[x], "", 1)
-    brief.write_text(text)
+        body = body.replace(blocks[x], "", 1)
+    brief.write_text(text[:start] + body + text[start + len(sec.group(0)) :] if sec else text)
     p = c.quests[pid]
     out = template("quest.md", id=new, title=f"{p['title']} (split from {pid})", risk=p["risk"])
     head = out.split("- A1 <criterion>: <evidence>")[0]
@@ -638,15 +642,15 @@ def cmd_converge(a: argparse.Namespace) -> int:
         if not (why := converge_open(c, a.id)):
             die(f"{a.id} has no open converge item")
         files = [f"{c.meta}/quests/{a.id}.md"]
-        conv = {
+        if a.ruling is not None and "design" not in p["lenses"]:
+            p["lenses"].append("design")
+        conv: Json = {
             "at": time.time(),
             "base": {lens: len(review_history(c, a.id, lens)) for lens in p["lenses"]},
             "evidence": evidence_rounds(c, a.id, all_jobs()),
         }
         if a.ruling is not None:
-            conv |= {"ruling": {"text": a.ruling, "design": len(review_history(c, a.id, "design"))}}
-            if "design" not in p["lenses"]:
-                p["lenses"].append("design")
+            conv["ruling"] = {"text": a.ruling}
             what = f"ruling: {a.ruling}; the count resets after a design-lens APPROVE reviewed after it"
         elif a.extend is not None:
             if a.extend < 1:
@@ -655,7 +659,7 @@ def cmd_converge(a: argparse.Namespace) -> int:
             cited = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
             if not cited:
                 die("--extend needs --reason citing the owner's decision id in PLAN.md's Decisions table")
-            conv["extend"] = a.extend
+            conv["extend"] = a.extend  # the review budget only; evidence keeps `evidence_budget`
             what = f"extended by {a.extend} rounds: {a.reason}"
         else:
             if not a.criteria or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.split) or a.split in c.quests:
