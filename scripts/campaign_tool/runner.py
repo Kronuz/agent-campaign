@@ -131,14 +131,12 @@ def worker_state() -> Json:
     age = None if beat is None else max(0.0, time.time() - beat)
     if not pid:
         why = "no worker home" if beat is None else "its home names no pid"
-    elif not signalable(pid):
-        why = f"pid {pid} is dead"
     elif age is None:
         why = "no heartbeat"
     elif age >= STALE:
         why = f"heartbeat {age:.0f}s old"
     else:
-        why = not_worker(pid)
+        why = ""
     return {"pid": pid, "age": age, "why": why}
 
 
