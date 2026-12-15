@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Collection, Generator, Iterable, Sequence
+from collections.abc import Collection, Generator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -227,7 +227,7 @@ def review_path(c: Campaign, pid: str, lens: str) -> Path:
 
 def review_rounds(text: str) -> list[str]:
     """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
-    carries `(Commit: X)`; a `Commit:` line right under such a heading is that round's own. `Round N`
+    carries `(Commit: X)` or is a `Round N`; a `Commit:` line right under such a heading is that round's own. `Round N`
     headings must not descend (a repeat is allowed), else the file is refused: the form is never guessed."""
     heads = [int(n) for n in ROUND.findall(text)]
     if heads != sorted(heads):
@@ -235,9 +235,12 @@ def review_rounds(text: str) -> list[str]:
             "review rounds are out of order: `## Round N` headings must ascend, each round after the older "
             f"one (found {', '.join(map(str, heads))}); move the rounds into file order, newest last"
         )
-    starts: list[tuple[int, bool]] = []  # (offset, a heading carrying its commit)
-    for m in sorted([*REVIEWED.finditer(text), *HEADED.finditer(text)], key=lambda x: x.start()):
-        heading = m.re is HEADED
+    starts: list[tuple[int, bool]] = []  # (offset, a round heading)
+    marks = [*REVIEWED.finditer(text), *HEADED.finditer(text), *ROUND.finditer(text)]
+    for m in sorted(marks, key=lambda x: (x.start(), x.re is REVIEWED)):
+        heading = m.re is not REVIEWED
+        if starts and starts[-1][0] == m.start():
+            continue
         if not heading and starts and starts[-1][1] and not HEADING.search(text, starts[-1][0] + 1, m.start()):
             continue
         starts.append((m.start(), heading))
@@ -289,24 +292,31 @@ def review_revisions(c: Campaign, pid: str, lens: str) -> list[tuple[float, str]
     return out
 
 
-def same_commit(keys: Iterable[str], sha: str) -> str:
-    """The longer of SHA and the key of KEYS it abbreviates or extends (a short and a full sha), else SHA."""
-    k = next((k for k in keys if re.fullmatch(r"[0-9a-f]+", k) and (k.startswith(sha) or sha.startswith(k))), sha)
-    return max(k, sha, key=len)
+def commit_key(repo: Path, sha: str) -> str:
+    """A review's `Commit:` value as one key: the full sha it resolves to in REPO, else its lowercased prefix."""
+    sha = sha.lower()
+    full = git(repo, "rev-parse", "--verify", "-q", f"{sha}^{{commit}}", check=False).strip()
+    return full if re.fullmatch(r"[0-9a-f]{40,64}", full) else sha
 
 
 def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
-    """The verdict of each review round of a lens, oldest first. A round is a reviewed commit (a short and
-    a full sha of one commit are one) across every revision of the review file in git and its present
-    text; a round without a commit is its position in the file. A later revision gives a round's verdict."""
-    seen: dict[str, str] = {}
+    """The verdict of each review round of a lens, oldest first. A round is a reviewed commit (normalized
+    by `commit_key`; an unresolvable prefix joins the full sha it prefixes) across every revision of the
+    review file in git and its present text; a round without a commit is its position in the file. A later
+    revision gives a round's verdict."""
+    repo = c.repo(c.quests[pid])
+    rounds: list[str] = []  # (key, verdict) per revision's round, oldest first
+    keys: list[str] = []
     for _, text in review_revisions(c, pid, lens):
         with contextlib.suppress(CampaignError):
             for j, part in enumerate(review_rounds(text) or [text]):
                 info = read_review(part)
-                key = same_commit(seen, info["commit"].lower()) if info["commit"] else f"position {j}"
-                seen = {key if same_commit([k], key) == k else k: v for k, v in seen.items()}
-                seen[key] = info["verdict"]
+                keys.append(commit_key(repo, info["commit"]) if info["commit"] else f"position {j}")
+                rounds.append(info["verdict"])
+    full = {k: max((f for f in keys if f.startswith(k)), key=len) for k in keys if re.fullmatch(r"[0-9a-f]+", k)}
+    seen: dict[str, str] = {}
+    for k, said in zip(keys, rounds, strict=True):
+        seen[full.get(k, k)] = said
     return list(seen.values())
 
 
@@ -336,10 +346,10 @@ def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
     return len(rounds(proving(c, pid, jobs)))
 
 
-def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None, new: bool = False) -> str:
+def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
     """Why the quest's rounds are stopped for a converge decision, "" when they are not: the budget-th
     review round on a lens ended CHANGES or REJECT, `evidence_budget` evidence rounds ran since the
-    last decision (NEW: a round at a new head would be one more, so `evidence_budget` of them refuse it),
+    last decision,
     status's treadmill fired, or a recorded ruling still lacks a design APPROVE committed after it."""
     from .status import treadmill  # noqa: PLC0415  (status imports this module)
 
@@ -348,7 +358,7 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None, new: bo
         return ""
     conv = c.state.get("converge", {}).get(pid, {})
     budget = conv.get("extend") or int(c.state.get("round_budget", ROUND_BUDGET))
-    ebudget = int(c.state.get("evidence_budget", EVIDENCE_BUDGET)) + (0 if new else 1)
+    ebudget = int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
     why = ""
     if conv.get("ruling") and not approved_since(c, pid, "design", conv["at"]):
         why = "its ruling waits for a design-lens APPROVE reviewed after it"
@@ -374,12 +384,13 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None, new: bo
     )
 
 
-def converge_gate(c: Campaign, pid: str, commit: str = "", jobs: list[Json] | None = None) -> None:
-    """Refuses a new round of a quest with an open converge item: evidence at a head with no round yet
-    (COMMIT; "" is any), a verification, a rerun or an acceptance."""
+def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = None) -> None:
+    """Refuses a new round of a quest with an open converge item: evidence, a verification or a rerun at
+    COMMIT, unless COMMIT already has its round."""
     jobs = all_jobs() if jobs is None else jobs
-    held = bool(commit) and any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs))
-    if (text := converge_open(c, pid, jobs, new=bool(commit) and not held)) and not held:
+    if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
+        return
+    if text := converge_open(c, pid, jobs):
         die(text)
 
 
@@ -469,8 +480,6 @@ def landing_gap_kinds(
     repo = c.repo(p)
     main = main_branch(repo)
     gaps: list[Gap] = []
-    if text := converge_open(c, pid, jobs):
-        gaps.append(Gap("converge", text))
     unmet = [d for d in p["needs"] + (p["after"] if final else []) if not c.met(d)]
     if unmet:
         gaps.append(Gap("needs", waits_line(c, unmet)))

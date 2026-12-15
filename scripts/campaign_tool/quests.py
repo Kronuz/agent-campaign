@@ -40,7 +40,6 @@ from .reuse import own_blobs
 from .reviews import (
     blob_id,
     confirmations,
-    converge_gate,
     converge_open,
     deferrals,
     drift,
@@ -697,8 +696,6 @@ def cmd_accept(a: argparse.Namespace) -> int:
         p = c.quest(a.id)
         if a.lens not in LENSES:
             die(f"unknown lens {a.lens}")
-        if a.lens != "design":  # a ruling is closed by the design review's accept
-            converge_gate(c, a.id)
         if not p.get("branch"):
             die(f"{a.id} has no branch")
         repo = c.repo(p)
