@@ -308,11 +308,7 @@ def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
     rounds: list[tuple[str, str]] = []  # (key, verdict) per revision's round, oldest first
     for _, text in review_revisions(c, pid, lens):
         with contextlib.suppress(CampaignError):
-            parts = review_rounds(text)
-            head = text[: text.index(parts[0])] if parts else ""
-            if re.search(r"(?m)^\W*Verdict:", head):  # a template round 1 above the first `## Round` heading
-                parts = [head, *parts]
-            for j, part in enumerate(parts or [text]):
+            for j, part in enumerate(review_rounds(text) or [text]):
                 info = read_review(part)
                 key = commit_key(repo, info["commit"]) if info["commit"] else f"position {j}"
                 rounds.append((key, info["verdict"]))
