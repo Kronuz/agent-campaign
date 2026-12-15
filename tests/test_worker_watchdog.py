@@ -38,7 +38,7 @@ class WorkerWatchdog(CampaignCase):
             p.wait()
 
     def jobs_env(self) -> Any:
-        return mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.jobs), "CAMPAIGN_STALE_SECONDS": "10"})
+        return mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.jobs)})
 
     def fake_worker(self) -> subprocess.Popen[bytes]:
         """A live process whose command line reads as a worker's (`... campaign worker`)."""
@@ -104,12 +104,13 @@ class WorkerWatchdog(CampaignCase):
         fake = self.fake_worker()
         self.home_of(fake.pid)
         with self.jobs_env():
-            state = module.worker_state()
-            self.assertEqual((state["pid"], state["why"]), (fake.pid, ""))
+            for _ in range(20):  # every look, not one
+                state = module.worker_state()
+                self.assertEqual((state["pid"], state["why"]), (fake.pid, ""))
             self.assertTrue(module.worker_alive())
-            self.home_of(fake.pid, beat_age=30)
+            self.home_of(fake.pid, beat_age=90)  # past STALE, which the module read at its load (60)
             self.assertFalse(module.worker_alive())
-            self.assertEqual(module.worker_state()["why"], "heartbeat 30s old")
+            self.assertEqual(module.worker_state()["why"], "heartbeat 90s old")
 
     def test_the_next_wait_tick_starts_a_worker_whose_pid_died_with_a_fresh_heartbeat(self) -> None:
         jid, fake = self.queued()
@@ -173,14 +174,19 @@ class WorkerWatchdog(CampaignCase):
         self.home_of(pid, beat_age=30)
         self.log.touch()
         self.jobs.chmod(0o555)  # no rename, no new home
-        self.addCleanup(self.jobs.chmod, 0o755)
-        r = self.run_cli(self.home, "worker", timeout=30)
+        try:
+            r = self.run_cli(self.home, "worker", timeout=30)
+        finally:
+            self.jobs.chmod(0o755)
         self.assertEqual(r.code, 1, r.text)
-        self.assertRegex(self.logged(), r"worker \d+ declines: .*[Pp]ermission denied")
+        self.assertRegex(
+            self.logged(), r"worker \d+ declines: no home of its own can be put in place: .*[Pp]ermission denied"
+        )
+        self.assertEqual(self.worker_pid(), pid)
 
     def test_a_worker_stopped_by_a_signal_logs_it(self) -> None:
         jid, _ = self.queued("sleep 30")
-        self.ok(self.home, "wait", jid, "--timeout", "0.5")  # starts the worker
+        self.run_cli(self.home, "wait", jid, "--timeout", "1")  # starts the worker
         self.wait_until(lambda: self.home_dir.exists() and alive(self.worker_pid()))
         worker = self.worker_pid()
         os.kill(worker, signal.SIGTERM)
@@ -214,6 +220,8 @@ class WorkerWatchdog(CampaignCase):
             r = self.run_cli(self.home, "wait", jid, "--timeout", "2", timeout=30)
         except subprocess.TimeoutExpired:
             self.fail("wait overran its --timeout 2 by 28 s")
+        finally:
+            state.unlink()  # tearDown reads every state.json
         took = time.time() - began
         self.assertEqual(r.code, 3, r.text)
         self.assertLess(took, 2 + 0.2 + 3)  # N, one tick, and the command's start

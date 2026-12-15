@@ -131,17 +131,37 @@ def worker_state() -> Json:
     age = None if beat is None else max(0.0, time.time() - beat)
     if not pid:
         why = "no worker home" if beat is None else "its home names no pid"
-    elif not alive(pid):
+    elif not signalable(pid):
         why = f"pid {pid} is dead"
-    elif not WORKER_COMMAND.search(sh(["ps", "-o", "command=", "-p", str(pid)], check=False)):
-        why = f"pid {pid} is not a worker (reused)"
     elif age is None:
         why = "no heartbeat"
     elif age >= STALE:
         why = f"heartbeat {age:.0f}s old"
     else:
-        why = ""
+        why = not_worker(pid)
     return {"pid": pid, "age": age, "why": why}
+
+
+def signalable(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # another user's: alive, and no worker (not_worker says so)
+    return True
+
+
+def not_worker(pid: int) -> str:
+    """Why live PID is no worker: a zombie, or a reused pid; "" when it is one or ps cannot tell (no
+    process slot for ps on a full host), where the heartbeat alone decides."""
+    p = subprocess.run(["ps", "-o", "stat=,command=", "-p", str(pid)], capture_output=True, text=True)
+    stat, _, command = p.stdout.strip().partition(" ")
+    if p.returncode != 0 or not stat:
+        return ""
+    if stat.startswith("Z"):
+        return f"pid {pid} is dead"
+    return "" if WORKER_COMMAND.search(command.strip()) else f"pid {pid} is not a worker (reused)"
 
 
 def worker_alive() -> bool:

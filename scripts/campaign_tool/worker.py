@@ -1125,14 +1125,15 @@ def cmd_worker(a: argparse.Namespace) -> int:
         signal.signal(sig, stop)
 
     def take() -> bool:
-        """Puts a home holding our pid and a fresh heartbeat in place at once: no starter sees it half made."""
+        """Puts a home holding our pid and a fresh heartbeat in place at once: no starter sees it half
+        made. False while another worker's home (never empty) is there; OSError when none can be made."""
         new = jd / f".worker.new.{me}"
         shutil.rmtree(new, ignore_errors=True)  # a dead worker's of the same pid
         new.mkdir()
         (new / "pid").write_text(me)
         (new / "heartbeat").touch()
         try:
-            new.rename(home)  # refused while another worker's home (never empty) is there
+            new.rename(home)
             return True
         except OSError:
             shutil.rmtree(new, ignore_errors=True)
@@ -1142,24 +1143,23 @@ def cmd_worker(a: argparse.Namespace) -> int:
         ours = (home / "pid").read_text() == me  # re-executed by a restart: the home is already ours
     except FileNotFoundError:
         ours = False
-    if not ours and not take():
-        held = worker_state()
-        if not held["why"]:
-            worker_log(f"worker {me} declines: worker {held['pid']} holds the home (heartbeat {held['age']:.0f}s)")
-            return 0
-        worker_log(f"worker {me} clears a stale home: {held['why']}")
-        stale = jd / f".worker.stale.{me}"
-        try:
-            home.rename(stale)
-        except FileNotFoundError:
-            pass  # its worker left meanwhile
-        except OSError as e:
-            worker_log(f"worker {me} declines: the stale home cannot be cleared: {e}")
-            return 1
-        shutil.rmtree(stale, ignore_errors=True)
-        if not take():
-            worker_log(f"worker {me} declines: another worker took the home first")
-            return 0
+    try:
+        if not ours and not take():
+            held = worker_state()
+            if not held["why"]:
+                worker_log(f"worker {me} declines: worker {held['pid']} holds the home (heartbeat {held['age']:.0f}s)")
+                return 0
+            worker_log(f"worker {me} clears a stale home: {held['why']}")
+            stale = jd / f".worker.stale.{me}"
+            with contextlib.suppress(FileNotFoundError):  # its worker left meanwhile
+                home.rename(stale)
+            shutil.rmtree(stale, ignore_errors=True)
+            if not take():
+                worker_log(f"worker {me} declines: another worker took the home first")
+                return 0
+    except OSError as e:
+        worker_log(f"worker {me} declines: no home of its own can be put in place: {e}")
+        return 1
     worker_log(f"worker {me} {'restarts on the current code' if ours else 'starts'}")
     (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
     tick = float(os.environ.get("CAMPAIGN_WORKER_TICK", "2"))
