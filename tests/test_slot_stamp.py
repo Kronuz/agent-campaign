@@ -458,6 +458,9 @@ class Stamp(CampaignCase):
         the directory gone) logs the remedy, and each resubmission it names runs: with a --build that
         builds the directory, or --after a new build of it at C. --after the old build refuses again."""
         module = campaign_module()
+        for named in ("with a --build that builds that directory by name", "--after a new build of it at its code"):
+            self.assertIn(named, module.UNBUILT_REMEDY)
+        self.assertNotIn("a passing build", module.UNBUILT_REMEDY)
 
         def setups(d: str) -> dict[str, Callable[[], object]]:
             return {
