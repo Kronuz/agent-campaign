@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -500,8 +500,8 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
 
 
 UNBUILT_REMEDY = (
-    "submit it again with a --build that builds that directory by name (its build first, in the slot), or "
-    "--after a new build of it at its code: no build already stamped makes the stamp hold it"
+    "submit it again with --build (its build first, in the slot) or --after a passing build of that directory "
+    "at its code"
 )
 
 
@@ -513,31 +513,27 @@ def slot_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
     return dirs.writes - held, dirs.reads | held
 
 
-def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
-    """Why job SPEC must not read a build directory it reads in its slot (`slot_dirs`), REBUILT aside,
-    from the slot's stamp LINES: no line builds the directory by name, or its last build is gone from
-    the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or a later line that
-    may write it (ALL) ran at other code, or the directory is gone. "" when each was built at its code."""
+def unbuilt(spec: Json, lines: list[Line]) -> str:
+    """Why job SPEC must not read a build directory it reads in its slot (`slot_dirs`), from the slot's
+    stamp LINES: the directory's last writer is missing, at other code than SPEC's (beyond docs,
+    `docs_apart`), named no build of it (ALL), did not pass, or the directory is gone. "" when each was
+    built at its code."""
     slot = spec["slot"]
-    for d in sorted(slot_dirs(spec)[1] - frozenset(rebuilt)):
-        i = next((i for i in reversed(range(len(lines))) if d in lines[i].writes), None)
-        since = [x for x in lines[i + 1 if i is not None else 0 :] if touches(x.writes, {d})]
-        if i is None:
-            why = "was never built there (no stamp line builds it by name"
-            why += (
-                f"; {since[-1].job} at {shown(since[-1].job, since[-1].code)} names no build of it)" if since else ")"
-            )
+    for d in sorted(slot_dirs(spec)[1]):
+        last = next((x for x in reversed(lines) if touches(x.writes, {d})), None)
+        if last is None:
+            why = "was never built there (no stamp line writes it)"
         else:
-            last, writer = lines[i], job_of(lines[i].job)
+            writer = job_of(last.job)
             at = f"{shown(last.job, last.code)} by {last.job}"
             if writer is None:
                 why = f"was last built at {at}, which is gone from the store"
-            elif not same_code(spec, last):
+            elif not (last.code == slot_code(spec) or docs_apart(spec, writer["spec"])):
                 why = f"is stamped at {at}"
+            elif d not in last.writes:
+                why = f"was last written at {at}, which names no build of it"
             elif not built_ok(writer):
                 why = f"was last built at {at}, which did not pass"
-            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
-                why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
             elif not (jobs_dir() / "slots" / slot / d).is_dir():
                 why = f"is gone (last built at {at})"
             else:
@@ -546,30 +542,20 @@ def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str
     return ""
 
 
-def same_code(spec: Json, line: Line) -> bool:
-    """Whether stamp LINE's job ran at SPEC's code, or at code differing only in docs (`docs_apart`)."""
-    if line.code == slot_code(spec):
-        return True
-    job = job_of(line.job)
-    return job is not None and docs_apart(spec, job["spec"])
-
-
-def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
+def refused_again(job: Json, spec: Json, rerun: Collection[str]) -> str:
     """Why `job rerun` of JOB, a slot job that ended 125 without running, at SPEC (`rerun_aim`) would
     end 125 again: SPEC reads a build directory the slot's stamp does not hold at its code (`unbuilt`)
-    that no build it runs after builds by name at its code, rerun with it (RERUN, by id: its aim) or
-    queued or running."""
+    and no build it runs after, rerun with it (RERUN) or queued or running, builds that directory by name."""
     st, slot = job["state"], slot_of(spec)
     if not slot or (st.get("state"), st.get("exit")) != ("failed", 125):
         return ""
-    rebuilt: set[str] = set()
+    reads = slot_dirs(spec)[1]
     for x in spec.get("after", []):
-        b = rerun.get(x)
-        if b is None and (j := job_of(x)) is not None and j["state"].get("state") in ("queued", "running"):
-            b = j["spec"]
-        if b is not None and slot_of(b) == slot and (slot_code(b) == slot_code(spec) or docs_apart(spec, b)):
-            rebuilt |= slot_dirs(b)[0]
-    why = unbuilt(spec, stamp_lines(slot), rebuilt)
+        b = job_of(x)
+        pending = x in rerun or (b is not None and b["state"].get("state") in ("queued", "running"))
+        if b is not None and pending and slot_of(b["spec"]) == slot and reads & slot_dirs(b["spec"])[0]:
+            return ""
+    why = unbuilt(spec, stamp_lines(slot))
     return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
 
 
