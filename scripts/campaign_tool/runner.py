@@ -510,7 +510,7 @@ def slot_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
     drops files into is read when the slot holds it, and written (built at its code) when it creates it."""
     dirs, root = job_dirs(spec), jobs_dir() / "slots" / spec["slot"]
     held = frozenset(d for d in dirs.drops if (root / d).is_dir())
-    return dirs.writes - held, dirs.reads | held
+    return dirs.writes, dirs.reads
 
 
 def unbuilt(spec: Json, lines: list[Line]) -> str:
@@ -530,8 +530,6 @@ def unbuilt(spec: Json, lines: list[Line]) -> str:
                 why = f"was last built at {at}, which is gone from the store"
             elif not (last.code == slot_code(spec) or docs_apart(spec, writer["spec"])):
                 why = f"is stamped at {at}"
-            elif d not in last.writes:
-                why = f"was last written at {at}, which names no build of it"
             elif not built_ok(writer):
                 why = f"was last built at {at}, which did not pass"
             elif not (jobs_dir() / "slots" / slot / d).is_dir():
@@ -553,7 +551,7 @@ def refused_again(job: Json, spec: Json, rerun: Collection[str]) -> str:
     for x in spec.get("after", []):
         b = job_of(x)
         pending = x in rerun or (b is not None and b["state"].get("state") in ("queued", "running"))
-        if b is not None and pending and slot_of(b["spec"]) == slot and reads & slot_dirs(b["spec"])[0]:
+        if b is not None and pending and slot_of(b["spec"]) == slot and touches(slot_dirs(b["spec"])[0], reads):
             return ""
     why = unbuilt(spec, stamp_lines(slot))
     return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
