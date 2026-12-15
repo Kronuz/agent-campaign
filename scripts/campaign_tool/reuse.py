@@ -38,6 +38,7 @@ from .jobs import (
     all_jobs,
     ask,
     guards,
+    job_dirs,
     job_key,
     job_of,
     key_links,
@@ -48,6 +49,7 @@ from .jobs import (
     shown,
     slot_code,
     slot_of,
+    touches,
 )
 from .repo import ancestor, blobs, changed, is_meta, main_branch, merge_base, on_commits, rev, tree_map
 
@@ -356,7 +358,7 @@ def stale_build(job: Json) -> bool:
     reused whatever ran since: its result is what it gives, not the slot's outputs."""
     if job["state"].get("state") != "done" or not dependents(job):
         return False
-    return bool(outsider(job, read_stamp(slot_of(job["spec"]))))
+    return bool(outsider(job, read_stamp(slot_of(job["spec"]), job)))
 
 
 def other_build(spec: Json, twin: Json) -> bool:
@@ -406,7 +408,7 @@ def race_of(job: Json, slot: str) -> str:
         if found is not None and jid not in known:
             known[jid] = found
             todo.extend(found["spec"].get("after", []))
-    for bid, runs in slot_races(job, known, read_stamp(slot)):
+    for bid, runs in slot_races(job, known, read_stamp(slot, job)):
         if runs is None:
             return f"{bid}, which it ran after, is gone from the store: what ran in slot {slot} before it is unknown"
         if runs:
@@ -421,8 +423,9 @@ def slot_races(
 ) -> list[tuple[str, list[tuple[str, str]] | None]]:
     """For slot job JOB, each job it runs --after in its slot with the runs (job, code) at other code
     than that job's the slot saw after it and before JOB started, JOB's prerequisites aside; None for
-    one JOBS lost. The slot's stamp LINES answer while they hold both jobs' lines; else the start and
-    end times in JOBS do (a job that began its command or build). The predicate of every reader that
+    one JOBS lost. The slot's stamp LINES bearing on JOB (`read_stamp`) answer while they hold both jobs'
+    lines; else the start and end times in JOBS do, of the jobs that may write a build directory JOB
+    names (a job that began its command or build). The predicate of every reader that
     takes a passed slot job as a result (`raced`) and of docs/v3/slot-race-scan.py."""
     spec, slot = job["spec"], slot_of(job["spec"])
     ids = [x for x, _ in lines]
@@ -435,6 +438,7 @@ def slot_races(
             prerequisites.add(jid)
             todo.extend((jobs.get(jid) or {"spec": {}})["spec"].get("after", []))
     began = slot_start(job["state"]) or 0.0
+    writes, reads = job_dirs(spec)
     out: list[tuple[str, list[tuple[str, str]] | None]] = []
     for bid in spec.get("after", []):
         b = jobs.get(bid)
@@ -450,7 +454,10 @@ def slot_races(
             runs = sorted(
                 (start, x["id"])
                 for x in jobs.values()
-                if slot_of(x["spec"]) == slot and (start := slot_start(x["state"])) and ran(x["state"])
+                if slot_of(x["spec"]) == slot
+                and (start := slot_start(x["state"]))
+                and ran(x["state"])
+                and touches(job_dirs(x["spec"])[0], writes | reads)
             )
             between = [
                 (x, slot_code(jobs[x]["spec"]))

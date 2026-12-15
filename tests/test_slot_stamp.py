@@ -168,6 +168,27 @@ class Stamp(CampaignCase):
         self.wait(blocker, reader, writer)
         self.passed(reader)
         self.passed(writer)
+        self.chain_holds(b, reader, writer)
+
+    def chain_holds(self, b: str, *dependents: str) -> None:
+        """Every reader of the stamp that judges a passed slot job sees B's chain whole: neither
+        dependent raced (by the stamp, or by start times once the stamp lost B's line), B no stale build,
+        and a rerun at B's code builds B again for neither."""
+        module = campaign_module()
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
+            jobs = {x: module.load_job(self.root / "jobs" / x) for x in (b, *dependents)}
+            for jid in dependents:
+                with self.subTest("raced", job=jid):
+                    self.assertEqual(module.raced(jobs[jid]), "")
+                with self.subTest("raced by start times", job=jid):
+                    known = {j["id"]: j for j in module.all_jobs()}
+                    self.assertEqual(module.slot_races(jobs[jid], known, []), [(b, [])])
+                with self.subTest("rerun's builds", job=jid):
+                    found = {jid: jobs[jid]}
+                    module.builds(jid, found, {jid: dict(jobs[jid]["spec"])}, None, self.c)
+                    self.assertEqual(sorted(found), [jid])
+            with self.subTest("stale build"):
+                self.assertFalse(module.stale_build(jobs[b]))
 
     # A3: an outside job writing the chain's directory still moves it
 
@@ -200,6 +221,43 @@ class Stamp(CampaignCase):
         code = self.run_in(self.c2, read(), "--sync")
         self.unbuilt(code, f"is stamped at {self.docs[:12]}")
         self.assertNotEqual(b, code)
+
+    def test_a4_a_rerun_of_a_refused_reader_says_it_would_refuse_again(self) -> None:
+        """A reader refused 125 on a directory built at other code: its rerun at the same code queues
+        nothing and says how to resubmit; its rerun at the code the directory holds queues and passes."""
+        other = self.run_in(self.c2, build(), "--sync")
+        reader = self.run_in(self.c, read(), "--sync")
+        self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {other}")
+        before = sorted(x.name for x in (self.root / "jobs").iterdir())
+        r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c)
+        self.assertNotEqual(r.code, 0, r.text)
+        self.assertIn(
+            f"{reader} would end 125 again, its command not run: build directory build in slot s is stamped", r.err
+        )
+        self.assertIn("To run it, submit it again with --build", r.err)
+        self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir()), before)
+        r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c2)
+        self.assertEqual(r.code, 0, r.text)
+        again = r.out.split()[0].rstrip(":")
+        self.wait(again)
+        self.passed(again)
+
+    def test_a4_a_rerun_that_rebuilds_the_directory_it_reads_runs(self) -> None:
+        """A reader refused "slot moved" (an outsider rebuilt `build` at C2): its rerun at C rebuilds B
+        first, so the stamp it would find then holds C's build and the rerun queues and passes."""
+        go, blocker = self.gate("go")
+        b = self.run_in(self.c, build(), "--sync")
+        reader = self.run_in(self.c, read(), "--after", f"{b},{blocker}")
+        self.run_in(self.c2, build(), "--sync")
+        go.touch()
+        self.wait(blocker, reader)
+        self.refused(reader, "slot moved")
+        r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c)
+        self.assertEqual(r.code, 0, r.text)
+        self.assertIn(f"rerunning {b} too", r.out)
+        again = r.out.strip().splitlines()[-1].split()[0].rstrip(":")
+        self.wait(again)
+        self.passed(again)
 
     def test_a4_a_job_building_its_own_directory_after_a_build_of_another_runs(self) -> None:
         """msg-542: TSan T builds build-tsan --after B, which built `build`; a docs-only commit's job and a

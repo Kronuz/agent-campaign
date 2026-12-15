@@ -699,15 +699,17 @@ def stamp_lines(slot: str) -> list[Line]:
     return out
 
 
+def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
+    """The (job, code) of the stamp LINES that bear on JOB's outputs: its own and those of the jobs that
+    may write a build directory it names (`touches`). Every reader of a slot job's stamp reads these."""
+    writes, reads = job_dirs(job["spec"])
+    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, writes | reads)]
+
+
 def read_stamp(slot: str, job: Json | None = None) -> list[tuple[str, str]]:
-    """The (job, code) lines of SLOT's stamp, oldest first: all of them, or those that bear on JOB's
-    outputs, its own line, its prerequisites' and the writers of a build directory it names."""
+    """The (job, code) lines of SLOT's stamp, oldest first: all of them, or those bearing on JOB's."""
     lines = stamp_lines(slot)
-    if job is not None:
-        writes, reads = job_dirs(job["spec"])
-        mine = {job["id"], *job["spec"].get("after", [])}
-        lines = [x for x in lines if x.job in mine or touches(x.writes, writes | reads)]
-    return [(x.job, x.code) for x in lines]
+    return bearing(lines, job) if job is not None else [(x.job, x.code) for x in lines]
 
 
 def write_stamp(

@@ -118,26 +118,42 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   every run, or uses `--fresh`. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
 - **A job runs on its own code's build.** Before a job builds or runs in a slot, the runner adds a
-  line to the slot's stamp (`NAME.commit`: `JOB CODE`, CODE being the code tree reuse keys, of its
-  commit and `--ref` commits, so a `.campaign/`-only commit is the same code) and logs the last line
-  it found, so every result traces to the outputs it ran on. A job at a build B's code `--after` B
-  runs only if, since B, nothing ran in the slot but B's same-code dependents and the job's own
-  same-slot builds; else (a `--sync` job, a job with other `--env`, higher-priority work, a slot made
-  again) it ends 125 ("slot moved: built at X by J; K at Y ran since") without running its command,
-  and never counts as a result or a kill. Nothing reruns on its own: the log names the remedy,
-  `campaign job rerun JOB`, which reruns it with every passed same-slot build the slot no longer holds
-  for it, each built afresh in the slot. A slot build's first submission may reuse a copy built in
-  another checkout or slot (one no job there runs after), which holds nothing in this slot and guards
-  nothing: `job submit --force` builds it in the slot. A job at other code `--after` a build (a mutant
-  after its gate) is ordered, not guarded: it runs on whatever the slot holds unless its own command
-  builds. `job rerun` of a job moved to new code reruns its passed slot builds there; it drops a build
-  that failed and keeps one still running at its old code, so after a failed or running build use
-  `job rerun B S`. A job with other `--ref`s than its build is other code. A passed job that ran
-  `--after` a job B in its slot is a result only if no job at other code than B ran in the slot
-  between them, its own prerequisites aside (`raced`: by the stamp while it holds both lines, else
-  by start and end times; B pruned from the store leaves it unknown): a raced job is never reused,
-  never evidence, and stays in the store. Within one priority, the worker tries a slot's
-  same-code dependents of its latest build first; priority and aging come before that.
+  line to the slot's stamp (`NAME.commit`), CODE being the code tree reuse keys, of its commit and
+  `--ref` commits, so a `.campaign/`-only commit is the same code, and logs the last line it found, so
+  every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
+  `build-*`, `build_*`): a line is `JOB CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job
+  that may write every directory (a slot stamped before directories reads so too). The directories
+  come from the job's `--build` and command by name: written after `-B`, `--build`, `-C`,
+  `--builddir`, `-o`, `mkdir` or a redirection, or entered (`cd D`) by a command that builds (ninja,
+  make, `cmake --build`); read when named otherwise (`--test-dir D`, `D/...`). A job that builds
+  without naming where, or names no directory (an opaque script), counts as writing every directory:
+  the heuristic errs toward refusing, never toward a wrong result. Every reader of a job's stamp reads
+  only the lines that bear on it: its own and those that may write a directory it names.
+  - A job that reads a directory it does not write runs only when that directory's last writer is
+    at its code (or differs only in docs and `.campaign/` files), passed, and the directory exists;
+    else it ends 125 naming the stamp ("build directory D in slot S is stamped at X by J") and how
+    to resubmit: with `--build`, or `--after` a passing build of D at its code. `job rerun` of such
+    a job refuses while the stamp would refuse it again, and says the same.
+  - A job at a build B's code `--after` B, where B writes a directory the job names, runs only if,
+    since B, no job wrote those directories but B's same-code dependents and the job's own same-slot
+    builds; else (a `--sync` job, other `--env`, higher-priority work, a slot made again) it ends 125
+    ("slot moved: built at X by J; K at Y ran since") without running its command, and never counts
+    as a result or a kill. A mutant building only its own `build-mutant-*` directory moves no chain.
+    Nothing reruns on its own: the log names the remedy, `campaign job rerun JOB`, which reruns it
+    with every passed same-slot build the slot no longer holds for it, each built afresh.
+  - A slot build's first submission may reuse a copy built in another checkout or slot (one no job
+    there runs after), which holds nothing in this slot and guards nothing: `job submit --force`
+    builds it in the slot. A job at other code `--after` a build (a mutant after its gate), or after a
+    build of directories it does not name, is ordered, not guarded. `job rerun` of a job moved to new
+    code reruns its passed slot builds there; it drops a build that failed and keeps one still running
+    at its old code, so after a failed or running build use `job rerun B S`. A job with other
+    `--ref`s than its build is other code.
+  - A passed job that ran `--after` a job B in its slot is a result only if no job at other code than
+    B wrote a directory it names between them, its own prerequisites aside (`raced`: by the stamp
+    while it holds both lines, else by start and end times; B pruned from the store leaves it
+    unknown): a raced job is never reused, never evidence, and stays in the store. Within one
+    priority, the worker tries a slot's same-code dependents of its latest build first; priority and
+    aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
   heavy hold, keeping the slot.

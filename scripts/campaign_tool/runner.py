@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -54,6 +54,7 @@ from .jobs import (
     all_jobs,
     attempt_dir,
     awaited,
+    bearing,
     campaign_env,
     claim,
     fails_without_miss,
@@ -480,7 +481,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
     slot = spec["slot"]
     lines = stamp_lines(slot)
     writes, reads = job_dirs(spec)
-    moved = slot_moved(spec, [(x.job, x.code) for x in lines if touches(x.writes, writes | reads)])
+    moved = slot_moved(spec, bearing(lines, {"id": jid, "spec": spec}))
     unready = "" if moved else unbuilt(spec, lines)
     with open(log, "a") as note:
         last = (
@@ -528,6 +529,23 @@ def unbuilt(spec: Json, lines: list[Line]) -> str:
                 continue
         return f"build directory {d} in slot {slot} {why}: a job without a build step runs only on a directory built at its code"
     return ""
+
+
+def refused_again(job: Json, spec: Json, rerun: Collection[str]) -> str:
+    """Why `job rerun` of JOB, a slot job that ended 125 without running, at SPEC (`rerun_aim`) would
+    end 125 again: SPEC reads a build directory the slot's stamp does not hold at its code (`unbuilt`)
+    and no build it runs after, rerun with it (RERUN) or queued or running, writes that directory."""
+    st, slot = job["state"], slot_of(spec)
+    if not slot or (st.get("state"), st.get("exit")) != ("failed", 125):
+        return ""
+    reads = job_dirs(spec)[1]
+    for x in spec.get("after", []):
+        b = job_of(x)
+        pending = x in rerun or (b is not None and b["state"].get("state") in ("queued", "running"))
+        if b is not None and pending and slot_of(b["spec"]) == slot and touches(job_dirs(b["spec"])[0], reads):
+            return ""
+    why = unbuilt(spec, stamp_lines(slot))
+    return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
 
 
 def built_ok(job: Json) -> bool:
