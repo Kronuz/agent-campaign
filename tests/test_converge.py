@@ -18,7 +18,8 @@ class Converge(CampaignCase):
     keep_criteria = True
 
     def quest_with_criteria(self, pid: str = "feat") -> Path:
-        wt = self.started(pid, files="app.py", risk="normal", lenses="correctness")
+        self.ok(self.home, "new", pid, "--title", pid, "--risk", "normal", "--check", "unit=python3 app.py")
+        self.ok(self.home, "set", pid, "files=app.py", "lenses=correctness")
         brief = self.home / f".campaign/demo/quests/{pid}.md"
         text = brief.read_text()
         start = text.index("## Acceptance criteria")
@@ -26,6 +27,8 @@ class Converge(CampaignCase):
         brief.write_text(f"{text[:start]}## Acceptance criteria\n\n{CRITERIA}{text[end:]}")
         self.git(self.home, "add", ".")
         self.git(self.home, "commit", "-q", "-m", "criteria")
+        self.ok(self.home, "start", pid)
+        wt = self.wt(pid)
         return wt
 
     def rounds(self, verdicts: list[str], pid: str = "feat", lens: str = "correctness", start: int = 0) -> None:
