@@ -120,7 +120,7 @@ class Converge(CampaignCase):
         self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
         self.assertIn("Decisions", (self.home / ".campaign/demo/quests/feat.md").read_text())
         self.assertIn("one root accessor", (self.home / ".campaign/demo/quests/feat.md").read_text())
-        self.assertIn("one root accessor", json.dumps(self.quest("feat")["converge"]))
+        self.assertIn("one root accessor", json.dumps(self.state()["converge"]["feat"]))
         self.assertIn("waits for a design-lens APPROVE", self.open_item())
         self.rounds(["APPROVE"], lens="design")  # a design approval that is before the ruling does not count
         self.assertEqual(self.open_item(), "")  # the design review written now is after the ruling
@@ -144,9 +144,9 @@ class Converge(CampaignCase):
         self.rounds(["CHANGES"] * 3)
         self.fails(self.home, "converge", "feat", "--extend", "2", "--reason", "more time", match="PLAN.md")
         plan = self.home / ".campaign/demo/PLAN.md"
+        table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
         plan.write_text(
-            plan.read_text()
-            + "\n## Decisions\n\n| ID | Date | Decision |\n|---|---|---|\n| D9 | 2026-12-14 | Owner: two more rounds for feat |\n"
+            plan.read_text().replace(table, f"{table}| D9 | 2026-12-14 | two more rounds for feat | owner | close |\n")
         )
         self.fails(self.home, "converge", "feat", "--extend", "2", "--reason", "D8", match="PLAN.md")
         self.ok(self.home, "converge", "feat", "--extend", "2", "--reason", "D9: owner")
@@ -172,7 +172,7 @@ class Converge(CampaignCase):
         self.assertIn("- A3 third", new)
         self.assertNotIn("- A1 first", new)
         self.assertEqual(self.quest("feat-rest")["status"], "planned")
-        self.assertIn("split A2, A3 into feat-rest", json.dumps(self.quest("feat")["converge"]))
+        self.assertIn("split A2, A3 into feat-rest", json.dumps(self.state()["converge"]["feat"]))
         self.assertEqual(self.open_item(), "")
 
     def test_a3_no_open_item_no_decision(self) -> None:
@@ -194,7 +194,7 @@ class Converge(CampaignCase):
             env = self.env
             self.env = {**env, "GIT_COMMITTER_DATE": f"@{rev['at']} +0000", "GIT_AUTHOR_DATE": f"@{rev['at']} +0000"}
             try:
-                self.git(self.home, "commit", "-q", "-m", f"review round {i}")
+                self.git(self.home, "commit", "-q", "--allow-empty", "-m", f"review round {i}")
             finally:
                 self.env = env
         self.assertEqual(path.read_text().count("Commit:"), 1)  # the file holds the last round alone

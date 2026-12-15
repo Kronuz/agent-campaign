@@ -677,9 +677,9 @@ def cmd_converge(a: argparse.Namespace) -> int:
             }
             files.append(f"{c.meta}/quests/{a.split}.md")
             what = f"split {', '.join(csv(a.criteria))} into {a.split}"
-        p["converge"] = conv | {
-            "decisions": [*p.get("converge", {}).get("decisions", []), {"at": stamp(), "what": what, "was": why}]
-        }
+        held = c.state.setdefault("converge", {})
+        decisions = [*held.get(a.id, {}).get("decisions", []), {"at": stamp(), "what": what, "was": why}]
+        held[a.id] = conv | {"decisions": decisions}
         brief = c.home / files[0]
         brief.write_text(note_decision(brief.read_text(), f"Lead, {stamp()[:10]} (converge): {what}."))
         p["updated"] = stamp()

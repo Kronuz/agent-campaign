@@ -320,7 +320,7 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
     p = c.quests[pid]
     if p["status"] not in ("active", "review"):
         return ""
-    conv = p.get("converge", {})
+    conv = c.state.get("converge", {}).get(pid, {})
     budget = conv.get("extend") or int(c.state.get("round_budget", ROUND_BUDGET))
     ebudget = conv.get("extend") or int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
     why = ""
