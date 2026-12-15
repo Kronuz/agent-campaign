@@ -350,7 +350,7 @@ def cmd_wait(a: argparse.Namespace) -> int:
     # take before it counts as blocked
     tick = max(float(os.environ.get("CAMPAIGN_WAIT_TICK", "5")), float(os.environ.get("CAMPAIGN_WAIT_GRACE", "60")))
     try:
-        with deadline(a.timeout + tick if a.timeout else 0):
+        with deadline(0):
             return waiting(a, start)
     except Overran as e:
         where = blocked_in(e)
