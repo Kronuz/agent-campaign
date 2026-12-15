@@ -1,0 +1,216 @@
+"""The slot's stamp per build directory: a job reads a directory only when its last writer built it at
+the job's code and passed (`runner.unbuilt`), a job writing only its own directory never moves another
+chain's (`jobs.guards`, `jobs.read_stamp`), and an outsider writing the chain's directory still does.
+The lifecycle table is in the slot-stamp journal."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
+from harness import CampaignCase, campaign_module
+
+# A build: the stub ninja writes the checkout's commit into DIR/out.txt. A read: a test-only job
+# that checks DIR holds its own commit's outputs.
+NINJA = '#!/bin/sh\nif [ "$1" = -C ]; then mkdir -p "$2" && git rev-parse HEAD > "$2/out.txt"; fi\n'
+
+
+def build(d: str = "build") -> str:
+    return f'ninja -C {d} && echo "$JOB_ID" >> built.txt'
+
+
+def read(d: str = "build") -> str:
+    return f'echo "$JOB_ID" >> ran.txt && test "$(cat {d}/out.txt)" = "$JOB_COMMIT"'
+
+
+class Dirs(unittest.TestCase):
+    """What a job's command and --build say it writes and reads."""
+
+    def test_a1_the_directories_a_command_names(self) -> None:
+        module = campaign_module()
+        dirs = module.job_dirs
+        cases: list[tuple[dict[str, Any], tuple[set[str], set[str]]]] = [
+            ({"cmd": "sh -c 'ctest --test-dir build-ninja -R \"^(a|b)$\"'"}, (set(), {"build-ninja"})),
+            (
+                {"cmd": "test -x build-ninja/bin/x", "build": "cmake -B build-ninja && cmake --build build-ninja"},
+                ({"build-ninja"}, set()),
+            ),
+            (
+                {"cmd": "cmake -B build-tsan -G Ninja && cmake --build build-tsan && ctest --test-dir build-tsan"},
+                ({"build-tsan"}, set()),
+            ),
+            ({"cmd": "cd build && ctest"}, (set(), {"build"})),
+            ({"cmd": "cd build && ninja && ctest"}, ({"build"}, set())),
+            ({"cmd": "ctest --test-dir build", "cwd": "sub"}, (set(), {"sub/build"})),
+            ({"cmd": "python3 tests/run.py -j 4"}, ({"*"}, set())),
+            ({"cmd": "make -j4 && ctest --test-dir build"}, ({"*"}, set())),
+            ({"cmd": "npm run build"}, ({"*"}, set())),
+        ]
+        for spec, (writes, reads) in cases:
+            self.assertEqual(dirs(spec), (frozenset(writes), frozenset(reads)), spec)
+
+
+class Stamp(CampaignCase):
+    """Real jobs in a real slot `s`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        ninja = self.root / "bin" / "ninja"
+        ninja.write_text(NINJA)
+        ninja.chmod(0o755)
+        self.c = self.git(self.home, "rev-parse", "HEAD")
+        self.docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
+        self.c2 = self.commit(self.home, {"app.py": "print(2)\n"}, "the mutant")
+        self.slot = self.root / "jobs" / "slots" / "s"
+
+    def run_in(self, commit: str, cmd: str, *args: str) -> str:
+        r = self.run_cli(self.home, "job", "submit", "--slot", "s", "--commit", commit, *args, "--", cmd)
+        jid = r.out.split()[0] if r.out.split() else ""
+        self.assertTrue((self.root / "jobs" / jid / "spec.json").exists(), r.text)
+        return jid
+
+    def gate(self, name: str) -> tuple[Path, str]:
+        go = self.root / name
+        return go, self.submit(self.home, "--", f"while [ ! -e {go} ]; do sleep 0.1; done; true {name}")
+
+    def wait(self, *ids: str) -> None:
+        self.run_cli(self.home, "wait", *ids, "--timeout", "90", timeout=120)
+
+    def log(self, jid: str) -> str:
+        return (self.root / "jobs" / jid / "a1" / "log").read_text()
+
+    def ran(self) -> list[str]:
+        path = self.slot / "ran.txt"
+        return path.read_text().split() if path.exists() else []
+
+    def passed(self, jid: str) -> None:
+        self.assertEqual(self.job(jid)["state"], "done", self.log(jid))
+
+    def refused(self, jid: str, cause: str) -> None:
+        """JID ended 125 for CAUSE without running its command, its log naming the cause."""
+        s = self.job(jid)
+        self.assertEqual((s["state"], s["exit"]), ("failed", 125), self.log(jid))
+        self.assertIn(cause, s["note"])
+        self.assertIn(f"campaign: {s['note']}", self.log(jid))
+        self.assertNotIn(jid, self.ran())
+
+    def unbuilt(self, jid: str, why: str) -> None:
+        self.refused(jid, why)
+        self.assertTrue(self.job(jid)["note"].startswith("build directory build in slot s "))
+        self.assertIn(": a job without a build step runs only on a directory built at its code", self.job(jid)["note"])
+
+    # A1: a test-only job reads a directory only when it was built at its code
+
+    def test_a1_a_test_only_job_refuses_a_directory_built_at_other_code_then_runs_at_its_own(self) -> None:
+        """msg-537: the directory stamped at C2 refuses C's reader (naming the stamp); after a build at C
+        the reader passes on C's outputs."""
+        other = self.run_in(self.c2, build(), "--sync")
+        reader = self.run_in(self.c, read(), "--sync")
+        self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {other}")
+        mine = self.run_in(self.c, build(), "--sync")
+        again = self.run_in(self.c, f"{read()}; true again", "--sync")
+        self.passed(mine)
+        self.passed(again)
+        self.assertIn(again, self.ran())
+
+    def test_a1_every_reason_a_directory_does_not_hold_the_jobs_build(self) -> None:
+        """Each site of the reader check: never built, built by a build that failed, the directory gone,
+        its writer gone from the store; and another directory's build never builds it."""
+        never = self.run_in(self.c, read(), "--sync")
+        self.unbuilt(never, "was never built there (no stamp line writes it)")
+        self.run_in(self.c, build("build-other"), "--sync")
+        elsewhere = self.run_in(self.c, f"{read()}; true elsewhere", "--sync")
+        self.unbuilt(elsewhere, "was never built there (no stamp line writes it)")
+        failed = self.run_in(self.c, f"{build()} && false", "--sync")
+        after_failed = self.run_in(self.c, f"{read()}; true after_failed", "--sync")
+        self.unbuilt(after_failed, f"was last built at {self.c[:12]} by {failed}, which did not pass")
+        good = self.run_in(self.c, f"{build()}; true good", "--sync")
+        shutil.rmtree(self.slot / "build")
+        gone = self.run_in(self.c, f"{read()}; true gone", "--sync")
+        self.unbuilt(gone, f"is gone (last built at {self.c[:12]} by {good})")
+        lost = self.run_in(self.c, f"{build()}; true lost", "--sync")
+        shutil.rmtree(self.root / "jobs" / lost)
+        pruned = self.run_in(self.c, f"{read()}; true pruned", "--sync")
+        self.unbuilt(pruned, f"by {lost}, which is gone from the store")
+
+    def test_a1_a_slot_stamped_before_directories_reads_as_each_directorys(self) -> None:
+        """An old slot's `JOB CODE` lines stand for every directory: its last line at other code refuses
+        a reader, at its code (passed) admits one."""
+        older = self.run_in(self.c2, "true older", "--sync")
+        self.assertEqual(self.slot.with_name("s.commit").read_text().count("\t"), 0)
+        (self.slot / "build").mkdir()
+        reader = self.run_in(self.c, read(), "--sync")
+        self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {older}")
+
+    # A2: a job writing only its own directory never moves another chain's
+
+    def test_a2_mutants_in_their_own_directories_leave_the_chain_running(self) -> None:
+        """msg-325: B builds `build` at C; mutants at C2 build build-mutant-1 and -2 before B's
+        dependents, a reader and a writer of `build`, which both pass on B's outputs."""
+        go, blocker = self.gate("go")
+        b = self.run_in(self.c, build(), "--sync")
+        reader = self.run_in(self.c, read(), "--after", f"{b},{blocker}")
+        writer = self.run_in(self.c, f"{build()} && {read()}", "--after", f"{b},{blocker}")
+        for n in (1, 2):
+            self.passed(self.run_in(self.c2, f"{build(f'build-mutant-{n}')} && {read(f'build-mutant-{n}')}", "--sync"))
+        module = campaign_module()
+        with mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}):
+            spec = module.load_job(self.root / "jobs" / reader)
+            self.assertEqual([x for x, _ in module.read_stamp("s", spec)], [b])
+        go.touch()
+        self.wait(blocker, reader, writer)
+        self.passed(reader)
+        self.passed(writer)
+
+    # A3: an outside job writing the chain's directory still moves it
+
+    def test_a3_an_outsider_writing_the_chains_directory_refuses_its_dependents(self) -> None:
+        """Every writer of `build` outside B's chain since B: at other code, at B's code with other
+        settings, and one naming no directory (it may write any)."""
+        outsiders = {
+            "other code": (self.c2, build(), ()),
+            "same code": (self.c, build(), ("--env", "MODE=b")),
+            "unnamed": (self.c2, "true opaque", ()),
+        }
+        for name, (commit, cmd, args) in outsiders.items():
+            with self.subTest(name):
+                go, blocker = self.gate(f"go-{name.replace(' ', '-')}")
+                b = self.run_in(self.c, f"{build()}; true {name}", "--sync")
+                dependent = self.run_in(self.c, f"{read()}; true {name}", "--after", f"{b},{blocker}")
+                out = self.run_in(commit, f"{cmd}; true {name}", "--sync", *args)
+                go.touch()
+                self.wait(blocker, dependent)
+                self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {out} at ")
+
+    # A4: docs-only differences are the job's code; msg-542's shape runs
+
+    def test_a4_a_directory_built_at_docs_only_other_code_is_the_jobs(self) -> None:
+        """Built at C, read at C+docs: it runs. Built at C+docs, read at C2 (code): it refuses."""
+        b = self.run_in(self.c, build(), "--sync")
+        docs = self.run_in(self.docs, 'echo "$JOB_ID" >> ran.txt && test -s build/out.txt', "--sync")
+        self.passed(docs)
+        self.run_in(self.docs, f"{build()}; true docs", "--sync")
+        code = self.run_in(self.c2, read(), "--sync")
+        self.unbuilt(code, f"is stamped at {self.docs[:12]}")
+        self.assertNotEqual(b, code)
+
+    def test_a4_a_job_building_its_own_directory_after_a_build_of_another_runs(self) -> None:
+        """msg-542: TSan T builds build-tsan --after B, which built `build`; a docs-only commit's job and a
+        code change's rebuild `build` between them. T runs: B is no guard of T's directories."""
+        go, blocker = self.gate("go")
+        b = self.run_in(self.c, build(), "--sync")
+        tsan = self.run_in(self.c, f"{build('build-tsan')} && {read('build-tsan')}", "--after", f"{b},{blocker}")
+        self.run_in(self.docs, f"{build()}; true docs", "--sync")
+        self.run_in(self.c2, f"{build()}; true code", "--sync")
+        go.touch()
+        self.wait(blocker, tsan)
+        self.passed(tsan)
+
+
+if __name__ == "__main__":
+    unittest.main()
