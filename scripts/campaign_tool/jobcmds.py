@@ -151,6 +151,7 @@ SUBMIT_FLAGS = (
     "--slot",
     "--commit",
     "--level",
+    "--behavioral",
     "--after",
 )
 
@@ -204,9 +205,9 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         **({"build": a.build} if a.build else {}),
         **({"inputs": csv(a.inputs)} if a.inputs and csv(a.inputs) else {}),
     }
-    spec["env"] = dict(x.split("=", 1) for x in a.env)
+    spec["env"] = dict(x.split("=", 1) for x in a.env) | ({"QUIET_BEHAVIORAL": "1"} if a.behavioral else {})
     if behavioral(spec) and a.level != "strict":
-        die("QUIET_BEHAVIORAL=1 takes --level strict: exclusive is for numbers, and light reads no CPU speed limit")
+        die("--behavioral takes --level strict: exclusive is for numbers, and light reads no CPU speed limit")
     cwd = Path.cwd()
     default_ref = "HEAD"
     repo = Path(a.repo).resolve() if a.repo else cwd

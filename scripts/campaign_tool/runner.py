@@ -838,7 +838,7 @@ def attend(
 
 
 def behavioral(spec: Json) -> bool:
-    """A strict job for correctness (`--env QUIET_BEHAVIORAL=1`): its environment, part of its
+    """A strict job for correctness (`job submit --behavioral`): its QUIET_BEHAVIORAL=1, part of its
     identity, keeps it apart from a measurement of the same command (a gate check's, a reuse)."""
     return (spec.get("env") or {}).get("QUIET_BEHAVIORAL") == "1"
 

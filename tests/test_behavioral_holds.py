@@ -104,7 +104,6 @@ class QuietBehavioral(unittest.TestCase):
     def test_a3_host_md_documents_the_flag(self) -> None:
         text = HOST_MD.read_text()
         self.assertIn("--behavioral", text)
-        self.assertIn("QUIET_BEHAVIORAL=1", text)
 
 
 class BehavioralJobs(CampaignCase):
@@ -115,9 +114,9 @@ class BehavioralJobs(CampaignCase):
 
     def test_a2_a_behavioral_job_is_marked_and_never_a_measurement(self) -> None:
         cmd = "python3 app.py"
-        jid = self.submit(self.home, "--level", "strict", "--env", "QUIET_BEHAVIORAL=1", "--sync", "--", cmd)
+        jid = self.submit(self.home, "--level", "strict", "--behavioral", "--sync", "--", cmd)
         spec = json.loads((self.root / "jobs" / jid / "spec.json").read_text())
-        self.assertEqual(spec["env"], {"QUIET_BEHAVIORAL": "1"})
+        self.assertEqual(spec["env"], {"QUIET_BEHAVIORAL": "1"}, "--behavioral sets what quiet reads")
         state = self.job(jid)
         self.assertEqual((state["state"], state["exit"]), ("done", 0), state)
         self.assertIn("a behavioral run, never a measurement", state["note"])
@@ -135,10 +134,8 @@ class BehavioralJobs(CampaignCase):
     def test_a2_only_a_strict_job_is_behavioral(self) -> None:
         for level in ("exclusive", "light"):
             with self.subTest(level):
-                r = self.fails(
-                    self.home, "job", "submit", "--level", level, "--env", "QUIET_BEHAVIORAL=1", "--", "true"
-                )
-                self.assertTrue(re.search(r"QUIET_BEHAVIORAL=1 takes --level strict", r.text), r.text)
+                r = self.fails(self.home, "job", "submit", "--level", level, "--behavioral", "--", "true")
+                self.assertTrue(re.search(r"--behavioral takes --level strict", r.text), r.text)
 
 
 if __name__ == "__main__":
