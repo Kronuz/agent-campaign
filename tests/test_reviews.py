@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -578,6 +579,9 @@ class ReviewAfterEvidence(CampaignCase):
         hunt = self.home / ".campaign/demo/hunt.md"
         hunt.write_text(hunt.read_text() + "| slow merge | job J1 row 3 | lib/merge.py | . | open |\n")
         self.git(self.home, "commit", "-qam", "hunt row")
+        deadline = time.monotonic() + 60  # a queued job holds the advice back: wait until it runs
+        while self.job(jid)["state"] != "running" and time.monotonic() < deadline:
+            time.sleep(0.1)
         self.assertIn("todo: fill 3 of 4 light slots idle with 1 hunt row open", self.ok(self.home, "status").out)
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):  # advice, not a to-do: it mails no one
