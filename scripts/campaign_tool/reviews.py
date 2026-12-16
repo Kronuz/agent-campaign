@@ -446,7 +446,7 @@ def architecture_review(c: Campaign, pid: str) -> str:
     """The commit of the architecture review a repeat converge decision cites: `reviews/ID-architecture.md`
     committed at or after the open item's opening with a Verdict line. "" on a quest without an earlier
     converge decision; dies when a repeat has none."""
-    if not c.state.get("converge", {}).get(pid, {}).get("decisions"):
+    if True:  # mutant: no repeat needs an architecture review
         return ""
     _, at = converge_item(c, pid)
     rel = str(review_path(c, pid, "architecture").relative_to(c.home))
