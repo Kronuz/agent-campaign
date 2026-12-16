@@ -387,6 +387,12 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   (`QUIET_THERMAL_WAIT`) for the CPU speed limit to read 100 (macOS `pmset -g therm`, Linux's
   throttle counters), samples it every 10 s (`QUIET_THERMAL_SAMPLE`), and ends 124 when the run
   starts throttled or meets a lower limit. Light holds never read it; `quiet check` prints it.
+- **A behavioral run is no measurement:** `quiet strict --behavioral` (or `QUIET_BEHAVIORAL=1`) is
+  for a correctness run that brings its own load, such as a stress test with its own burners. It
+  holds cores and drains as any strict run, never waits for the CPU speed limit, prints the one it
+  met, and keeps its command's exit. `quiet exclusive` refuses it. As a job, `campaign job submit
+  --level strict --env QUIET_BEHAVIORAL=1`: the variable is part of its key, so no measurement of
+  the same command (a gate check's, a reuse) ever takes its result, and its record's note says so.
 - Strict and exclusive requests are served in arrival order; an exclusive one, or a strict one
   where cores can't split, blocks new light holds, and a light request waiting 10 minutes (`QUIET_STARVE_MIN`) goes before it.
 - Light holds run half the CPUs at once at nice 19 and let the scheduler share the machine: a busy
