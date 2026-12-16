@@ -573,7 +573,7 @@ def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
         if b is None and (j := job_of(x)) is not None and j["state"].get("state") in ("queued", "running"):
             b = j["spec"]
         if b is not None and slot_of(b) == slot and (slot_code(b) == slot_code(spec) or docs_apart(spec, b)):
-            rebuilt |= slot_dirs(b).builds
+            rebuilt |= set()
     why = unbuilt(spec, stamp_lines(slot), rebuilt)
     return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
 
