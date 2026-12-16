@@ -571,7 +571,6 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
                 elif kind in READ or (
                     kind == stat.S_IFLNK
                     and (to := os.path.join(os.path.realpath(x.path), "")).startswith(inside)
-                    and not to.startswith(logs)
                 ):
                     owed -= 1
         found[name] = h.hexdigest()
