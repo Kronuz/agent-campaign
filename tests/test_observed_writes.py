@@ -35,6 +35,8 @@ SCRIPTS = {
     "tools/ctest-log": LOG.format("Testing/Temporary"),
     "tools/deep-log": LOG.format("deep/Testing"),
     "tools/via-link": '#!/bin/sh\necho "$0" >> "$JOB_SRC/build/w"\n',
+    "tools/via-sub": '#!/bin/sh\necho "$0" >> "$JOB_SRC/build/sub/w"\n',
+    "tools/via-file": '#!/bin/sh\necho "$0" >> "$JOB_SRC/build/f.txt"\n',
 }
 # the round-6 forms (reviews/slot-stamp-correctness.md), each naming build-y and silent about build-x
 FORMS = {
@@ -164,6 +166,70 @@ class Observed(CampaignCase):
         self.assertEqual(self.line(u), ({".", "build"}, set()))
         reader = self.run_in(self.c, f"{read()}; true linked", "--sync")
         self.refused(reader, f"was built at {self.c[:12]} by {b}, then {u} at {self.c2[:12]} may have")
+
+    def linked(self, link: str, target: Path) -> str:
+        """C builds build, then build/LINK points at TARGET outside it and C builds build again (clearing
+        the outside line the link made): the build job's id."""
+        self.built(self.c, "build")
+        (self.slot / "build" / link).symlink_to(target)
+        return self.built(self.c, "build")
+
+    def test_a2_a_write_behind_a_link_out_of_the_build_directory_keeps_the_prediction(self) -> None:
+        """U at C2, which may write ALL, writes through build/sub (a directory link) or build/f.txt (a file
+        link), both resolving outside build: the walk cannot see the write, so build stays in U's line and
+        the reader of build at C refuses 125 naming U."""
+        (self.root / "elsewhere").mkdir()
+        (self.root / "elsewhere.txt").write_text("")
+        for link, target, cmd in (
+            ("sub", self.root / "elsewhere", "tools/via-sub"),
+            ("f.txt", self.root / "elsewhere.txt", "tools/via-file"),
+        ):
+            with self.subTest(link):
+                shutil.rmtree(self.slot / "build", ignore_errors=True)
+                b = self.linked(link, target)
+                u = self.run_in(self.c2, cmd, "--sync")
+                self.passed(u)
+                self.assertIn(cmd, (target / "w" if target.is_dir() else target).read_text())
+                self.assertEqual(self.line(u), ({".", "build"}, set()))
+                reader = self.run_in(self.c, f"{read()}; true {link}", "--sync")
+                self.refused(reader, f"was built at {self.c[:12]} by {b}, then {u} at {self.c2[:12]} may have")
+
+    def test_a2_a_named_write_behind_a_link_out_of_the_build_directory_keeps_the_prediction(self) -> None:
+        """build/out.txt and build/check are links out of build: `ninja -C build` at C2, which names build
+        and vouches for nothing, rewrites both through them and changes no digest, yet keeps build in its
+        line, and the reader of build at C refuses 125 naming U."""
+        (self.root / "elsewhere").mkdir()
+        self.built(self.c, "build")
+        for name in ("out.txt", "check"):
+            shutil.copy2(self.slot / "build" / name, self.root / "elsewhere" / name)
+            (self.slot / "build" / name).unlink()
+            (self.slot / "build" / name).symlink_to(self.root / "elsewhere" / name)
+        b = self.built(self.c, "build")
+        self.assertEqual(self.predicted("ninja -C build"), {"build"})
+        u = self.run_in(self.c2, "ninja -C build", "--sync")
+        self.passed(u)
+        self.assertEqual((self.root / "elsewhere" / "out.txt").read_text().strip(), self.c2)
+        self.assertEqual(self.line(u)[0], {"build"})
+        reader = self.run_in(self.c, f"{read()}; true named", "--sync")
+        self.refused(reader, f"was built at {self.c[:12]} by {b}, then {u} at {self.c2[:12]} may have")
+
+    def test_a2_the_walk_is_blind_only_where_a_link_leaves_its_directory(self) -> None:
+        """A link resolving inside its build directory is seen; one at the top, or one under it resolving
+        outside (a directory, a file, or dangling), makes that directory unseen."""
+        fingerprints = campaign_module().fingerprints
+        root = self.root / "walk"
+        for d in ("build-in", "build-dir", "build-file", "build-dangling", "real"):
+            (root / d / "lib").mkdir(parents=True)
+        (root / "build-in" / "lib64").symlink_to("lib")
+        (root / "build-in" / "lib" / "self").symlink_to("..")
+        (root / "build-dir" / "lib" / "out").symlink_to(root / "real")
+        (root / "build-file" / "f").symlink_to(root / "real" / "x")
+        (root / "real" / "x").write_text("")
+        (root / "build-dangling" / "f").symlink_to(root / "real" / "gone")
+        (root / "build-top").symlink_to(root / "real")
+        digests, blind = fingerprints(root)
+        self.assertEqual(set(digests), {"build-in", "build-dir", "build-file", "build-dangling"})
+        self.assertEqual(blind, {"build-dir", "build-file", "build-dangling", "build-top"})
 
     # A3: what a fingerprint must see, and what it must leave when no end comes
 

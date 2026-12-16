@@ -528,17 +528,21 @@ def digests_file(slot: str) -> Path:
     return jobs_dir() / "slots" / f"{slot}.digests"
 
 
-def fingerprints(root: Path) -> dict[str, str]:
+def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
     """Each build directory at ROOT's top (`jobs.build_dir`) and a digest of every entry under it but its
     top's CTEST_LOGS: its path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which
-    keep mtime)."""
+    keep mtime). Also those the walk cannot see into: a symlink at the top, or one under it resolving
+    outside the directory, whose target's writes no digest holds."""
     try:
-        names = sorted(x.name for x in os.scandir(root) if x.is_dir(follow_symlinks=False) and build_dir(x.name))
+        tops = [x for x in os.scandir(root) if build_dir(x.name)]
     except OSError:
-        return {}
+        return {}, frozenset()
+    names = sorted(x.name for x in tops if x.is_dir(follow_symlinks=False))
+    blind = {x.name for x in tops if x.is_symlink() and x.is_dir()}
     found: dict[str, str] = {}
     for name in names:
         top_dir = str(root / name)
+        inside = os.path.join(os.path.realpath(top_dir), "")
         h, todo = hashlib.blake2b(digest_size=16), [top_dir]
         while todo:
             top = todo.pop()
@@ -557,18 +561,10 @@ def fingerprints(root: Path) -> dict[str, str]:
                 h.update(f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n".encode())
                 if x.is_dir(follow_symlinks=False):
                     todo.append(x.path)
+                elif x.is_symlink() and not os.path.join(os.path.realpath(x.path), "").startswith(inside):
+                    blind.add(name)
         found[name] = h.hexdigest()
-    return found
-
-
-def unseen(root: Path) -> frozenset[str]:
-    """The build directories at ROOT's top that `fingerprints` does not walk: a symlink to a directory."""
-    try:
-        return frozenset(
-            x.name for x in os.scandir(root) if build_dir(x.name) and x.is_dir() and not x.is_dir(follow_symlinks=False)
-        )
-    except OSError:
-        return frozenset()
+    return found, frozenset(blind)
 
 
 def changed(before: Mapping[str, str], after: Mapping[str, str]) -> frozenset[str]:
@@ -580,7 +576,7 @@ def watch(spec: Json, jid: str) -> None:
     """At job JID's start, under its slot's lock: fingerprints the slot's build directories, and gives
     the directories changed since the last job's end, written outside any job, a line at no code."""
     slot = spec["slot"]
-    now = fingerprints(jobs_dir() / "slots" / slot)
+    now, _ = fingerprints(jobs_dir() / "slots" / slot)
     try:
         last = json.loads(digests_file(slot).read_text())
     except (OSError, ValueError):
@@ -607,18 +603,18 @@ def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
 def observe(spec: Json, jid: str) -> None:
     """At job JID's end (any exit), under its slot's lock: walks the slot's build directories again and
     rewrites JID's ALL line (`restamp`) with those it changed and those its --build vouches for; a
-    directory the walk does not see (`unseen`) keeps the prediction, and one predicted ALL keeps REST.
+    directory the walk cannot see into (`fingerprints`) keeps the prediction, and one predicted ALL keeps
+    REST.
     A job without a line that changed one (its prepare remade the slot) gets a line at no code. Stores
     the fingerprints for the next job's start (`watch`)."""
     slot = spec["slot"]
     if slot not in _watched:
         return
     start, dirs = _watched.pop(slot)
-    root = jobs_dir() / "slots" / slot
-    now = fingerprints(root)
+    now, blind = fingerprints(jobs_dir() / "slots" / slot)
     wrote = changed(start, now)
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
-        hidden = unseen(root) if ALL in dirs.writes else dirs.writes & unseen(root)
+        hidden = blind if ALL in dirs.writes else dirs.writes & blind
         writes = wrote | dirs.builds | hidden | ({REST} if ALL in dirs.writes else set())
         write_stamp(
             slot,

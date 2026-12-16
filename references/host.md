@@ -131,8 +131,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     slot's lock) the runner walks each build directory at the slot's root, digesting every entry's
     path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime), and
     writes the directories whose digest changed since the job's start plus those its `--build`
-    vouches for: a build that changes nothing moves no chain. A directory the walk does not see (a
-    symlink) keeps the text's prediction. The walk sees no file outside the build directories, so a job
+    vouches for (a vouched build that changes nothing still writes D); a build its command names that
+    changes nothing (`ninja -C D` beside a reader) moves no chain. A directory the walk cannot see
+    into keeps the text's prediction: a symlink at the slot's top, or one under D, at any depth,
+    resolving outside D (a link resolving inside D is seen through its target). The walk sees no file outside the build directories, so a job
     whose text may write every directory keeps `.` (the rest of the slot): it moves the chains naming
     no directory, and no other. A reader that leaves files in D writes D; one named exclusion,
     `D/Testing/` (ctest's own logs), is left out of the digest, as no output a reader runs lives there.
@@ -140,7 +142,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     (`NAME.digests`); at the next job's start, each directory whose digest moved since, removed ones
     included, gets this line, as does a directory changed by a job without a line of its own (refused,
     or its prepare failed). Every reader of it, at any code, refuses (a named reader of a removed one
-    as gone) and prints the remedy: a build of D at the reader's code, which clears it.
+    as gone) and prints the remedy: a build of D at the reader's code, which clears it. A chain naming
+    no directory refuses it too ("slot moved"); a new run of the build that chain follows clears it.
   - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
     job runs on (`guards`); the stamp holds what the job wrote where the walk sees.
   - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
