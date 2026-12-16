@@ -552,6 +552,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
                 entries = sorted(os.scandir(top), key=lambda x: x.name)
             except OSError as e:  # not listed: a change when the error is new, and still owed
                 h.update(f"{top}\0{e.errno}\n".encode(errors="surrogateescape"))
+                owed -= 1
                 continue
             owed += len(entries) - 1  # the directory is read; its entries are met
             for x in entries:
