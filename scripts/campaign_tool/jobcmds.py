@@ -596,7 +596,7 @@ def rerun_jobs(
         for t in found[jid].get("tags", []):
             if t.get("campaign") == c.ident and t.get("for") and t["quest"] in c.quests:
                 converge_gate(
-                    c, t["quest"], aims[jid][0].get("commit", ""), fails_without=bool(aims[jid][0].get("fails_without"))
+                    c, t["quest"], aims[jid][0].get("commit", "")
                 )
     known: dict[str, str] = {}  # what each rerun's id will be, where the hold already knows it
     refused: list[str] = []
