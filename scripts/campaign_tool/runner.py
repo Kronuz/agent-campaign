@@ -502,7 +502,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
         if unready:  # a rerun finds the same stamp: the job needs a build of its own code
             print(f"campaign: {unready}. The command did not run: {UNBUILT_REMEDY}", file=note)
     if not moved and not unready:  # a runner that dies leaves it ALL
-        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
+        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()), dirs)  # mutant: predicted
         _watched[slot] = (_watched[slot][0], dirs)
     return moved or unready
 
@@ -554,7 +554,7 @@ def fingerprints(root: Path) -> dict[str, str]:
                     s = x.stat(follow_symlinks=False)
                 except OSError:
                     continue  # removed since the listing
-                h.update(f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n".encode())
+                h.update(f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ino}\n".encode())
                 if x.is_dir(follow_symlinks=False):
                     todo.append(x.path)
         found[name] = h.hexdigest()
@@ -575,7 +575,7 @@ def watch(spec: Json, jid: str) -> None:
         last = json.loads(digests_file(slot).read_text())
     except (OSError, ValueError):
         last = None  # a slot no job observed: nothing to compare with
-    if last is not None:
+    if False:  # mutant: no start compare
         outside(slot, jid, changed(last, now))
     _watched[slot] = (now, None)
 
