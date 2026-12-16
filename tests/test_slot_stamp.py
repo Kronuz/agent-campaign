@@ -369,7 +369,8 @@ class Stamp(CampaignCase):
     def test_a1_a_job_dropping_files_into_a_built_directory_reads_it(self) -> None:
         """A redirection, an append, a mkdir of a subdirectory and -o into `build`, which the slot holds:
         each makes the job a reader of `build`. Held at C2, each refuses at C naming the stamp; after a
-        build at C, each runs, and its line writes `build`, which it changed, and vouches for no build of it."""
+        build at C, each runs, and its line writes `build` when it changed it (the append of check's empty
+        output changes nothing: it reads it), and vouches for no build of it."""
         drops = {
             "redirect": f"{read()} > build/test.log 2>&1",
             "append": f"{read()} >> build/test.log",
@@ -385,7 +386,7 @@ class Stamp(CampaignCase):
             with self.subTest(name, at="its code"):
                 jid = self.run_in(self.c, f"{cmd}; true {name}", "--sync")
                 self.passed(jid)
-                self.assertEqual(self.line(jid), ({"build"}, set()))
+                self.assertEqual(self.line(jid), (set(), {"build"}) if name == "append" else ({"build"}, set()))
 
     def test_a1_a_job_creating_a_directory_builds_it(self) -> None:
         """msg-589: mkdir and a configure that create `build` in a slot without it build it at the job's
@@ -401,7 +402,7 @@ class Stamp(CampaignCase):
                 shutil.rmtree(self.slot / "build", ignore_errors=True)
                 first = self.run_in(self.c, f"{cmd}; true {name}", *(["--build", step] if step else []), "--sync")
                 self.passed(first)
-                self.assertEqual(self.line(first)[0] - {"*"}, {"build"})
+                self.assertEqual(self.line(first)[0] - {"*", "."}, {"build"})  # `.`: the rest of the slot (ALL)
                 reader = self.run_in(self.c, f"{read()}; true {name}", "--sync")
                 self.passed(reader)
                 self.assertIn(reader, self.ran())
@@ -577,7 +578,11 @@ class Stamp(CampaignCase):
             "other code": (self.c2, "ninja -C build", ()),
             "same code": (self.c, "ninja -C build", ("--env", "MODE=b")),
             "unnamed": (self.c2, f"{HIDDEN}; true opaque", ()),
-            "unknown program": (self.c2, "python3 -c \"open('bui' + 'ld/w', 'a')\"; ctest --test-dir build-x", ()),
+            "unknown program": (
+                self.c2,
+                "python3 -c \"open('bui' + 'ld/w', 'a').write('w')\"; ctest --test-dir build-x",
+                (),
+            ),
         }
         for name, (commit, cmd, args) in outsiders.items():
             with self.subTest(name):
