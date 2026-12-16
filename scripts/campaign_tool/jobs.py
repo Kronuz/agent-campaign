@@ -14,7 +14,7 @@ import shutil
 import time
 from collections.abc import Callable, Collection
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from .core import (
     HOST,
@@ -604,361 +604,35 @@ def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
 
 
 def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
-    """The builds whose outputs SPEC runs on: those at its own code that write a build directory it
-    names (`shares`). A build at other code (a gate a mutant is ordered after), or of directories it
-    does not name, only orders it."""
-    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec) and shares(b["spec"], spec)]
+    """The builds whose outputs SPEC runs on: those at its own code. A build at other code (a gate a
+    mutant is ordered after) only orders it."""
+    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec)]
 
 
-ALL = "*"  # the build directories of a job that may write any
-DIR = re.compile(r"build(?:[-_][\w.+-]*)?")  # a build directory's name, as disk.BUILD_DIRS names them
-FILE = re.compile(r"\.[A-Za-z]+$")  # a name with a file's extension (build-asan.log) is no directory
-MENTION = re.compile(
-    rf"(?:^|(?<=[\s=:'\"(]))(?P<at>\$\{{?PWD\}}?/|\.\.?/)*(?P<dir>{DIR.pattern})(?=$|(?P<sub>/)|[\s:'\";&|)])"
-)
-REDIRECT = r"<<-?|>>|[<>]&|>\||<>|<|>|&>>?"  # a redirection operator, without its file descriptor
-OPS = "();<>|&\n"  # the characters operators are made of
-DOLLAR = r"\$\([^()'\"`]*\)|\$(?!\()"  # an expansion; a substitution only without parentheses or quotes in it
-QUOTED = rf"'[^']*'|\"(?:[^\"\\$`]|\\.|{DOLLAR})*\""  # a quoted part of a word
-TOKEN = re.compile(
-    rf"[ \t]*(?:(?P<op>\d*(?:{REDIRECT})|&&|\|\||;;|[{OPS}])|(?P<word>(?:[^\s'\"\\{OPS}$`]|\\.|{DOLLAR}|{QUOTED})+))"
-)
-OPAQUE = re.compile(r"[#\\]|\$(?!PWD\b|\{PWD\})")  # a `#`, an escape or an expansion but $PWD, quoted or not
-BARE = re.compile(r"[$*?[{}]")  # unquoted: an expansion, a pattern or a brace expansion
-SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
-WRAPPERS = {"command": 0, "env": 0, "exec": 0, "nice": 0, "nohup": 0, "time": 0, "timeout": 1}  # words after options
-VOUCHERS = {"cmake": "--build", "ninja": "-C", "make": "-C"}  # the build verbs a --build vouches by
-FLAGS = {**VOUCHERS, "meson": "-C"}  # a build verb's directory flag
-CMAKE_TOOLS = frozenset({"-E", "-P", "--install", "--help", "--version", "--find-package"})  # no configure
-# the programs and shell words a line may run and stay silent about the directories it does not name
-KNOWN_WORDS = (
-    "cd ctest mkdir [ test true false : echo printf cat ls head tail wc sort uniq cut tr sleep date pwd basename "
-    "dirname readlink realpath stat du df nproc seq md5sum sha256sum cmp exit return break continue set shift export "
-    "unset local read wait for case fi done esac"
-)
-RESERVED = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"})  # words before a command
-KNOWN = frozenset(KNOWN_WORDS.split())
-# a vouching verb's words after D, each after a NUL: -jN, -kN, --parallel N, --config C and the target all
-VOUCH_ARGS = re.compile(r"(?:\0(?:-[jk]\0?\d*|--parallel[\0=]?\d*|--config[\0=]\w+|(?:--target[\0=])?all))*")
-CTEST_WORD = re.compile(  # ctest's words that run tests and build nothing (no -S, -D, -T, --build-and-test)
-    r"[^-].*|--test-dir(?:=.*)?|--output-on-failure|-[RELCNVQ]|-LE|-VV|-j\d*|--parallel(?:=\d+)?|--timeout(?:=\d+)?|"
-    r"--repeat(?:=.*)?|--stop-on-failure|--no-tests=\w+|--show-only(?:=.*)?|--schedule-random|--rerun-failed"
-)
-
-
-def build_dir(path: str) -> str:
-    """PATH as a build directory of the checkout's root (`build`, `./build/`), or "" (a `..` in it too)."""
-    if not path or path.startswith(("/", "~", "$")) or ".." in path.split("/"):
-        return ""
-    name = os.path.normpath(path)
-    return name if DIR.fullmatch(name) and not FILE.search(name) else ""
-
-
-def mentions(word: str, bare: bool = True) -> set[str]:
-    """The build directories WORD names: a path (`build/x`, `./build`, `$PWD/build`, `../build`), a
-    name after `=` or `:`, and, when BARE, the name alone (`cd D`, an option's argument)."""
-    found = set()
-    for m in MENTION.finditer(word):
-        pathy = m["at"] or m["sub"] or (m.start() and word[m.start() - 1] in "=:")
-        if (bare or pathy) and not FILE.search(m["dir"]):
-            found.add(m["dir"])
-    return found
-
-
-class Dirs(NamedTuple):
-    """The build directories a job may write (ALL: any), those it only reads, which the runner checks
-    before it runs, those its --build vouches for as built at its code (`vouches`: among WRITES), and
-    those it creates (mkdir, or a configure of D), which it builds when the slot does not hold them."""
-
-    writes: frozenset[str]
-    reads: frozenset[str]
-    builds: frozenset[str]
-    creates: frozenset[str]
-
-
-def verb_dir(words: list[str]) -> str | None:
-    """The directory build command WORDS writes, as its own flag names it ("" when it names none); None
-    when WORDS is no build verb (ninja, make, cmake --build, meson compile)."""
-    verb, args = os.path.basename(words[0]), words[1:]
-    if verb == "meson":
-        verb, args = ("meson", args[1:]) if args[:1] == ["compile"] else ("", args)
-    flag = FLAGS.get(verb)
-    if flag is None or (verb == "cmake" and flag not in args):
-        return None
-    for i, x in enumerate(args):
-        if x == flag:
-            return args[i + 1] if i + 1 < len(args) else ""
-        if flag == "-C" and x.startswith(flag):
-            return x[len(flag) :]
-    return ""
-
-
-def configure_target(words: list[str]) -> tuple[str, int] | None:
-    """The directory cmake command WORDS configures without building and the index of the word naming
-    it: its -B argument, "" (and 0) for its working directory; None when WORDS is no configure."""
-    if os.path.basename(words[0]) != "cmake" or any(x in CMAKE_TOOLS or x == "--build" for x in words):
-        return None
-    for i, x in enumerate(words[1:], 1):
-        if x == "-B":
-            return (words[i + 1], i + 1) if i + 1 < len(words) else ("?", 0)
-        if x.startswith("-B") and len(x) > 2:
-            return x[2:], i
-    return "", 0
-
-
-def lex(text: str) -> tuple[list[str], bool | None]:
-    """Shell TEXT's words, dequoted, and operators, taken only from unquoted text (a redirection without
-    its descriptor), and whether every word is fully understood: none holds `#`, a backslash, an
-    expansion but a double-quoted `$PWD`, or an unquoted glob or brace; None (no tokens) when TEXT does
-    not split as the shell does: an unterminated quote, a comment, a backtick, a nested substitution."""
-    tokens: list[str] = []
-    understood, text, at = True, text.strip(), 0
-    while at < len(text):
-        m = TOKEN.match(text, at)
-        if not m or (m["word"] or "").startswith("#"):
-            return [], None
-        at, word = m.end(), m["word"]
-        token = re.sub(QUOTED, lambda q: q[0][1:-1], word) if word else m["op"].lstrip("0123456789")
-        tokens.append(word if word and all(c in OPS for c in token) else token)  # a quoted operator stays quoted
-        if word and (OPAQUE.search(word) or (word != "[" and BARE.search(re.sub(QUOTED, "", word)))):
-            understood = False
-    return tokens, understood
-
-
-def vouches(text: str, unwrap: bool = True) -> frozenset[str]:
-    """The build directories --build TEXT vouches for, by a closed grammar: simple commands joined by
-    `&&` alone (one outer `sh -c TEXT` unwrapped; a redirection to a file allowed), D for each conjunct
-    `cmake --build D`, `ninja -C D` or `make -C D` followed only by VOUCH_ARGS and preceded only by
-    configures, mkdirs and build verbs: another program stops the grammar there. A text `lex` does not
-    fully understand, or holding another operator, vouches for none."""
-    tokens, understood = lex(text)
-    if not understood:
-        return frozenset()
-    if unwrap and len(tokens) == 3 and tokens[0] in SHELLS and tokens[1] == "-c":
-        return vouches(tokens[2], False)
-    found: set[str] = set()
-    words: list[str] = []
-    it = iter([*tokens, "&&"])
-    for token in it:
-        if re.fullmatch(REDIRECT, token):
-            next(it, "")  # its file (a heredoc's body brings a newline)
-        elif token != "&&":
-            if all(c in OPS for c in token):
-                return frozenset()  # ;, ||, |, &, a parenthesis, a heredoc, a newline
-            words.append(token)
-        elif not words or (words[0] != "mkdir" and configure_target(words) is None and verb_dir(words) is None):
-            break  # a program that may change what the conjuncts after it build
-        else:
-            d = build_dir(words[2]) if words[1:2] == [VOUCHERS.get(words[0])] and len(words) > 2 else ""
-            if d and VOUCH_ARGS.fullmatch("".join("\0" + w for w in words[3:])):
-                found.add(d)
-            words = []
-    return frozenset(found)
-
-
-class Shell(NamedTuple):
-    """What shell text does to build directories (`shell_dirs`)."""
-
-    verbs: set[str]  # written by a build verb naming them
-    names: set[str]
-    creates: set[str]  # mkdir D
-    configures: set[str]  # cmake -B D, without a build
-    unknown: bool  # a program the tool does not know, or a build verb naming no directory: writes ALL
-
-
-def shell_dirs(text: str, moved: bool = False) -> Shell:
-    """What shell TEXT does to build directories. A build verb (ninja, make, `cmake --build`, `meson
-    compile`) writes the D its own flag names, or every one when it names none or runs after a `cd`
-    (MOVED); `cmake -B D` alone configures D; `mkdir D` creates it. It names D by `cd D`, an option's
-    argument (`--test-dir D`, `tar -C D`), a redirection, mkdir, a path (`D/...`, `$PWD/D`) or `=D`; a
-    bare positional argument is opaque. It writes every directory unless it runs, in words `lex`
-    understands, known programs alone (KNOWN, the build verbs, a configure, ctest of CTEST_WORD, a
-    binary under D by a path without `..`, `sh -c` of such TEXT); a TEXT `lex` cannot split names every
-    directory it mentions and writes all."""
-    words: list[str] = []
-    tokens, understood = lex(text)
-    if understood is None:
-        return Shell(set(), mentions(text), set(), set(), True)
-    out, unknown = Shell(set(), set(), set(), set(), False), not understood
-
-    def simple() -> None:
-        nonlocal moved, unknown
-        while words and words[0] in RESERVED:
-            words.pop(0)
-        while words and (re.fullmatch(r"\w+=.*", words[0]) or os.path.basename(words[0]) in WRAPPERS):
-            skip = WRAPPERS.get(os.path.basename(words[0]), 0)
-            out.names.update(mentions(words.pop(0), bare=False))
-            while words and words[0].startswith("-"):
-                skip += words.pop(0) == "-n"  # nice -n N
-            del words[:skip]
-        if not words:
-            return
-        verb, configure, to = os.path.basename(words[0]), configure_target(words), verb_dir(words)
-        inline = verb in SHELLS and len(words) > 2 and re.fullmatch(r"-\w*c\w*", words[1])
-        skip = 2 if inline else configure[1] if configure else 0  # read below, or the configure's own -B D
-        args = enumerate(zip(words, words[1:]), 1)
-        out.names.update(x for i, (a, w) in args if i != skip for x in mentions(w, bare=a.startswith("-")))
-        ran = set() if ".." in words[0].split("/") else mentions(words[0], bare=False)  # a program run from D
-        out.names.update(ran | (mentions(words[1]) if verb == "cd" and len(words) > 1 else set()))
-        if inline:
-            inner = shell_dirs(words[2], moved)
-            for mine, theirs in zip(out[:4], inner[:4]):
-                mine.update(theirs)
-            unknown |= inner.unknown
-        elif to is not None:
-            d = "" if moved else build_dir(to)
-            out.verbs.update({d} if d else set())
-            unknown |= not d
-        elif configure is not None:
-            d = "" if moved else build_dir(configure[0] or ".")
-            out.configures.update({d} if d else set())
-            unknown |= not d
-        elif verb == "mkdir" and not moved:
-            out.creates.update(x for x in (build_dir(w.split("/")[0]) for w in words[1:] if w[:1] != "-") if x)
-            out.names.update(out.creates)
-        elif (not ran and verb not in KNOWN) or (verb == "ctest" and not all(map(CTEST_WORD.fullmatch, words))):
-            unknown = True
-        moved |= verb == "cd"
-        words.clear()
-
-    it = iter(tokens)
-    for token in it:
-        if any(c not in OPS for c in token):
-            words.append(token)
-        elif re.fullmatch(REDIRECT, token):
-            out.names.update(mentions(next(it, "")))
-        else:
-            simple()
-    simple()
-    return out._replace(unknown=unknown)
-
-
-@functools.lru_cache(maxsize=1 << 10)
-def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
-    def at(names: Collection[str]) -> frozenset[str]:
-        return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
-
-    c, b = shell_dirs(cmd), shell_dirs(build)
-    builds, verbs, names = at(vouches(build)), at(c.verbs | b.verbs), at(c.names | b.names)
-    configures, creates = at(c.configures | b.configures) - builds, at(c.creates | b.creates) - builds
-    every = c.unknown or b.unknown or not (verbs | names | configures)  # an unknown program, or naming none
-    writes = builds | verbs | configures | ({ALL} if every else set())
-    return Dirs(writes, names - builds - verbs, builds, creates | configures)
-
-
-def job_dirs(spec: Json) -> Dirs:
-    """The build directories a job may write, only reads, builds and creates, relative to its checkout's
-    root, from its --build and command, each through `shell_dirs`: every directory either names and no
-    build verb writes is read. Only its --build vouches, by `vouches`: a build verb in the command
-    writes D and vouches for none. A configure writes D, vouching for none, and is no read of D. Whether
-    a directory it creates (mkdir, a configure) is built is the slot's call (`runner.slot_dirs`)."""
-    return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
-
-
-def touches(writes: Collection[str], dirs: Collection[str]) -> bool:
-    """Whether a job writing WRITES may change one of DIRS: ALL on either side matches every directory."""
-    return bool(writes) and (ALL in writes or ALL in dirs or bool(set(writes) & set(dirs)))
-
-
-def shares(build: Json, spec: Json) -> bool:
-    """Whether BUILD writes a build directory SPEC names, so SPEC runs on its outputs."""
-    mine = job_dirs(spec)
-    return touches(job_dirs(build).writes, mine.writes | mine.reads)
-
-
-STAMP_KEEP = 8  # a stamp's last lines, and each directory's last writers, kept beyond the awaited builds
-
-
-class Line(NamedTuple):
-    """A line of a slot's stamp: the job, its code, the build directories it may write, only reads and
-    builds in the slot (`runner.slot_dirs`). It vouches for each directory in BUILDS as built at CODE;
-    ALL in WRITES, a job naming none, may write every directory, and a configure may write its own:
-    neither vouches."""
-
-    job: str
-    code: str
-    writes: frozenset[str]
-    reads: frozenset[str]
-    builds: frozenset[str]
+STAMP_KEEP = 8  # a stamp's last lines kept beyond the builds a pending job still runs after
 
 
 def stamp_file(slot: str) -> Path:
-    """Build slot SLOT's stamp, beside its lock: one line per job that ran there, oldest first, `JOB
-    CODE` for a job writing ALL (every line of a slot stamped before directories) and `JOB
-    CODE<TAB>writes=D,... reads=D,...[ builds=D,...]` for one naming its build directories; without
-    `builds=`, it builds those it writes."""
+    """Build slot SLOT's stamp, beside its lock: one `JOB CODE` line per job that ran there, oldest first."""
     return jobs_dir() / "slots" / f"{slot}.commit"
 
 
-def stamp_lines(slot: str) -> list[Line]:
-    """SLOT's stamp, oldest first; none when no job stamped it."""
+def read_stamp(slot: str) -> list[tuple[str, str]]:
+    """The (job, code) lines of SLOT's stamp, oldest first; none when no job stamped it."""
     try:
         text = stamp_file(slot).read_text()
     except (FileNotFoundError, NotADirectoryError):
         return []
-    out: list[Line] = []
-    for x in text.splitlines():
-        head, tab, dirs = x.partition("\t")
-        jid, _, code = head.partition(" ")
-        fields = {k: v for k, _, v in (f.partition("=") for f in dirs.split())} if tab else {"writes": ALL}
-        if jid:
-            writes, reads = (frozenset(filter(None, fields.get(k, "").split(","))) for k in ("writes", "reads"))
-            builds = frozenset(filter(None, fields["builds"].split(","))) if "builds" in fields else writes - {ALL}
-            out.append(Line(jid, code, writes, reads, builds))
-    return out
+    return [(jid, code) for jid, _, code in (x.partition(" ") for x in text.splitlines()) if jid]
 
 
-def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
-    """The (job, code) of the stamp LINES that bear on JOB's outputs: its own and those of the jobs that
-    may write a build directory it names (`touches`; every one, ALL, when it names none: a job that
-    also runs an unknown program bears on its named ones). Every reader of a slot job's stamp reads these."""
-    mine = job_dirs(job["spec"])
-    names = (mine.writes | mine.reads) - {ALL} or mine.writes  # ALL only for a job naming none
-    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, names)]
-
-
-def read_stamp(slot: str, job: Json | None = None) -> list[tuple[str, str]]:
-    """The (job, code) lines of SLOT's stamp, oldest first: all of them, or those bearing on JOB's."""
-    lines = stamp_lines(slot)
-    return bearing(lines, job) if job is not None else [(x.job, x.code) for x in lines]
-
-
-def write_stamp(slot: str, jid: str, code: str, awaited: Collection[str], dirs: Dirs | None = None) -> None:
-    """Appends job JID at CODE, with the build directories it may write, reads and builds in the slot
-    (DIRS; none given: it may write every one), to SLOT's stamp, under the slot's lock, before the job
-    builds or runs. It keeps the lines from the oldest of AWAITED (the builds pending jobs run after),
-    the last ones, each directory's last writers while it exists, and after each held directory's last
-    build that build and the first line at each other code that may write it (`runner.unbuilt` reads
-    them)."""
-    writes, reads, builds = (
-        (dirs.writes, dirs.reads, dirs.builds) if dirs else (frozenset({ALL}), frozenset(), frozenset())
-    )
-    lines = [*stamp_lines(slot), Line(jid, code, writes, reads - builds, builds)]
-    first = min((i for i, x in enumerate(lines) if x.job in awaited), default=len(lines))
-    kept = set(range(min(first, max(0, len(lines) - STAMP_KEEP)), len(lines)))
-    root = jobs_dir() / "slots" / slot
-    by_dir: dict[str, list[int]] = {}
-    for i, x in enumerate(lines):
-        for d in x.writes:
-            if d == ALL or (root / d).is_dir():
-                by_dir.setdefault(d, []).append(i)
-    kept.update(i for found in by_dir.values() for i in found[-STAMP_KEEP:])
-    for d in {d for x in lines for d in x.builds if (root / d).is_dir()}:
-        last = max(i for i, x in enumerate(lines) if d in x.builds)
-        codes = {lines[last].code}
-        kept.add(last)
-        for i in range(last + 1, len(lines)):
-            if touches(lines[i].writes, {d}) and lines[i].code not in codes:
-                codes.add(lines[i].code)
-                kept.add(i)
-
-    def shown(x: Line) -> str:
-        if x.writes == {ALL} and not x.reads:
-            return f"{x.job} {x.code}\n"
-        extra = f" builds={','.join(sorted(x.builds))}" if x.builds != x.writes - {ALL} else ""
-        return f"{x.job} {x.code}\twrites={','.join(sorted(x.writes))} reads={','.join(sorted(x.reads))}{extra}\n"
-
-    atomic_write(stamp_file(slot), "".join(shown(x) for i, x in enumerate(lines) if i in kept))
+def write_stamp(slot: str, jid: str, code: str, awaited: Collection[str]) -> None:
+    """Appends job JID at CODE to SLOT's stamp, under the slot's lock, before the job builds or runs. It
+    keeps the lines from the oldest of AWAITED (the builds pending jobs run after) and the last ones."""
+    lines = [*read_stamp(slot), (jid, code)]
+    first = min((i for i, (x, _) in enumerate(lines) if x in awaited), default=len(lines))
+    kept = lines[min(first, max(0, len(lines) - STAMP_KEEP)) :]
+    atomic_write(stamp_file(slot), "".join(f"{x} {c}\n" for x, c in kept))
 
 
 def awaited(slot: str, jobs: list[Json]) -> set[str]:
