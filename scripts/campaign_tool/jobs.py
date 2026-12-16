@@ -812,7 +812,7 @@ def shell_dirs(text: str, moved: bool = False) -> Shell:
             out.creates.update(x for x in (build_dir(w.split("/")[0]) for w in words[1:] if w[:1] != "-") if x)
             out.names.update(out.creates)
         elif not ran and verb not in KNOWN:
-            unknown = True
+            pass
         moved |= verb == "cd"
         words.clear()
 
