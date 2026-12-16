@@ -17,12 +17,18 @@ from test_slot_stamp import CHECK, NINJA, build, read
 WRITE = '#!/bin/sh\necho "$0" >> "$JOB_SRC/build-x/w"\n'
 RUNNER = '"$JOB_DIR/../state.json"'
 DIE = WRITE + f"kill -9 $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"runner\"])' {RUNNER})\n"
+# each rewrites build-x/out.txt with its commit keeping the file's size and mtime: only its ctime moves
+OUT = 'f="$JOB_SRC/build-x/out.txt" r="$JOB_SRC/ref"\n'
+CP_P = OUT + 'printf "%s\\n" "$JOB_COMMIT" > "$r" && touch -r "$f" "$r" && cp -p "$r" "$f"\n'
+TOUCH_R = OUT + 'cp -p "$f" "$r" && printf "%s\\n" "$JOB_COMMIT" > "$f" && touch -r "$r" "$f"\n'
 SCRIPTS = {
     "tools/echo": WRITE,
     "tools/ctest": WRITE,
     "tools/w19": WRITE,
     "tools/build-y/run": WRITE,
     "tools/sleep": DIE,
+    "tools/cp-p": "#!/bin/sh\n" + CP_P,
+    "tools/touch-r": "#!/bin/sh\n" + TOUCH_R,
 }
 # the round-6 forms (reviews/slot-stamp-correctness.md), each naming build-y and silent about build-x
 FORMS = {
@@ -84,7 +90,7 @@ class Observed(CampaignCase):
         return set(campaign_module().job_dirs({"cmd": cmd, "build": "", "cwd": "."}).writes)
 
     def built(self, commit: str, d: str) -> str:
-        jid = self.run_in(commit, f"true {d} at {commit[:7]}", *build(d), "--sync")
+        jid = self.run_in(commit, f"true {d} at {commit[:7]}", *build(d), "--sync", "--force")  # built afresh
         self.passed(jid)
         return jid
 
@@ -131,12 +137,7 @@ class Observed(CampaignCase):
     def test_a3_cp_p_and_touch_r_into_a_directory_count_as_writes(self) -> None:
         """Each rewrites build-x/out.txt keeping its size and mtime: only ctime moves, and the reader at C
         refuses."""
-        keep = {
-            "cp -p": 'printf "%s\\n" "$JOB_COMMIT" > ref && touch -r build-x/out.txt ref && cp -p ref build-x/out.txt',
-            "touch -r": 'cp -p build-x/out.txt ref && printf "%s\\n" "$JOB_COMMIT" > build-x/out.txt && '
-            "touch -r ref build-x/out.txt",
-        }
-        for name, cmd in keep.items():
+        for name, cmd in {"cp -p": "tools/cp-p", "touch -r": "tools/touch-r"}.items():
             with self.subTest(name):
                 x = self.built(self.c, "build-x")
                 before = os.stat(self.slot / "build-x" / "out.txt")
