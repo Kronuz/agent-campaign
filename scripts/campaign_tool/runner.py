@@ -520,7 +520,7 @@ OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: eve
 # written there, so its line moves the chains naming no directory (they read ALL), and no other
 REST = "."
 # the kinds whose stat shows every write: a file's moves with it; a FIFO or socket stores no bytes
-READ = frozenset({stat.S_IFREG, stat.S_IFIFO, stat.S_IFSOCK})
+READ = frozenset({stat.S_IFREG})
 CTEST_LOGS = "Testing"  # ctest's own logs at a build directory's top: no output a reader runs, so no write
 # a slot's (fingerprints at its last job's end, the running job's predicted directories) while its runner holds it
 _watched: dict[str, tuple[dict[str, str], Dirs | None]] = {}
