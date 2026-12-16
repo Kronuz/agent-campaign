@@ -179,14 +179,28 @@ def parsed_submit(spec: Json, a: argparse.Namespace, ids: list[str]) -> str:
     return f"command: {spec['cmd']}\noptions: {shown}"
 
 
+def unrunnable(cmd: list[str]) -> str:
+    """Why job submit refuses CMD, whose first word names no program (it would exit 127), and the form that runs."""
+    words = cmd[0].split() + cmd[1:]
+    if words[0].startswith("-"):
+        cut = words.index("--") if "--" in words else len(words)
+        rest = shlex.join(words[cut + 1 :]) or "COMMAND"
+        return (
+            f"the command starts with {words[0]!r}: job submit's options go before --, "
+            f"as campaign job submit {shlex.join(words[:cut])} -- {rest}"
+        )
+    return (
+        f"the command's first word {cmd[0]!r} holds whitespace: give it as words, -- {shlex.join(words)}; "
+        """a path with a space goes in one quoted shell string, -- '"/path with space/x" args'"""
+    )
+
+
 def cmd_job_submit(a: argparse.Namespace) -> int:
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     if not cmd:
         die("give the command after --")
-    if len(cmd) > 1 and any(ch.isspace() for ch in cmd[0]):  # one word names the program: it would exit 127
-        die(
-            f"the command's first word {cmd[0]!r} holds whitespace: give it as words, -- {shlex.join(cmd[0].split() + cmd[1:])}"
-        )
+    if cmd[0].startswith("-") or (len(cmd) > 1 and any(ch.isspace() for ch in cmd[0])):
+        die(unrunnable(cmd))
     command = cmd[0] if len(cmd) == 1 else shlex.join(cmd)
     cap = SHORT_RUN if a.level in HEAVY else LIGHT_RUN if LONG_RUN.search(command) else 0
     minutes = a.minutes or (SHORT_RUN if a.level in HEAVY else 30)
