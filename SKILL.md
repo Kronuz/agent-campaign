@@ -260,7 +260,8 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
   (default 6) since the last decision, or when status's treadmill fires. While it is open the tool
   refuses the quest's `job submit --for`, `verify`, `job rerun` at a new head and `accept`, until the
   lead records one choice with `campaign converge ID`: `--ruling TEXT` (the design that ends the
-  class; the count resets after a design-lens APPROVE reviewed after it), `--split NEWID --criteria
+  class; jobs run again at once, while `accept ID design` and `land` wait for a design-lens APPROVE
+  reviewed after it, which resets the count), `--split NEWID --criteria
   A3,A7` (those criteria become a new quest, the rest may land) or `--extend N --reason ID` (an
   owner's row in PLAN.md's Decisions). Every decision first answers three questions: is the class
   this quest's; does an existing mechanism already hold the invariant; what does reverting the

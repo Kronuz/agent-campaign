@@ -51,6 +51,7 @@ from .reviews import (
     read_review,
     review_history,
     review_path,
+    ruling_waits,
 )
 from .state import (
     campaigns,
@@ -729,6 +730,10 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"{rel}: CHANGES but lists no findings table")
         if r["verdict"] == "APPROVE" and a.confirm:
             die("an APPROVE needs no --confirm")
+        if a.lens == "design" and ruling_waits(c, a.id):
+            die(
+                f"{a.id}'s converge ruling waits for a design-lens APPROVE reviewed after it: --confirm cannot stand in for it"
+            )
         deferred = deferrals(c, a.id, r["findings"], a.deferred) if a.deferred else {}
         seen: dict[str, str] = {}
         docs = c.state.get("tested_docs", [])

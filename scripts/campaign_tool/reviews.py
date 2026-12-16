@@ -356,12 +356,22 @@ def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
     return len(rounds(proving(c, pid, jobs)))
 
 
-def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None) -> tuple[str, float]:
+def ruling_waits(c: Campaign, pid: str) -> bool:
+    """Whether the quest's recorded converge ruling still lacks a design APPROVE reviewed after it: until
+    one, `accept design` and `land` refuse, while jobs, verify and rerun run."""
+    conv = c.state.get("converge", {}).get(pid, {})
+    return bool(conv.get("ruling")) and not approved_since(c, pid, "design", float(conv.get("at", 0)))
+
+
+RULING_WAITS = "its ruling waits for a design-lens APPROVE reviewed after it"
+
+
+def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruling: bool = True) -> tuple[str, float]:
     """Why the quest's rounds are stopped for a converge decision ("" when they are not) and when the item
     opened: the budget-th review round on a lens ended CHANGES or REJECT (opened at that review's newest
     revision), `evidence_budget` evidence rounds ran since the last decision or status's treadmill fired
-    (opened at the newest evidence round's start), or a recorded ruling still lacks a design APPROVE
-    committed after it (opened at the ruling)."""
+    (opened at the newest evidence round's start), or, with RULING, a recorded ruling still lacks a design
+    APPROVE committed after it (opened at the ruling; `ruling_waits`)."""
     from .status import rounds, treadmill  # noqa: PLC0415  (status imports this module)
 
     p = c.quests[pid]
@@ -372,8 +382,8 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None) -> tupl
     ebudget = int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
     since = float(conv.get("at", 0))
     why, at = "", since
-    if conv.get("ruling") and not approved_since(c, pid, "design", since):
-        why = "its ruling waits for a design-lens APPROVE reviewed after it"
+    if ruling and ruling_waits(c, pid):
+        why = f"{RULING_WAITS} (jobs run; `accept {pid} design` and land wait for it)"
     for lens in p["lenses"] if not why else ():
         said = review_history(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
         if len(said) >= budget and said[-1] in ("CHANGES", "REJECT"):
@@ -440,11 +450,12 @@ def architecture_review(c: Campaign, pid: str) -> str:
 def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = None) -> None:
     """Refuses a new round of a quest with an open converge item: evidence, a verification or a rerun at
     COMMIT, unless COMMIT already has its round, is the head the item opened at, or is a mutant of that
-    head (its first parent, on neither the quest branch nor a task's)."""
+    head (its first parent, on neither the quest branch nor a task's). A recorded ruling waiting for its
+    design APPROVE refuses none (`ruling_waits`)."""
     jobs = all_jobs() if jobs is None else jobs
     if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
         return
-    text, at = converge_item(c, pid, jobs)
+    text, at = converge_item(c, pid, jobs, ruling=False)  # a ruling's wait holds accept and land only
     if not text:
         return
     p = c.quests[pid]
@@ -619,6 +630,8 @@ def landing_gap_kinds(
         check = next((x for x in p["checks"] if x["name"] == name), None)
         hint = verify_hint(c, pid, check) if check and not check["cmd"].startswith(CI_CHECK) else ""
         gaps.append(Gap("check", f"check {name} is not green at {target[:12]}: {why}" + (f" ({hint})" if hint else "")))
+    if ruling_waits(c, pid):
+        gaps.append(Gap("review", f"converge {pid}: {RULING_WAITS}: a design reviewer reviews the ruling's code"))
     gaps += [Gap("review", x) for x in review_gaps(c, pid, target, main_head)] if final else []
     if ci and c.state.get("ci") == "github":
         gate = ci_gate(c, p, target)

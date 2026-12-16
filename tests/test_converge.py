@@ -580,5 +580,25 @@ class Converge(CampaignCase):
         self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
         self.assertIn("waits for a design-lens APPROVE", self.open_item())
         self.ok(wt, *self.submit_for(self.mutant(wt, head), "--fails-without"))
-        later = self.commit(wt, {"app.py": "print('new')\n"})
-        self.fails(wt, *self.submit_for(self.mutant(wt, later), "--fails-without"), match="converge feat:")
+
+    def test_a5_a_ruling_admits_evidence_and_holds_accept_design_and_land(self) -> None:
+        wt = self.quest_with_criteria()
+        first = self.submit(wt, "--quest", "feat", "--for", "A1", "--", "true")
+        self.ok(self.home, "wait", first)
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        self.rounds(["CHANGES"], lens="design", start=5)  # the ruling's design review asks for a fix
+        self.assertIn("waits for a design-lens APPROVE", self.open_item())
+        fixed = self.commit(wt, {"app.py": "print('fixed')\n"})  # the fix, a new commit after the ruling
+        confirm = self.submit(wt, *self.submit_for(fixed)[2:])
+        self.ok(wt, *self.submit_for(self.mutant(wt, fixed), "--fails-without"))
+        self.ok(wt, "job", "rerun", first)
+        self.ok(self.home, "verify", "feat")
+        self.ok(self.home, "wait", confirm)
+        waits = "waits for a design-lens APPROVE"
+        self.fails(self.home, "accept", "feat", "design", "--confirm", f"F1={confirm}", match=waits)
+        self.assertIn(waits, self.fails(self.home, "land", "feat").text)
+        self.rounds(["APPROVE"], lens="design", start=6)
+        self.assertEqual(self.open_item(), "")
+        self.assertNotIn(waits, self.run_cli(self.home, "land", "feat").text)
+        self.ok(self.home, "accept", "feat", "design")
