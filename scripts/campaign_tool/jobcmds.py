@@ -183,6 +183,10 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     if not cmd:
         die("give the command after --")
+    if len(cmd) > 1 and any(ch.isspace() for ch in cmd[0]):  # one word names the program: it would exit 127
+        die(
+            f"the command's first word {cmd[0]!r} holds whitespace: give it as words, -- {shlex.join(cmd[0].split() + cmd[1:])}"
+        )
     command = cmd[0] if len(cmd) == 1 else shlex.join(cmd)
     cap = SHORT_RUN if a.level in HEAVY else LIGHT_RUN if LONG_RUN.search(command) else 0
     minutes = a.minutes or (SHORT_RUN if a.level in HEAVY else 30)
