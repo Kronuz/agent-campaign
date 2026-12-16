@@ -464,7 +464,7 @@ def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = 
     if head and commit == head:
         return
     up = git(repo, "rev-parse", "--verify", "-q", f"{commit}^1", check=False) if commit else ""
-    lines = [p["branch"], *(t.get("branch", "") for t in p.get("tasks", {}).values())]
+    lines = [p["branch"]]  # mutant: a task's commit passes as a mutant
     if head and up == head and not any(b and ancestor(repo, commit, b) for b in lines):
         return
     die(text)
