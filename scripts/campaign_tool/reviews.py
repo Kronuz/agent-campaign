@@ -481,7 +481,7 @@ def converge_gate(
     head = opened_head(c, pid, at, jobs)
     if head and commit == head:
         return
-    up = git(repo, "rev-parse", "--verify", "-q", f"{commit}^1", check=False) if commit and fails_without else ""
+    up = git(repo, "rev-parse", "--verify", "-q", f"{commit}^1", check=False) if commit else ""
     lines = [p["branch"], *(t.get("branch", "") for t in p.get("tasks", {}).values())]
     if head and up == head and not any(b and ancestor(repo, commit, b) for b in lines):
         return
