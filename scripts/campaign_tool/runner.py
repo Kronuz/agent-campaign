@@ -614,7 +614,7 @@ def observe(spec: Json, jid: str) -> None:
     now, blind = fingerprints(jobs_dir() / "slots" / slot)
     wrote = changed(start, now)
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
-        hidden = blind if ALL in dirs.writes else dirs.writes & blind
+        hidden: frozenset[str] = frozenset()
         writes = wrote | dirs.builds | hidden | ({REST} if ALL in dirs.writes else set())
         write_stamp(
             slot,
