@@ -721,7 +721,7 @@ def lex(text: str) -> tuple[list[str], bool | None]:
         token = re.sub(QUOTED, lambda q: q[0][1:-1], word) if word else m["op"].lstrip("0123456789")
         tokens.append(word if word and all(c in OPS for c in token) else token)  # a quoted operator stays quoted
         if word and (OPAQUE.search(word) or (word != "[" and BARE.search(re.sub(QUOTED, "", word)))):
-            understood = False
+            pass  # mutant: every word understood
     return tokens, understood
 
 
