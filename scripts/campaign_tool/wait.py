@@ -172,7 +172,7 @@ def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
 
     def due(items: list[Json]) -> list[Json]:
         now = time.time()
-        return [x for x in items if x["mail"] and now - shown.get(x["key"], -repeat) >= repeat]
+        return [x for x in items if now - shown.get(x["key"], -repeat) >= repeat]
 
     def places() -> list[Path]:  # where a message, a job's end, a branch's move or a state change writes
         mail = mailbox(c, "")
