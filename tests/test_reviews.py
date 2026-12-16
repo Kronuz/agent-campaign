@@ -513,3 +513,123 @@ class RoundOrder(CampaignCase):
         )
         got = self.read(text)
         self.assertEqual((got["verdict"], got["commit"]), ("APPROVE", "bbbbbbb"))
+
+
+class ReviewAfterEvidence(CampaignCase):
+    """A review reads finished evidence: it launches once the quest's jobs end, `APPROVE pending` is
+    settled by its jobs, a blocking row names where its defect came from, a repeated class converges,
+    and the last round's Not run is the next round's required probe."""
+
+    def feature(self) -> Path:
+        """Quest `feat` (correctness, criterion A1) at its round's end: State ready for review at its
+        code, its check passed. Its gate.py waits for the file `go`."""
+        wt = self.started("feat", files="app.py,gate.py", risk="normal", lenses="correctness")
+        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints: a test"))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.go = self.root / "go"
+        gate = f"import os, time\nfor _ in range(600):\n    if os.path.exists({str(self.go)!r}):\n        break\n    time.sleep(0.1)\n"
+        self.commit(wt, {"app.py": "print('feature')\n", "gate.py": gate})
+        self.round_ended(wt, "feat")
+        self.verified("feat")
+        return wt
+
+    def write(self, *rounds: tuple[str, str, tuple[tuple[str, ...], ...], str]) -> None:
+        """Commits the correctness review: a round per (commit, verdict, findings, not run), each finding
+        (ID, Blocking, Kind, Introduced, Class)."""
+        text = "# feat review: correctness\n"
+        for commit, said, findings, not_run in rounds:
+            table = "| ID | Blocking | Kind | Introduced | Finding | Evidence | Fix | Class | Regression |\n"
+            table += "|---|---|---|---|---|---|---|---|---|\n"
+            table += "".join(
+                f"| {f} | {b} | {k} | {i} | finding | probe | fix | {c} | |\n" for f, b, k, i, c in findings
+            )
+            text += f"\nCommit: {commit}\nVerdict: {said}\n\n## Findings\n\n{table}\n## Not run\n\n{not_run}\n"
+        folder = self.home / ".campaign/demo/reviews"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "feat-correctness.md").write_text(text)
+        self.git(self.home, "add", ".campaign/demo/reviews")
+        self.git(self.home, "commit", "-q", "-m", "review feat correctness")
+
+    def head(self) -> str:
+        return self.git(self.wt("feat"), "rev-parse", "HEAD")
+
+    # A1: the to-do offers the review only once every job of the quest has ended
+
+    def test_a_review_launches_only_once_the_quest_s_jobs_end(self) -> None:
+        self.feature()
+        jid = self.submit(self.wt("feat"), "--quest", "feat", "--", "python3 gate.py")
+        out = self.ok(self.home, "status").out
+        self.assertIn(f"todo: review feat: review waits on 1 job: {jid}: `campaign wait {jid}`", out)
+        self.assertNotIn("launch its correctness review", out)
+        self.go.touch()
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.assertIn("then launch its correctness review", self.ok(self.home, "status").out)
+
+    # A2: `APPROVE pending J1 J2` reads pending until its jobs end, then APPROVE or CHANGES naming one
+
+    def test_an_approve_pending_jobs_is_settled_by_them(self) -> None:
+        wt = self.feature()
+        mutant = ("--quest", "feat", "--for", "A1", "--fails-without", "--commit", "main", "--")
+        met = self.submit(wt, *mutant, "echo 'FAIL: t'; exit 1")
+        self.ok(self.home, "wait", met, "--timeout", "60")  # before the blocker holds the repository's slot
+        blocker = self.submit(wt, "--quest", "feat", "--", "python3 gate.py")
+        self.assertEqual(self.job(met)["state"], "done")
+        self.write((self.head(), f"APPROVE pending {blocker} {met}", (), "Nothing."))
+        out = self.ok(self.home, "status", "feat").out
+        self.assertIn(f"verdict APPROVE pending (on {blocker}): APPROVE once they pass", out)
+        self.fails(self.home, "accept", "feat", "correctness", match="the verdict is 'pending'")
+        self.go.touch()
+        self.ok(self.home, "wait", blocker, "--timeout", "60")
+        self.assertIn("approved; `campaign accept feat correctness`", self.ok(self.home, "status", "feat").out)
+        self.ok(self.home, "accept", "feat", "correctness")
+        missed = self.submit(wt, *mutant, "exit 0")  # a fails-without job whose test did not fail
+        self.run_cli(self.home, "wait", missed, "--timeout", "60")
+        self.assertEqual(self.job(missed)["state"], "failed")
+        self.write((self.head(), f"APPROVE pending {blocker} {missed}", (), "Nothing."))
+        self.assertIn(f"verdict now CHANGES (pending job {missed} failed)", self.ok(self.home, "status", "feat").out)
+
+    # A3: a blocking row names Introduced; a `main` row blocks nothing and is a hunt candidate
+
+    def test_a_blocking_row_names_where_its_defect_came_from(self) -> None:
+        wt = self.feature()
+        reviewed = self.head()
+        on_main = ("C1", "yes", "defect", "main", "slot pins")
+        self.write((reviewed, "CHANGES", (on_main,), "Nothing."))
+        out = self.ok(self.home, "status", "feat").out
+        self.assertIn("approved; `campaign accept feat correctness`; hunt candidates (Introduced main): C1", out)
+        self.write((reviewed, "CHANGES", (on_main, ("C2", "yes", "defect", "", "drain")), "Nothing."))
+        self.commit(wt, {"app.py": "print('feature, fixed')\n"})
+        jid = self.submit(wt, "--quest", "feat", "--", "python3 app.py")
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        unsaid = "C2: a blocking finding's Introduced is `this branch` or `main`"
+        self.fails(self.home, "accept", "feat", "correctness", "--confirm", f"C2={jid}", match=unsaid)
+        self.write((reviewed, "CHANGES", (on_main, ("C2", "yes", "defect", "this branch", "drain")), "Nothing."))
+        self.ok(self.home, "accept", "feat", "correctness", "--confirm", f"C2={jid}")
+        self.assertEqual(list(self.quest("feat")["accepted"]["correctness"]["findings"]), ["C2"])
+
+    # A6: a blocking class an earlier round had converges at once; Not run is the next round's probe
+
+    def test_a_finding_class_an_earlier_round_had_opens_converge_at_once(self) -> None:
+        wt = self.feature()
+        first = self.head()
+        one = (first, "CHANGES", (("C1", "yes", "defect", "this branch", "Slot pins"),), "Nothing.")
+        self.commit(wt, {"app.py": "print('feature, fixed')\n"})
+        other = (self.head(), "CHANGES", (("C2", "yes", "defect", "this branch", "drain order"),), "Nothing.")
+        self.write(one, other)
+        self.assertNotIn("converge feat", self.ok(self.home, "status").out)
+        again = (self.head(), "CHANGES", (("C2", "yes", "defect", "this branch", "slot  Pins"),), "Nothing.")
+        self.write(one, again)
+        self.assertIn(
+            "converge feat: a blocking correctness finding of class 'slot pins' again", self.ok(self.home, "status").out
+        )
+
+    def test_the_last_round_s_not_run_is_the_next_round_s_required_probe(self) -> None:
+        self.feature()
+        finding = (("C1", "yes", "defect", "this branch", "drain"),)
+        self.write((self.head(), "CHANGES", finding, "TSan on the drain path: a race is suspected.\n\nMore."))
+        want = (
+            "then launch its correctness review; required probes, the last round's Not run: "
+            "correctness: TSan on the drain path: a race is suspected."
+        )
+        self.assertIn(want, self.ok(self.home, "status").out)

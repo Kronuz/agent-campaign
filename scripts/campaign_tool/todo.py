@@ -38,7 +38,7 @@ from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
 from .repo import ancestor, frozen, has_ref, rev, same_repo
-from .reviews import converge_open, landing_gaps, task_gaps
+from .reviews import converge_open, landing_gaps, required_probes, task_gaps
 from .state import branches, registry
 from .worker import drains, light_slots, light_weight
 
@@ -165,9 +165,17 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if not missing:
             items.append(item("land", k, f"land {k}: nothing keeps it from landing", f"campaign land {k}"))
         elif p["status"] == "active" and not hold and p["lenses"] and round_at_head(c, k, p, jobs):
-            lenses = " and ".join(p["lenses"])
-            text = f"review {k}: its journal says {state}; then launch its {lenses} review"
-            items.append(item("review", k, text, f"campaign set {k} status=review"))
+            live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
+            probes = [f"{lens}: {x}" for lens in p["lenses"] if (x := required_probes(c, k, lens))]
+            text = f"review {k}: its journal says {state}; then launch its {' and '.join(p['lenses'])} review"
+            text += f"; required probes, the last round's Not run: {'; '.join(probes)}" if probes else ""
+            cmd = f"campaign set {k} status=review"
+            if live:  # a review reads finished evidence
+                text, cmd = (
+                    f"review {k}: review waits on {plural(len(live), 'job')}: {' '.join(live)}",
+                    f"campaign wait {' '.join(live)}",
+                )
+            items.append(item("review", k, text, cmd))
         elif doing.get(k, ("",))[0] == "lead":
             why = doing[k][1]
             if READY.match(state) and hold:  # it says ready, and the hold keeps its round open
