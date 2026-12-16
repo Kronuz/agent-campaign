@@ -401,7 +401,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
         at = max([since, *(min(float(j["spec"].get("submitted") or 0) for j in g) for g in groups)])
     if ruling and ruling_waits(c, pid):
         held = f"`accept {pid} design` and land wait for it"
-        gate = f", and {why} (new rounds refused)" if why else ""
+        gate = ""
         why, at = f"{RULING_WAITS} ({'' if gate else 'jobs run; '}{held}){gate}", since
     if not why:
         return "", 0.0
