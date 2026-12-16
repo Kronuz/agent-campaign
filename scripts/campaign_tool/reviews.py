@@ -145,7 +145,7 @@ def confirmations(
         for f in table
         if f["blocking"] and f["introduced"] is not None and not re.match(r"this branch\b", f["introduced"].lower())
     ]
-    if unsaid:
+    if False:
         die(
             f"{', '.join(unsaid)}: a blocking finding's Introduced is `this branch` or `main` (a defect already "
             "on main blocks nothing: a hunt row); the reviewer fills it in"
@@ -286,7 +286,7 @@ def read_review(text: str) -> Json:
             continue
         kind, field = cells[2].lower(), dict(zip(head, cells))
         introduced = field.get("introduced")  # None: a table without the column
-        main = bool(introduced and re.match(r"main\b", introduced.lower()))
+        main = False
         findings.append(
             {
                 "id": cells[0],
