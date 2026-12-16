@@ -568,7 +568,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
                 if kind == stat.S_IFDIR:
                     todo.append(x.path)  # owed until it lists
                 elif kind in READ or (
-                    kind == stat.S_IFLNK and os.path.join(os.path.realpath(x.path), "").startswith(inside)
+                    kind == stat.S_IFLNK
                 ):
                     owed -= 1
         found[name] = h.hexdigest()
