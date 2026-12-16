@@ -747,7 +747,7 @@ def vouches(text: str, unwrap: bool = True) -> frozenset[str]:
                 return frozenset()  # ;, ||, |, &, a parenthesis, a heredoc, a newline
             words.append(token)
         elif not words or (words[0] != "mkdir" and configure_target(words) is None and verb_dir(words) is None):
-            break  # a program that may change what the conjuncts after it build
+            words = []  # mutant: any program may precede
         else:
             d = build_dir(words[2]) if words[1:2] == [VOUCHERS.get(words[0])] and len(words) > 2 else ""
             if d and VOUCH_ARGS.fullmatch("".join("\0" + w for w in words[3:])):
