@@ -572,6 +572,22 @@ class ReviewAfterEvidence(CampaignCase):
         self.ok(self.home, "wait", jid, "--timeout", "60")
         self.assertIn("then launch its correctness review", self.ok(self.home, "status").out)
 
+    def test_the_idle_slots_advice_neither_mails_nor_wakes_the_lead(self) -> None:
+        self.feature()
+        jid = self.submit(self.wt("feat"), "--quest", "feat", "--", "python3 gate.py")  # the review waits on it
+        hunt = self.home / ".campaign/demo/hunt.md"
+        hunt.write_text(hunt.read_text() + "| slow merge | job J1 row 3 | lib/merge.py | . | open |\n")
+        self.git(self.home, "commit", "-qam", "hunt row")
+        self.assertIn("todo: fill 3 of 4 light slots idle with 1 hunt row open", self.ok(self.home, "status").out)
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):  # advice, not a to-do: it mails no one
+            self.assertFalse(tool.todo.mail_todo(tool.find_campaign(self.home), tool.all_jobs(), 0.0, "w"))
+        self.assertEqual(list((self.home / ".git" / "campaign-mail").rglob("msg-*.json")), [])
+        r = self.run_cli(self.home, "wait", "--commits", "--timeout", "2")  # the lead's wait
+        self.assertIn("woken by: timeout after 2s (no new to-do)", r.out, f"nor wakes the lead:\n{r.text}")
+        self.go.touch()
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+
     # A2: `APPROVE pending J1 J2` reads pending until its jobs end, then APPROVE or CHANGES naming one
 
     def test_an_approve_pending_jobs_is_settled_by_them(self) -> None:
