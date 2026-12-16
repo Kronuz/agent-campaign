@@ -194,7 +194,7 @@ class Dirs(unittest.TestCase):
             ("targets", "true", "ninja -C build x_test", v({B}, set())),
             ("targets", "true", "ninja -C build -j 8 all 2>&1", v({B}, set(), {B})),
             # ctest (N18): only its options that run tests
-            ("ctest", "ctest --build-and-test src build-x --build-generator Ninja", "", v({A}, set())),
+            ("ctest", "ctest --test-dir build --build-and-test src build-x --build-generator Ninja", "", v({A}, {B})),
             ("ctest", "ctest --test-dir build -S x.cmake", "", v({A}, {B})),
             ("ctest", "ctest --test-dir build -j4 -R x --output-on-failure", "", v(set(), {B})),
             ("ctest", "ninja -C build -C build-x", "", v({B}, {X})),  # N19: the read is checked
