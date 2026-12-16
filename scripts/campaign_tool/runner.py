@@ -554,7 +554,7 @@ def fingerprints(root: Path) -> dict[str, str]:
                     s = x.stat(follow_symlinks=False)
                 except OSError:
                     continue  # removed since the listing
-                h.update(f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n".encode())
+                h.update(f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ino}\n".encode())
                 if x.is_dir(follow_symlinks=False):
                     todo.append(x.path)
         found[name] = h.hexdigest()
