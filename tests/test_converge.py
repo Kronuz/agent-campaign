@@ -560,7 +560,7 @@ class Converge(CampaignCase):
         self.git(self.wt("feat--lib"), "reset", "-q", "--soft", head)  # the task's commit sits on the head
         task = self.commit(self.wt("feat--lib"), {"app.py": "print('task')\n"})
         self.assertEqual(self.git(wt, "rev-parse", f"{task}^1"), head)
-        self.fails(wt, *self.submit_for(task), match="converge feat:")
+        self.fails(wt, *self.submit_for(task, "--fails-without"), match="converge feat:")  # a mutant's shape
 
     def test_a2_an_evidence_opened_item_admits_its_round_s_mutant(self) -> None:
         wt = self.quest_with_criteria()
