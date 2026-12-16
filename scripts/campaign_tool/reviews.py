@@ -455,7 +455,7 @@ def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = 
     jobs = all_jobs() if jobs is None else jobs
     if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
         return
-    text, at = converge_item(c, pid, jobs, ruling=False)  # a ruling's wait holds accept and land only
+    text, at = converge_item(c, pid, jobs)  # mutant: a ruling's wait refuses jobs
     if not text:
         return
     p = c.quests[pid]
