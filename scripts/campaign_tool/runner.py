@@ -501,9 +501,9 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
 
 
 UNBUILT_REMEDY = (
-    "submit it again with a --build whose build command names that directory by its own flag (`ninja -C D`, "
-    "`make -C D`, `cmake --build D`), its build first, in the slot, or --after a new such build at its code: no "
-    "build already stamped makes the stamp hold it"
+    "submit it again with a --build that builds each such directory, ending `&& cmake --build D` (or `ninja -C D`, "
+    "`make -C D`; simple commands joined by && alone vouch), in the slot, or --after a new such build at its code: "
+    "no build already stamped makes the stamp hold it"
 )
 
 
@@ -516,11 +516,13 @@ def slot_dirs(spec: Json) -> Dirs:
 
 
 def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
-    """Why job SPEC must not read a build directory it reads in its slot (`slot_dirs`), REBUILT aside,
+    """Why job SPEC must not read the build directories it reads in its slot (`slot_dirs`), REBUILT aside,
     from the slot's stamp LINES: no line builds the directory by name, or its last build is gone from
     the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or a later line that
-    may write it (ALL) ran at other code, or the directory is gone. "" when each was built at its code."""
+    may write it (ALL) ran at other code, or the directory is gone; every refused one in one message. ""
+    when each was built at its code."""
     slot = spec["slot"]
+    refused: list[str] = []
     for d in sorted(slot_dirs(spec).reads - frozenset(rebuilt)):
         i = next((i for i in reversed(range(len(lines))) if d in lines[i].builds), None)
         since = [x for x in lines[i + 1 if i is not None else 0 :] if touches(x.writes, {d})]
@@ -544,8 +546,9 @@ def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str
                 why = f"is gone (last built at {at})"
             else:
                 continue
-        return f"build directory {d} in slot {slot} {why}: a job without a build step runs only on a directory built at its code"
-    return ""
+        refused.append(f"build directory {d} in slot {slot} {why}")
+    runs = "a job without a build step runs only on a directory built at its code"
+    return f"{'; '.join(refused)}: {runs}" if refused else ""
 
 
 def same_code(spec: Json, line: Line) -> bool:

@@ -52,6 +52,7 @@ from .jobs import (
     claim,
     finish,
     guards,
+    job_dirs,
     load_job,
     matches_inputs,
     outsider,
@@ -267,6 +268,13 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         )
     if warning := ctest_warning(command):
         print(f"warning: this job {warning}", file=sys.stderr)
+    if spec.get("slot") and a.build and not job_dirs(spec).builds:
+        print(
+            "note: this --build vouches for no build directory, so a later reader of one in the slot refuses: only "
+            "`cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands joined by && "
+            "alone, vouch; end it with `&& cmake --build D` to vouch for D",
+            file=sys.stderr,
+        )
     light_work = [x for x, light in ((command, a.level == "light"), (a.build or "", bool(a.build))) if light]
     n, shown = max((copies(x) for x in light_work), default=(1, ""))
     if a.cpus:

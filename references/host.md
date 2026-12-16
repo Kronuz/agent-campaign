@@ -124,38 +124,36 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file): a line is `JOB
   CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
   none (a slot stamped before directories reads so too). The directories come from the job's
-  `--build` and command, each read the same way, by an allow-list (`jobs.shell_dirs`):
-  - A job builds D only when a build verb (ninja, make, `cmake --build`, `meson compile`), as the
-    command word, names D by its own directory flag (`ninja -C D`, `make -C D`, `cmake --build D`) or
-    names none and runs in D, entered by `cd D &&` (the last `cd` decides; `cd D && ninja -C ../E`
-    builds E). A verb with a target or mode that builds nothing (`test`, `clean`, `install`, `-t`,
-    `-n`) builds nothing. A configure (`cmake -B D` without a build) writes D and vouches for none:
-    it may have written D for every later reader, and is no read of D itself.
+  `--build` and command (`jobs.job_dirs`):
+  - Only a `--build` vouches for D as built at its code, and only when its whole text is simple
+    commands joined by `&&` (one outer `sh -c` unwrapped, a redirection to a file allowed), one of them
+    `cmake --build D`, `ninja -C D` or `make -C D` followed only by `-jN`, `--parallel`, `--target`,
+    `--config`, `-v`, `-k` or targets other than test, clean, install and help; any `;`, `||`, `|`,
+    `&`, parenthesis, brace, newline, heredoc, substitution or variable vouches for none, and submit
+    says so. A build verb anywhere else (the command, a `--build` outside that grammar, after a `cd`)
+    writes D, vouching for none, and is no read of D; a configure (`cmake -B D`) writes D too.
+  - A job is silent about a directory it does not name only when every program it runs is one the
+    tool knows (the build verbs, a configure, ctest, mkdir, the coreutils that write no file, a binary
+    run from a build directory); any other program, a build verb naming no directory, and a job naming
+    none may write every directory, so it moves every chain at other code.
   - A job that creates D (`mkdir D`, or a configure of D) in a slot that does not hold D builds D at
     its code; in a slot that holds D, a mkdir into D reads it.
-  - A recognised mention of D makes the job a reader of D, checked before it runs: `cd D` without a
-    build, an option's argument (`--test-dir D`, another tool's `tar -C D`), a redirection into D,
-    `mkdir`, a path (`D/...`, `./D`, `$PWD/D`, `../D`), `=D`. A bare positional argument of another
-    program (`./ab.sh build`, `npm run build`) is opaque: the tool cannot know what the program does
-    with it. `sh -c TEXT` is read as TEXT. A command the tool cannot parse builds nothing and reads
-    every directory it mentions.
-  - A build that names no directory (`make lint`, `./build.sh`), a `--build` that builds none by the
-    forms above, and a job naming no directory may write every directory: their line vouches for none,
-    and the job still reads the directories it names.
-  - A line vouches for D as built at its code only when its job built D. Every reader of a job's
-    stamp reads only the lines that bear on it: its own and those that may write a directory it names.
-  - The limits: a reader that reaches D only through a script, a bare argument or a variable
-    (`./test.sh`, `./ab.sh run build`, `B=build; ctest --test-dir $B`) names no directory, so the
-    tool does not check it. A build vouches for its whole directory even when it names one target
-    (`cmake --build D --target T`): a reader of another target's binary in D is not checked against
-    T's build. A script that builds D (`./build.sh build-x`) vouches for none, so a reader of D by
-    path after it refuses; give its `--build` a build verb's flag after the script.
+  - A recognised mention of D makes the job a reader of D, checked before it runs: `cd D`, an
+    option's argument (`--test-dir D`, another tool's `tar -C D`), a redirection into D, `mkdir`, a
+    path (`D/...`, `./D`, `$PWD/D`, `../D`), `=D`. A bare positional argument of another program
+    (`./ab.sh build`, `npm run build`) is opaque. A text the tool cannot parse reads every directory it
+    mentions and may write every one.
+  - The limits: a reader reached through a script or variable (`./test.sh`, `B=build; ctest
+    --test-dir $B`) is unchecked; one `--target` vouches for the whole directory; a `build*` name that
+    is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs `--after` a
+    job that makes it at its code.
   - A job that reads a directory it does not write runs only when the last job that built that
     directory by name did so at its code (or at code differing only in docs and `.campaign/` files)
     and passed, no job that may write it (naming no directory) ran since at other code, and the
     directory exists; else it ends 125 naming the stamp ("build directory D in slot S is stamped at
-    X by J") and how to resubmit: with a `--build` whose build verb names D by its own flag, or
-    `--after` a new such build at its code (a build already stamped is behind the refusal). `job
+    X by J", every refused directory in one message) and how to resubmit: with a `--build` ending
+    `&& cmake --build D` (or `ninja -C D`, `make -C D`), or `--after` a new such build at its code (a
+    build already stamped is behind the refusal). `job
     rerun` of such a job refuses while the stamp would refuse it again, unless a build of D at its
     code runs first (rerun with it, queued or running), and says the same. The stamp keeps, after each directory's last build, the
     first line at each other code that may write it.

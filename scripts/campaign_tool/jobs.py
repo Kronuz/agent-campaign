@@ -611,31 +611,38 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
     return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec) and shares(b["spec"], spec)]
 
 
-ALL = "*"  # the build directories of a job that builds where it names none: it may write any
+ALL = "*"  # the build directories of a job that may write any
 DIR = re.compile(r"build(?:[-_][\w.+-]*)?")  # a build directory's name, as disk.BUILD_DIRS names them
 FILE = re.compile(r"\.[A-Za-z]+$")  # a name with a file's extension (build-asan.log) is no directory
 MENTION = re.compile(
     rf"(?:^|(?<=[\s=:'\"(]))(?P<at>\$\{{?PWD\}}?/|\.\.?/)*(?P<dir>{DIR.pattern})(?=$|(?P<sub>/)|[\s:'\";&|)])"
 )
 REDIRECT = re.compile(r"<<?<?|>>?|[<>]&|&>>?|>\||<>")
-OPS = re.compile(r"&&|\|\||;;|[;&|()]")
 SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
 WRAPPERS = {"command": 0, "env": 0, "exec": 0, "nice": 0, "nohup": 0, "time": 0, "timeout": 1}  # words after options
-NOT_BUILDS = frozenset({"test", "clean", "install"})  # targets that build nothing
-MODES = {
-    "ninja": {"-t", "-n"},
-    "make": {"-t", "-n", "--dry-run", "--just-print", "--recon", "--touch"},
-    "meson": {"--clean"},
-}
+VOUCHERS = {"cmake": "--build", "ninja": "-C", "make": "-C"}  # the build verbs a --build vouches by
+FLAGS = {**VOUCHERS, "meson": "-C"}  # a build verb's directory flag
 CMAKE_TOOLS = frozenset({"-E", "-P", "--install", "--help", "--version", "--find-package"})  # no configure
+# the programs and shell words a line may run and stay silent about the directories it does not name
+KNOWN_WORDS = (
+    "cd ctest mkdir [ test true false : echo printf cat ls head tail wc sort uniq cut tr sleep date pwd basename "
+    "dirname readlink realpath stat du df nproc seq md5sum sha256sum cmp exit return break continue set shift export "
+    "unset local read wait for case fi done esac"
+)
+RESERVED = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"})  # words before a command
+KNOWN = frozenset(KNOWN_WORDS.split())
+VOUCH_OPTION = re.compile(r"-j\d*|-k|-v|--parallel(?:=\d+)?|--target(?:=.*)?|--config(?:=.*)?")
+NOT_TARGETS = frozenset({"test", "clean", "install", "help"})
+SHELL_STATE_WORDS = ". source cd pushd popd eval exec exit return trap hash alias enable set shopt export unset command"
+SHELL_STATE = frozenset(SHELL_STATE_WORDS.split())  # the builtins that change what a later conjunct runs
+REDIRECT_TO_FILE = frozenset({">", ">>", "<", ">&", "&>", "&>>", ">|"})
 
 
-def build_dir(path: str, cwd: str | None = "") -> str:
-    """PATH, from working directory CWD ("" the checkout's root, None unknown), as a build directory
-    of the checkout's root (`build`, `./build/`, `../build` from another), or ""."""
-    if cwd is None or not path or path.startswith(("/", "~", "$")):
+def build_dir(path: str) -> str:
+    """PATH as a build directory of the checkout's root (`build`, `./build/`), or ""."""
+    if not path or path.startswith(("/", "~", "$")):
         return ""
-    name = os.path.normpath(os.path.join(cwd, path))
+    name = os.path.normpath(path)
     return name if DIR.fullmatch(name) and not FILE.search(name) else ""
 
 
@@ -652,8 +659,8 @@ def mentions(word: str, bare: bool = True) -> set[str]:
 
 class Dirs(NamedTuple):
     """The build directories a job may write (ALL: any), those it only reads, which the runner checks
-    before it runs, those it builds (vouching for them at its code: among WRITES), and those it creates
-    (mkdir, or a configure of D), which it builds when the slot does not hold them."""
+    before it runs, those its --build vouches for as built at its code (`vouches`: among WRITES), and
+    those it creates (mkdir, or a configure of D), which it builds when the slot does not hold them."""
 
     writes: frozenset[str]
     reads: frozenset[str]
@@ -661,23 +668,21 @@ class Dirs(NamedTuple):
     creates: frozenset[str]
 
 
-def build_target(words: list[str]) -> str | None:
-    """The directory build command WORDS builds, as it names it: its -C or --build argument, "" when it
-    names none (its working directory); None when WORDS is no build: no build verb as the command word
-    (ninja, make, cmake --build, meson compile), or a target or mode that builds nothing."""
+def verb_dir(words: list[str]) -> str | None:
+    """The directory build command WORDS writes, as its own flag names it ("" when it names none); None
+    when WORDS is no build verb (ninja, make, cmake --build, meson compile)."""
     verb, args = os.path.basename(words[0]), words[1:]
     if verb == "meson":
         verb, args = ("meson", args[1:]) if args[:1] == ["compile"] else ("", args)
-    flag = {"ninja": "-C", "make": "-C", "meson": "-C", "cmake": "--build"}.get(verb)
-    modes = MODES.get(verb, set())
-    if flag is None or any(x in NOT_BUILDS or x in modes or x.partition("=")[2] in NOT_BUILDS for x in args):
+    flag = FLAGS.get(verb)
+    if flag is None or (verb == "cmake" and flag not in args):
         return None
     for i, x in enumerate(args):
         if x == flag:
-            return args[i + 1] if i + 1 < len(args) else "?"
-        if (x.startswith(flag) and len(x) > len(flag) and flag == "-C") or x.startswith(flag + "="):
-            return x[len(flag) :].removeprefix("=")
-    return None if verb == "cmake" else ""
+            return args[i + 1] if i + 1 < len(args) else ""
+        if flag == "-C" and x.startswith(flag):
+            return x[len(flag) :]
+    return ""
 
 
 def configure_target(words: list[str]) -> tuple[str, int] | None:
@@ -693,39 +698,91 @@ def configure_target(words: list[str]) -> tuple[str, int] | None:
     return "", 0
 
 
+def lex(text: str) -> list[str]:
+    """Shell TEXT's words and operators; ValueError when it does not parse."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def vouches(text: str, unwrap: bool = True) -> frozenset[str]:
+    """The build directories --build TEXT vouches for, by a closed grammar: simple commands joined by
+    `&&` alone (one outer `sh -c TEXT` unwrapped; a redirection to a file allowed), D for each conjunct
+    `cmake --build D`, `ninja -C D` or `make -C D` followed only by VOUCH_OPTION options or targets
+    that build (not NOT_TARGETS, no `VAR=value`, no variable). Any other operator, a newline, a brace
+    or a substitution vouches for none; so does a conjunct after a `cd` or another SHELL_STATE builtin,
+    an assignment or a variable as the command word."""
+    try:
+        tokens = lex(text)
+    except ValueError:
+        return frozenset()
+    if unwrap and len(tokens) == 3 and tokens[0] in SHELLS and tokens[1] == "-c":
+        return vouches(tokens[2], False)
+    if "\n" in text or any("$(" in w or "`" in w or "{" in w or "}" in w for w in tokens):
+        return frozenset()
+    found: set[str] = set()
+    words: list[str] = []
+    to_file = False
+    for token in [*tokens, "&&"]:
+        if to_file or token in REDIRECT_TO_FILE:
+            to_file = not to_file  # a redirection, then its file
+        elif token != "&&":
+            if all(c in "();<>|&" for c in token):
+                return frozenset()  # ;, ||, |, &, a parenthesis, a heredoc
+            words.append(token)
+        elif words and (words[0] in SHELL_STATE or "=" in words[0] or "$" in words[0]):
+            break  # a conjunct after one that may change the shell's directory, path, traps or exit
+        else:
+            verb, rest = words[0] if words else "", words[3:]
+            targets = {w.partition("=")[2] if w.startswith("--target=") else w for w in rest}
+            if (
+                words[1:2] == [VOUCHERS.get(verb)]
+                and not any("$" in w for w in words)
+                and not any(not VOUCH_OPTION.fullmatch(w) if w.startswith("-") else "=" in w for w in rest)
+                and not (verb == "make" and "-v" in rest)  # make -v prints its version
+                and not NOT_TARGETS & targets
+            ):
+                found.update({build_dir(words[2])} - {""} if len(words) > 2 else set())
+            words = []
+    return frozenset(found)
+
+
 class Shell(NamedTuple):
     """What shell text does to build directories (`shell_dirs`)."""
 
-    builds: set[str]
+    verbs: set[str]  # written by a build verb naming them
     names: set[str]
     creates: set[str]  # mkdir D
     configures: set[str]  # cmake -B D, without a build
-    unknown: bool  # a build where it names no build directory
+    unknown: bool  # a program the tool does not know, or a build verb naming no directory: writes ALL
 
 
-def shell_dirs(text: str, cwd: str | None = "") -> Shell:
-    """What shell TEXT does to build directories. It builds D only by an allowed form: a build command
-    (`build_target`) whose own directory flag names D (`ninja -C D`, `make -C D`, `cmake --build D`,
-    `meson compile -C D`), or that names none and runs in D, entered by `cd D` joined to it by && alone
-    (the last cd decides; `cd D && ninja -C ../E` builds E). It configures D by `cmake -B D` alone, and
-    creates D by `mkdir D`. It names D by `cd D`, an option's argument (`--test-dir D`, another tool's
-    `-C D`), a redirection, mkdir, a path (`D/...`, `$PWD/D`) or `=D`; a bare positional argument is
-    opaque (what the program does with it is unknown). A TEXT that does not parse names every build
-    directory it mentions and builds none."""
-    out = Shell(set(), set(), set(), set(), False)
-    unknown = False
+def shell_dirs(text: str, moved: bool = False) -> Shell:
+    """What shell TEXT does to build directories. A build verb (ninja, make, `cmake --build`, `meson
+    compile`) writes the D its own directory flag names; it writes every directory when it names none
+    or runs after a `cd` (MOVED). `cmake -B D` alone configures D; `mkdir D` creates it. It names D by
+    `cd D`, an option's argument (`--test-dir D`, another tool's `-C D`), a redirection, mkdir, a path
+    (`D/...`, `$PWD/D`) or `=D`; a bare positional argument is opaque. It is silent about the
+    directories it does not name only when it runs known programs alone (KNOWN, the build verbs, a
+    configure, a binary run from a build directory, `sh -c` of such TEXT): any other writes every
+    directory. A TEXT that does not parse names every build directory it mentions and writes all."""
+    out, unknown = Shell(set(), set(), set(), set(), False), False
+    words: list[str] = []
     try:
-        lexer = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
+        tokens = lex(text.replace("\n", " ; "))
     except ValueError:
         return Shell(set(), mentions(text), set(), set(), True)
-    stack: list[tuple[str | None, bool]] = []
-    entered = False  # a cd ran since the last connector other than &&
-    words: list[str] = []
+
+    def merge(inner: Shell) -> None:
+        nonlocal unknown
+        for mine, theirs in zip(out[:4], inner[:4]):
+            mine.update(theirs)
+        unknown |= inner.unknown
 
     def simple() -> None:
-        nonlocal cwd, entered, unknown
+        nonlocal moved, unknown
+        while words and words[0] in RESERVED:
+            words.pop(0)
         while words and (re.fullmatch(r"\w+=.*", words[0]) or os.path.basename(words[0]) in WRAPPERS):
             skip = WRAPPERS.get(os.path.basename(words[0]), 0)
             out.names.update(mentions(words.pop(0), bare=False))
@@ -734,74 +791,64 @@ def shell_dirs(text: str, cwd: str | None = "") -> Shell:
             del words[:skip]
         if not words:
             return
-        verb, configure = os.path.basename(words[0]), configure_target(words)
+        verb, configure, to = os.path.basename(words[0]), configure_target(words), verb_dir(words)
         inline = verb in SHELLS and len(words) > 2 and re.fullmatch(r"-\w*c\w*", words[1])
         skip = 2 if inline else configure[1] if configure else 0  # read below, or the configure's own -B D
         args = enumerate(zip(words, words[1:]), 1)
         out.names.update(x for i, (a, w) in args if i != skip for x in mentions(w, bare=a.startswith("-")))
-        out.names.update(mentions(words[0], bare=False))  # a program run from D (`build/x`)
-        if verb == "cd":
-            to = words[1] if len(words) > 1 else "~"
-            out.names.update(mentions(to))
-            d = build_dir(to, cwd)
-            cwd = d if d else "" if cwd is not None and os.path.normpath(os.path.join(cwd, to)) == "." else None
-            entered = True
-        elif inline:
-            inner = shell_dirs(words[2], cwd)
-            for mine, theirs in zip(out[:4], inner[:4]):
-                mine.update(theirs)
-            unknown |= inner.unknown
-        elif (to := build_target(words)) is not None:
-            d = build_dir(to or ".", cwd)
-            out.builds.update({d} if d else set())
+        ran = mentions(words[0], bare=False)  # a program run from D (`build/x`)
+        out.names.update(ran | (mentions(words[1]) if verb == "cd" and len(words) > 1 else set()))
+        if inline:
+            merge(shell_dirs(words[2], moved))
+        elif to is not None:
+            d = "" if moved else build_dir(to)
+            out.verbs.update({d} if d else set())
             unknown |= not d
         elif configure is not None:
-            out.configures.update(x for x in [build_dir(configure[0] or ".", cwd)] if x)
-        elif verb == "mkdir" and cwd is not None:
-            heads = [os.path.normpath(os.path.join(cwd, w)).split("/")[0] for w in words[1:] if w[:1] != "-"]
-            out.creates.update(x for x in map(build_dir, heads) if x)
+            d = "" if moved else build_dir(configure[0] or ".")
+            out.configures.update({d} if d else set())
+            unknown |= not d
+        elif verb == "mkdir" and not moved:
+            out.creates.update(x for x in (build_dir(w.split("/")[0]) for w in words[1:] if w[:1] != "-") if x)
             out.names.update(out.creates)
+        elif not ran and verb not in KNOWN:
+            unknown = True
+        moved |= verb == "cd"
         words.clear()
 
     it = iter(tokens)
     for token in it:
         if not token or any(c not in "();<>|&" for c in token):
             words.append(token)
+            for inner in ([token.partition("$(")[2]] if "$(" in token else []) + token.split("`")[1::2]:
+                merge(shell_dirs(inner, moved))  # a quoted substitution's commands
         elif REDIRECT.fullmatch(token):
             out.names.update(mentions(next(it, "")))
         else:
             simple()
-            for op in OPS.findall(token):
-                if op == "(":
-                    stack.append((cwd, entered))
-                elif op == ")":
-                    cwd, entered = stack.pop() if stack else (None, True)
-                elif op != "&&" and entered:
-                    cwd = None
     simple()
     return out._replace(unknown=unknown)
 
 
 @functools.lru_cache(maxsize=1 << 10)
 def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
-    def at(names: set[str]) -> frozenset[str]:
+    def at(names: Collection[str]) -> frozenset[str]:
         return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
 
     c, b = shell_dirs(cmd), shell_dirs(build)
-    builds, names = at(c.builds | b.builds), at(c.names | b.names)
+    builds, verbs, names = at(vouches(build)), at(c.verbs | b.verbs), at(c.names | b.names)
     configures, creates = at(c.configures | b.configures) - builds, at(c.creates | b.creates) - builds
-    # a build that names no directory, a --build building none, or a job naming none vouches for none
-    every = c.unknown or b.unknown or (bool(build.strip()) and not b.builds) or not (builds | names | configures)
-    writes = builds | configures | ({ALL} if every else set())
-    return Dirs(writes, names - builds, builds, creates | configures)
+    every = c.unknown or b.unknown or not (verbs | names | configures)  # an unknown program, or naming none
+    writes = builds | verbs | configures | ({ALL} if every else set())
+    return Dirs(writes, names - builds - verbs, builds, creates | configures)
 
 
 def job_dirs(spec: Json) -> Dirs:
     """The build directories a job may write, only reads, builds and creates, relative to its checkout's
-    root, from its --build and command, each through `shell_dirs`: every directory either names and
-    does not build is read. It writes ALL too when a build in it names no directory, its --build builds
-    none, or it names none. A configure writes D, vouching for none, and is no read of D. Whether a
-    directory it creates (mkdir, a configure) is built is the slot's call (`runner.slot_dirs`)."""
+    root, from its --build and command, each through `shell_dirs`: every directory either names and no
+    build verb writes is read. Only its --build vouches, by `vouches`: a build verb in the command
+    writes D and vouches for none. A configure writes D, vouching for none, and is no read of D. Whether
+    a directory it creates (mkdir, a configure) is built is the slot's call (`runner.slot_dirs`)."""
     return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
 
 
@@ -860,9 +907,11 @@ def stamp_lines(slot: str) -> list[Line]:
 
 def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
     """The (job, code) of the stamp LINES that bear on JOB's outputs: its own and those of the jobs that
-    may write a build directory it names (`touches`). Every reader of a slot job's stamp reads these."""
+    may write a build directory it names (`touches`; every one, ALL, when it names none: a job that
+    also runs an unknown program bears on its named ones). Every reader of a slot job's stamp reads these."""
     mine = job_dirs(job["spec"])
-    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, mine.writes | mine.reads)]
+    names = (mine.writes | mine.reads) - {ALL} or mine.writes  # ALL only for a job naming none
+    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, names)]
 
 
 def read_stamp(slot: str, job: Json | None = None) -> list[tuple[str, str]]:
