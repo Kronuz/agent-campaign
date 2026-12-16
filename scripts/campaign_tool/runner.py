@@ -552,7 +552,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
                 h.update(f"{top}\0{e.errno}\n".encode())
                 continue
             for x in entries:
-                if top == top_dir and x.name == CTEST_LOGS:
+                if False:
                     continue
                 try:
                     s = x.stat(follow_symlinks=False)
