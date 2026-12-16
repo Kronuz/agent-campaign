@@ -28,78 +28,99 @@ def read(d: str = "build") -> str:
     return f'echo "$JOB_ID" >> ran.txt && test "$(cat {d}/out.txt)" = "$JOB_COMMIT"'
 
 
+Verdict = tuple[set[str], set[str], set[str], set[str]]
+
+
+def v(writes: set[str], reads: set[str], builds: set[str] | None = None, creates: set[str] | None = None) -> Verdict:
+    """A job's (writes, reads, builds, creates); BUILDS defaults to the named directories it writes."""
+    return writes, reads, writes - {"*"} if builds is None else builds, creates or set()
+
+
 class Dirs(unittest.TestCase):
-    """What a job's command and --build say it builds and reads: the allow-list (`jobs.shell_dirs`)."""
+    """What a job's command and --build say it writes and reads: the allow-list (`jobs.shell_dirs`)."""
 
     def test_a1_every_form_seen_builds_or_reads_its_directory(self) -> None:
-        """Each form from review rounds 1-3, the design check (D1, D2, N11) and the store, with its
-        verdict: (writes, reads, creates). A directory is built only by a build verb as the command word
-        naming it by its own flag, or run in it after `cd D &&`; every other mention reads it."""
+        """Each form from review rounds 1-3, the design check (D1, D2, N11), the lead's msg-587 and
+        msg-589 and the store, with its verdict. A directory is built only by a build verb as the
+        command word naming it by its own flag, or run in it after `cd D &&`; a recognised mention
+        reads it; a bare argument of another program is opaque."""
         module = campaign_module()
-        B, X, N = "build", "build-x", "build-ninja"
-        cases: list[tuple[str, str, tuple[set[str], set[str], set[str]]]] = [
+        B, X, N, A = "build", "build-x", "build-ninja", "*"
+        cases: list[tuple[str, str, Verdict]] = [
             # the allowed forms, one per verb (N10)
-            ("ninja -C build", "", ({B}, set(), set())),
-            ("make -C build -j4", "", ({B}, set(), set())),
-            ("cmake --build build-ninja --target x_test -j4", "", ({N}, set(), set())),
-            ("meson compile -C build", "", ({B}, set(), set())),
-            ("cd build && ninja", "", ({B}, set(), set())),
-            ("cd build && cmake .. && make && ctest", "", ({B}, set(), set())),
-            ("(cd build && ninja) && ctest --test-dir build", "", ({B}, set(), set())),
-            ("sh -c 'cd build && ninja'", "", ({B}, set(), set())),
-            ("nice -n 19 env CC=cc ninja -C build", "", ({B}, set(), set())),
-            ("test -x build-ninja/bin/x", "cmake -B build-ninja && cmake --build build-ninja", ({N}, set(), set())),
-            ("cd build && make > build/log", "", ({B}, set(), set())),
-            ("ninja -C build && ctest --test-dir build > build/log", "", ({B}, set(), set())),
-            ("ctest --test-dir build", "", (set(), {"build"}, set())),
-            # D1: a configure, a target or mode that builds nothing, another tool's flag, a verb as argument
-            ("cmake -B build -S . && ctest --test-dir build", "", (set(), {B}, set())),
-            ("ninja -C build test", "", (set(), {B}, set())),
-            ("make -C build clean", "", (set(), {B}, set())),
-            ("cmake --build build --target test", "", (set(), {B}, set())),
-            ("cmake --build build --target=install", "", (set(), {B}, set())),
-            ("ninja -C build -t compdb > o.json", "", (set(), {B}, set())),
-            ("make -n -C build", "", (set(), {B}, set())),
-            ("tar -C build -xf objs.tar && ctest --test-dir build", "", (set(), {B}, set())),
-            ("git -C build-x log && ctest --test-dir build-x", "", (set(), {X}, set())),
-            ("diff -B build/out.txt exp.txt", "", (set(), {B}, set())),
-            ("cd build && ./run make", "", (set(), {B}, set())),
-            ("cd build && ninja -C ../build-x && ./tests", "", ({X}, {B}, set())),
+            ("ninja -C build", "", v({B}, set())),
+            ("make -C build -j4", "", v({B}, set())),
+            ("cmake --build build-ninja --target x_test -j4", "", v({N}, set())),
+            ("meson compile -C build", "", v({B}, set())),
+            ("cd build && ninja", "", v({B}, set())),
+            ("cd build && cmake .. && make && ctest", "", v({B}, set())),
+            ("(cd build && ninja) && ctest --test-dir build", "", v({B}, set())),
+            ("sh -c 'cd build && ninja'", "", v({B}, set())),
+            ("nice -n 19 env CC=cc ninja -C build", "", v({B}, set())),
+            ("test -x build-ninja/bin/x", "cmake -B build-ninja && cmake --build build-ninja", v({N}, set(), {N})),
+            ("cd build && make > build/log", "", v({B}, set())),
+            ("ninja -C build && ctest --test-dir build > build/log", "", v({B}, set())),
+            ("ctest --test-dir build", "", v(set(), {B})),
+            # D1: a target or mode that builds nothing, another tool's flag, a verb as argument
+            ("ninja -C build test", "", v(set(), {B})),
+            ("make -C build clean", "", v(set(), {B})),
+            ("cmake --build build --target test", "", v(set(), {B})),
+            ("cmake --build build --target=install", "", v(set(), {B})),
+            ("ninja -C build -t compdb > o.json", "", v(set(), {B})),
+            ("make -n -C build", "", v(set(), {B})),
+            ("tar -C build -xf objs.tar && ctest --test-dir build", "", v(set(), {B})),
+            ("git -C build-x log && ctest --test-dir build-x", "", v(set(), {X})),
+            ("diff -B build/out.txt exp.txt", "", v(set(), {B})),
+            ("cd build && ./run make", "", v(set(), {B})),
+            ("cd build && ninja -C ../build-x && ./tests", "", v({X}, {B})),
+            # msg-589: a configure writes D and vouches for none; it creates D in a slot without it
+            ("cmake -S . -B build", "", v({B}, set(), set(), {B})),
+            ("cmake -S . -B build && touch build/marker", "", v({B}, {B}, set(), {B})),
+            ("cmake -B build -S . && ctest --test-dir build", "", v({B}, {B}, set(), {B})),
+            ("cd build && cmake ..", "", v({B}, {B}, set(), {B})),
             # N11: the last cd before the verb decides
-            ("cd build-x && cd ../build && ninja", "", ({B}, {X}, set())),
-            ("cd build && cd .. && ninja -C build-x", "", ({X}, {B}, set())),
-            ("cd build; ninja", "", ({"*"}, {B}, set())),
+            ("cd build-x && cd ../build && ninja", "", v({B}, {X})),
+            ("cd build && cd .. && ninja -C build-x", "", v({X}, {B})),
+            ("cd build; ninja", "", v({A}, {B})),
             # F6 (round 3): entering D beside a build of another reads D
-            ("ninja -C build-x && cd build && ./run_tests", "", ({X}, {B}, set())),
-            ("cd build && ctest", "", (set(), {B}, set())),
-            # rounds 1-2: a redirection, mkdir, -o, an append into D read it
-            ("mkdir -p build && echo built > build/out", "", (set(), {B}, set())),
-            ("cc -o build/x x.c && build/x >> build_log/out", "", (set(), {B, "build_log"}, set())),
-            ("ninja -C build-x > build/x.log", "", ({X}, {B}, set())),
-            # N7: a script argument reads D
-            ("bash test/ingest.sh x build-ptsan tsan && build-ptsan/p", "", (set(), {"build-ptsan"}, set())),
-            ("build-ptsan/p", "bash test/ingest.sh x build-ptsan tsan", ({"*"}, {"build-ptsan"}, set())),
+            ("ninja -C build-x && cd build && ./run_tests", "", v({X}, {B})),
+            ("cd build && ctest", "", v(set(), {B})),
+            # rounds 1-2: a redirection, -o, an append into D read it; a mkdir creates it (msg-589)
+            ("mkdir -p build && echo built > build/out", "", v(set(), {B}, set(), {B})),
+            ("mkdir -p build/reports && ctest --test-dir build", "", v(set(), {B}, set(), {B})),
+            ("cc -o build/x x.c && build/x >> build_log/out", "", v(set(), {B, "build_log"})),
+            ("ninja -C build-x > build/x.log", "", v({X}, {B})),
+            # msg-587 and N7: a bare argument of a program is opaque; a path into D still reads it
+            ("bench/eager_open/ab.sh build .scratch/eo", "", v({A}, set())),
+            ("npm run build", "", v({A}, set())),
+            ("bash -c 'cd site && npm run build'", "", v({A}, set())),
+            ("sh -c 'bench/ab.sh row .scratch/eo'", "sh -c 'bench/ab.sh build .scratch/eo'", v({A}, set())),
+            ("bench/quick/ab.sh out ./build-msm/engine", "bench/ab.sh build .", v({A}, {"build-msm"})),
+            ("cmake -B build || exit 1; python3 m.py build > build/m.out", "", v({B}, {B}, set(), {B})),
+            ("bash test/ingest.sh x build-ptsan tsan && build-ptsan/p", "", v(set(), {"build-ptsan"})),
+            ("build-ptsan/p", "bash test/ingest.sh x build-ptsan tsan", v({A}, {"build-ptsan"})),
+            ("echo $PWD/build/bin ../build-x", "", v(set(), {B, X})),
+            ("ctest --test-dir=build-x", "", v(set(), {X})),
             # D2: a build naming no directory vouches for none and still reads what it names
-            ("make lint && ctest --test-dir build", "", ({"*"}, {B}, set())),
-            ("ctest --test-dir build", "make lint", ({"*"}, {B}, set())),
-            ("ctest --test-dir build", "./build.sh", ({"*"}, {B}, set())),
-            ("ctest --test-dir build", "./build.sh && ninja -C build", ({B}, set(), set())),
-            ("make -j4 > build/log", "", ({"*"}, {B}, set())),
-            ("true", "make > build/log", ({"*"}, {B}, set())),
-            ("true", "cd build && ./compile.sh", ({"*"}, {B}, set())),
-            ("true", "ninja -C build-x > build/x.log", ({X}, {B}, set())),
-            ("true", "mkdir -p build_log && ninja -C build", ({B}, {"build_log"}, {"build_log"})),
-            ("cat build/out", "mkdir -p build && echo built > build/out", ({"*"}, {B}, {B})),
+            ("make lint && ctest --test-dir build", "", v({A}, {B})),
+            ("ctest --test-dir build", "make lint", v({A}, {B})),
+            ("ctest --test-dir build", "./build.sh", v({A}, {B})),
+            ("ctest --test-dir build", "./build.sh && ninja -C build", v({B}, set())),
+            ("make -j4 > build/log", "", v({A}, {B})),
+            ("true", "make > build/log", v({A}, {B})),
+            ("true", "cd build && ./compile.sh", v({A}, {B})),
+            ("true", "ninja -C build-x > build/x.log", v({X}, {B})),
+            ("true", "mkdir -p build_log && ninja -C build", v({B}, {"build_log"}, {B}, {"build_log"})),
+            ("cat build/out", "mkdir -p build && echo built > build/out", v({A}, {B}, set(), {B})),
             # a job naming no directory, N8's log file, an unparsed command, and a relative cwd
-            ("python3 tests/run.py -j 4", "", ({"*"}, set(), set())),
-            ("npm run build", "", (set(), {B}, set())),  # a bare argument names D
-            ("ninja", "", ({"*"}, set(), set())),
-            ("ctest -j4 > build-asan.log 2>&1", "", ({"*"}, set(), set())),
-            ('echo "unterminated build/x', "", ({"*"}, {B}, set())),
+            ("python3 tests/run.py -j 4", "", v({A}, set())),
+            ("ninja", "", v({A}, set())),
+            ("ctest -j4 > build-asan.log 2>&1", "", v({A}, set())),
+            ('echo "unterminated build/x', "", v({A}, {B})),
         ]
-        for cmd, build, (writes, reads, creates) in cases:
+        for cmd, build, want in cases:
             got = module.job_dirs({"cmd": cmd, "build": build})
-            self.assertEqual(tuple(got), (frozenset(writes), frozenset(reads), frozenset(creates)), (cmd, build))
+            self.assertEqual(tuple(got), tuple(frozenset(x) for x in want), (cmd, build))
         self.assertEqual(module.job_dirs({"cmd": "ctest --test-dir build", "cwd": "sub"}).reads, {"sub/build"})
 
 
@@ -278,21 +299,30 @@ class Stamp(CampaignCase):
                 self.passed(jid)
                 self.assertEqual(self.line(jid), (set(), {"build"}))
 
-    def test_a1_only_a_build_step_creating_a_directory_builds_it(self) -> None:
-        """mkdir and a redirection into `build` as the command read it: never built, the job refuses. As
-        a --build in a slot without `build`, they build it at its code, vouching for it alone, and a
-        reader there runs. N12: the same --build at C2, `build` held, reads it and refuses naming C's
-        line: creating a held directory again replaces none of C's files in it."""
+    def test_a1_a_job_creating_a_directory_builds_it(self) -> None:
+        """msg-589: mkdir and a configure that create `build` in a slot without it build it at the job's
+        code, and a reader there runs. N12: the same job at C2, `build` held, reads it (mkdir) and
+        refuses naming C's line: creating a held directory again replaces none of C's files in it; the
+        configure alone writes it, vouching for none, and runs."""
         make = 'mkdir -p build && git rev-parse HEAD > build/out.txt && echo "$JOB_ID" >> built.txt'
-        self.unbuilt(self.run_in(self.c, make, "--sync"), "was never built there")
-        first = self.run_in(self.c, "true first", "--build", make, "--sync")
-        self.passed(first)
-        self.assertEqual(self.line(first), ({"*", "build"}, set()))
-        reader = self.run_in(self.c, read(), "--sync")
-        self.passed(reader)
-        self.assertIn(reader, self.ran())
-        again = self.run_in(self.c2, "true again", "--build", make, "--sync")
-        self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
+        for name, (step, cmd) in {"command": ("", make), "--build": (make, "true first")}.items():
+            with self.subTest(name):
+                shutil.rmtree(self.slot / "build", ignore_errors=True)
+                first = self.run_in(self.c, f"{cmd}; true {name}", *(["--build", step] if step else []), "--sync")
+                self.passed(first)
+                self.assertEqual(self.line(first)[0] - {"*"}, {"build"})
+                reader = self.run_in(self.c, f"{read()}; true {name}", "--sync")
+                self.passed(reader)
+                self.assertIn(reader, self.ran())
+                again = self.run_in(
+                    self.c2, f"{cmd}; true {name} again", *(["--build", step] if step else []), "--sync"
+                )
+                self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
+        configure = self.run_in(self.c2, "cmake -S . -B build || true", "--sync")
+        self.passed(configure)
+        self.assertEqual(self.line(configure), ({"build"}, set()))
+        after = self.run_in(self.c, f"{read()}; true after", "--sync")
+        self.unbuilt(after, f"then {configure} at {self.c2[:12]} may have written it")
 
     def test_a1_a_build_naming_no_directory_still_reads_the_ones_it_names(self) -> None:
         """D2: `build` held at C2. At C, a --build naming no directory, a build of a target that builds

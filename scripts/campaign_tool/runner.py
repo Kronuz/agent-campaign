@@ -50,6 +50,7 @@ from .core import (
 )
 from .jobs import (
     FAILS_WITHOUT,
+    Dirs,
     Line,
     all_jobs,
     attempt_dir,
@@ -480,7 +481,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
     code (`unbuilt`), leaves the stamp and gets the cause."""
     slot = spec["slot"]
     lines = stamp_lines(slot)
-    writes, reads = slot_dirs(spec)
+    dirs = slot_dirs(spec)
     moved = slot_moved(spec, bearing(lines, {"id": jid, "spec": spec}))
     unready = "" if moved else unbuilt(spec, lines)
     with open(log, "a") as note:
@@ -495,7 +496,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
         if unready:  # a rerun finds the same stamp: the job needs a build of its own code
             print(f"campaign: {unready}. The command did not run: {UNBUILT_REMEDY}", file=note)
     if not moved and not unready:
-        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()), writes=writes, reads=reads)
+        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()), dirs)
     return moved or unready
 
 
@@ -506,12 +507,12 @@ UNBUILT_REMEDY = (
 )
 
 
-def slot_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
-    """The build directories job SPEC writes and only reads in its slot now (`job_dirs`): one its --build
-    creates is built at its code when the slot does not hold it, and read when it does."""
+def slot_dirs(spec: Json) -> Dirs:
+    """The build directories job SPEC writes, reads and builds in its slot now (`job_dirs`): one it
+    creates (mkdir, a configure) it builds at its code when the slot does not hold it."""
     dirs, root = job_dirs(spec), jobs_dir() / "slots" / spec["slot"]
     made = frozenset(d for d in dirs.creates if not (root / d).is_dir())
-    return dirs.writes | made, dirs.reads - made
+    return Dirs(dirs.writes | made, dirs.reads - made, dirs.builds | made, dirs.creates)
 
 
 def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
@@ -520,8 +521,8 @@ def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str
     the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or a later line that
     may write it (ALL) ran at other code, or the directory is gone. "" when each was built at its code."""
     slot = spec["slot"]
-    for d in sorted(slot_dirs(spec)[1] - frozenset(rebuilt)):
-        i = next((i for i in reversed(range(len(lines))) if d in lines[i].writes), None)
+    for d in sorted(slot_dirs(spec).reads - frozenset(rebuilt)):
+        i = next((i for i in reversed(range(len(lines))) if d in lines[i].builds), None)
         since = [x for x in lines[i + 1 if i is not None else 0 :] if touches(x.writes, {d})]
         if i is None:
             why = "was never built there (no stamp line builds it by name"
@@ -569,7 +570,7 @@ def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
         if b is None and (j := job_of(x)) is not None and j["state"].get("state") in ("queued", "running"):
             b = j["spec"]
         if b is not None and slot_of(b) == slot and (slot_code(b) == slot_code(spec) or docs_apart(spec, b)):
-            rebuilt |= slot_dirs(b)[0]
+            rebuilt |= slot_dirs(b).builds
     why = unbuilt(spec, stamp_lines(slot), rebuilt)
     return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
 
