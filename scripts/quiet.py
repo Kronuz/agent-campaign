@@ -82,6 +82,10 @@ names the lowest limit or the failure and when it was seen (a command that could
 126 or 127). The limit is macOS's CPU_Speed_Limit (`pmset -g therm`) or, on Linux, a rise in the
 kernel's thermal throttle counters, CPU by CPU; a host that reports neither is unthrottled.
 
+--behavioral is for a correctness run that brings its own load (a stress test): it holds cores and
+drains as any strict run, never waits for the CPU speed limit, prints the one it met, and keeps its
+command's exit. Its result is never a measurement.
+
 Platforms: Linux pins cores with CPU affinity, FreeBSD with cpuset; strict prints the light holds
 that ran beside it on the other cores, and appends them to the file $QUIET_BESIDE names. Macs and
 single-CPU machines can't split cores: there strict drains as exclusive does (it waits for every
@@ -98,6 +102,7 @@ exclusive.""",
                        threads join the strict set, other qemu VMs of this user move to the
                        light set, and both are restored after
   QUIET_BESIDE         a file to append the light holds that ran beside it to
+  QUIET_BEHAVIORAL     1: --behavioral (campaign sets it for a behavioral job)
   QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)
   QUIET_THERMAL_WAIT   minutes to wait for the CPU speed limit to read 100 (default 15)
   QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)""",
@@ -108,7 +113,7 @@ exclusive.""",
 runs CMD with the machine to itself; nothing else starts until it ends. Use it for cache-sensitive
 A/Bs and numbers you publish. CMD is stopped at its deadline (exit 124), at most QUIET_MAX_MIN
 minutes away. Inside an exclusive hold, CMD runs at once under it. Like strict, it waits for the
-CPU speed limit to read 100 and ends with exit 124 when CMD met a lower one.""",
+CPU speed limit to read 100 and ends with exit 124 when CMD met a lower one; it refuses --behavioral.""",
         """environment:
   QUIET_LOAD_WAIT      minutes to wait for the load to settle (default 10)
   QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)
@@ -621,8 +626,9 @@ class Thermal:
     """A strict or exclusive run's CPU speed limit: waited for before the run, sampled during it,
     and what it met since the run started: its lowest limit, throttle events and failed reads."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, behavioral: bool = False) -> None:
         self.name = name
+        self.behavioral = behavioral  # a correctness run: it never waits for the limit, only records it
         self.counts: dict[str, int] = {}
         self.source = "pmset" if shutil.which("pmset") else ""
         self.unread: dict[str, str] = {}
@@ -665,7 +671,7 @@ class Thermal:
         got = self.read()
         if got.limit is None and not got.error:
             self.note()
-        elif got.error or (got.limit is not None and got.limit < 100):
+        elif not self.behavioral and (got.error or (got.limit is not None and got.limit < 100)):
             why = f"CPU speed limit unread: {got.error}" if got.error else got.words
             self.log(got.error)
             self.waiting = self.waiting or time.time()
@@ -714,6 +720,11 @@ class Thermal:
 
     def invalid(self) -> str:
         """The log line of a run that met a limit below 100 or a failed read, else ""."""
+        met = self.met()
+        return f"quiet: {self.name} {met}; its result is invalid" if met else ""
+
+    def met(self) -> str:
+        """What the run met: throttle events or a limit below 100, and failed reads; "" for none."""
         met: list[str] = []
         if self.events:
             met.append(
@@ -724,7 +735,7 @@ class Thermal:
         if self.failures:
             (cause, at), n = self.failures[0], len(self.failures)
             met.append(f"could not read the CPU speed limit {n} time{'s' if n > 1 else ''} from {stamp(at)} ({cause})")
-        return f"quiet: {self.name} {' and '.join(met)}; its result is invalid" if met else ""
+        return " and ".join(met)
 
 
 # Taking a hold
@@ -1193,6 +1204,13 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
     inside = nested(level, exclusive, cmd)
     if inside is not None:
         return inside
+    behavioral = level == "strict" and getattr(a, "behavioral", False)  # light never reads the limit
+    if behavioral and exclusive:
+        print(
+            "quiet: exclusive takes no --behavioral: it is for numbers; a behavioral run is strict",
+            file=sys.stderr,
+        )
+        return 2
     clash = claim_name(name, minutes, what, level, exclusive)
     if clash:
         print(f"quiet: {name} is already held or awaited by {clash}; use another name", file=sys.stderr)
@@ -1209,7 +1227,7 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
     try:
         reap_pills()
         pill(name, minutes, f"queued: {what}", "hourglass")
-        thermal = Thermal(name) if level == "strict" else None  # light holds never read it
+        thermal = Thermal(name, behavioral) if level == "strict" else None  # light holds never read it
         if not acquire(name, minutes, what, level, exclusive, thermal=thermal):
             return 128 + STOPPING[0]
         started = time.time()
@@ -1248,7 +1266,10 @@ def run(level: str, exclusive: bool, a: argparse.Namespace) -> int:
         if thermal is not None and not stopped:
             thermal.sample(force=True)
             invalid = thermal.invalid()
-            if invalid and code in (126, 127):  # the command may never have started: nothing to invalidate
+            if behavioral:
+                met = thermal.met() or "met no CPU speed limit below 100"
+                print(f"quiet: {name} {met}; a behavioral run keeps its exit {code}", file=sys.stderr)
+            elif invalid and code in (126, 127):  # the command may never have started: nothing to invalidate
                 print(f"{invalid} (exit {code} kept: the command may not have started)", file=sys.stderr)
             elif invalid:
                 print(invalid + ("" if code == 124 else f" (exit 124; the command's was {code})"), file=sys.stderr)
@@ -1434,6 +1455,14 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("what", metavar="WHAT", help="what it is for, shown by list and the sidebar")
         p.add_argument("cmd", metavar="-- CMD", nargs=argparse.REMAINDER, help="the command and its arguments")
         p.usage = "%(prog)s NAME MINUTES WHAT -- CMD [ARG ...]"
+        if verb != "light":
+            p.add_argument(
+                "--behavioral",
+                action="store_true",
+                default=env("QUIET_BEHAVIORAL", "") == "1",
+                help="strict only: a correctness run; it records the CPU speed limit it met and keeps its exit",
+            )
+            p.usage = "%(prog)s [--behavioral] NAME MINUTES WHAT -- CMD [ARG ...]"
         p.set_defaults(fn=cmd_run)
     p = sub.add_parser(
         "hold",

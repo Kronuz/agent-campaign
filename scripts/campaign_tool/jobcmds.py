@@ -66,7 +66,7 @@ from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
 from .reuse import raced, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
-from .runner import ensure_worker, reap, refused_again, slot_claim, spawn
+from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn
 from .state import campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
@@ -151,6 +151,7 @@ SUBMIT_FLAGS = (
     "--slot",
     "--commit",
     "--level",
+    "--behavioral",
     "--after",
 )
 
@@ -204,7 +205,9 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         **({"build": a.build} if a.build else {}),
         **({"inputs": csv(a.inputs)} if a.inputs and csv(a.inputs) else {}),
     }
-    spec["env"] = dict(x.split("=", 1) for x in a.env)
+    spec["env"] = dict(x.split("=", 1) for x in a.env) | ({"QUIET_BEHAVIORAL": "1"} if a.behavioral else {})
+    if behavioral(spec) and a.level != "strict":
+        die("--behavioral takes --level strict: exclusive is for numbers, and light reads no CPU speed limit")
     cwd = Path.cwd()
     default_ref = "HEAD"
     repo = Path(a.repo).resolve() if a.repo else cwd
@@ -364,7 +367,7 @@ def cmd_job_list(a: argparse.Namespace) -> int:
             continue
         if not shown:
             print(
-                paint(f"{'' if not styled() else '   '}{'JOB':20}  {'STATE':11} {'LEVEL':9} {'QUEST':14} WHAT", "dim")
+                paint(f"{'' if not styled() else '   '}{'JOB':20}  {'STATE':11} {'LEVEL':10} {'QUEST':14} WHAT", "dim")
             )
         shown += 1
         exit_code = "" if st.get("exit") is None else f" exit {st['exit']}"
@@ -373,7 +376,7 @@ def cmd_job_list(a: argparse.Namespace) -> int:
         state = st.get("state", "?")
         color, emoji = JOB_MARKS.get(state, ("dim", "❔"))
         print(
-            f"{mark(emoji)}{j['id']}  {paint(f'{state:11}', color)} {s.get('level', '?'):9} {s.get('quest') or '-':14} {s.get('what', '')}{exit_code}"
+            f"{mark(emoji)}{j['id']}  {paint(f'{state:11}', color)} {'behavioral' if behavioral(s) else s.get('level', '?'):10} {s.get('quest') or '-':14} {s.get('what', '')}{exit_code}"
         )
     if not shown:
         print("no jobs" + (" of this campaign (--all lists every campaign's)" if ident else ""))

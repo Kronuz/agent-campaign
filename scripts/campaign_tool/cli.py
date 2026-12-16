@@ -619,6 +619,11 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--env", action="append", default=[], metavar="K=V", help="part of the job's identity")
     p.add_argument(
+        "--behavioral",
+        action="store_true",
+        help="with --level strict: a correctness run; it keeps its exit whatever the CPU speed limit, never a measurement",
+    )
+    p.add_argument(
         "--inputs",
         metavar="GLOBS",
         help="the files it depends on (comma-separated): its code is their bytes, the build files' and the paths "
