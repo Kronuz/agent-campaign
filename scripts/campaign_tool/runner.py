@@ -538,7 +538,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
     where an entry stayed owed (not listed, not statted, a link resolving outside it, a kind not in READ)."""
     try:
         tops = [x for x in os.scandir(root) if build_dir(x.name) and (x.is_symlink() or x.is_dir())]
-    except FileNotFoundError:  # no slot yet: no build directory
+    except OSError:  # no slot yet: no build directory
         return {}, frozenset()
     found: dict[str, str] = {}
     seen: set[str] = set()
