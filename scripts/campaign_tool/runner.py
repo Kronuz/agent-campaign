@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -518,6 +519,8 @@ OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: eve
 # the slot outside its build directories, which the walk does not see: a job predicted to write ALL may have
 # written there, so its line moves the chains naming no directory (they read ALL), and no other
 REST = "."
+# the kinds whose stat shows every write: a file's moves with it; a FIFO or socket stores no bytes
+READ = frozenset({stat.S_IFREG, stat.S_IFIFO, stat.S_IFSOCK})
 CTEST_LOGS = "Testing"  # ctest's own logs at a build directory's top: no output a reader runs, so no write
 # a slot's (fingerprints at its last job's end, the running job's predicted directories) while its runner holds it
 _watched: dict[str, tuple[dict[str, str], Dirs | None]] = {}
@@ -531,40 +534,47 @@ def digests_file(slot: str) -> Path:
 def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
     """Each build directory at ROOT's top (`jobs.build_dir`) and a digest of every entry under it but its
     top's CTEST_LOGS: its path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which
-    keep mtime). Also those the walk cannot see into: a symlink at the top, or one under it resolving
-    outside the directory, whose target's writes no digest holds."""
+    keep mtime). Also those the walk did not read whole, blind: a symlink at the top, and a directory
+    where an entry stayed owed (not listed, not statted, a link resolving outside it, a kind not in READ)."""
     try:
-        tops = [x for x in os.scandir(root) if build_dir(x.name)]
-    except OSError:
+        tops = [x for x in os.scandir(root) if build_dir(x.name) and (x.is_symlink() or x.is_dir())]
+    except FileNotFoundError:  # no slot yet: no build directory
         return {}, frozenset()
-    names = sorted(x.name for x in tops if x.is_dir(follow_symlinks=False))
-    blind = {x.name for x in tops if x.is_symlink() and x.is_dir()}
     found: dict[str, str] = {}
-    for name in names:
+    seen: set[str] = set()
+    for name in sorted(x.name for x in tops if not x.is_symlink()):
         top_dir = str(root / name)
         inside = os.path.join(os.path.realpath(top_dir), "")
-        h, todo = hashlib.blake2b(digest_size=16), [top_dir]
+        h, todo, owed = hashlib.blake2b(digest_size=16), [top_dir], 1  # owed: entries met, not yet proven read
         while todo:
             top = todo.pop()
             try:
                 entries = sorted(os.scandir(top), key=lambda x: x.name)
-            except OSError as e:  # gone or unreadable mid-walk: a change all the same
-                h.update(f"{top}\0{e.errno}\n".encode())
+            except OSError as e:  # not listed: a change when the error is new, and still owed
+                h.update(f"{top}\0{e.errno}\n".encode(errors="surrogateescape"))
                 continue
+            owed += len(entries) - 1  # the directory is read; its entries are met
             for x in entries:
                 if top == top_dir and x.name == CTEST_LOGS:
+                    owed -= 1
                     continue
                 try:
                     s = x.stat(follow_symlinks=False)
                 except OSError:
-                    continue  # removed since the listing
-                h.update(f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n".encode())
-                if x.is_dir(follow_symlinks=False):
-                    todo.append(x.path)
-                elif x.is_symlink() and not os.path.join(os.path.realpath(x.path), "").startswith(inside):
-                    blind.add(name)
+                    continue  # not read: still owed
+                line = f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n"
+                h.update(line.encode(errors="surrogateescape"))
+                kind = stat.S_IFMT(s.st_mode)
+                if kind == stat.S_IFDIR:
+                    todo.append(x.path)  # owed until it lists
+                elif kind in READ or (
+                    kind == stat.S_IFLNK and os.path.join(os.path.realpath(x.path), "").startswith(inside)
+                ):
+                    owed -= 1
         found[name] = h.hexdigest()
-    return found, frozenset(blind)
+        if not owed:
+            seen.add(name)
+    return found, frozenset(x.name for x in tops) - seen
 
 
 def changed(before: Mapping[str, str], after: Mapping[str, str]) -> frozenset[str]:

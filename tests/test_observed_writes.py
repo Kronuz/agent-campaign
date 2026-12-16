@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -22,6 +24,7 @@ DIE = WRITE + f"kill -9 $(python3 -c 'import json,sys; print(json.load(open(sys.
 OUT = 'f="$JOB_SRC/build-x/out.txt" r="$JOB_SRC/ref"\n'
 CP_P = OUT + 'printf "%s\\n" "$JOB_COMMIT" > "$r" && touch -r "$f" "$r" && cp -p "$r" "$f"\n'
 TOUCH_R = OUT + 'cp -p "$f" "$r" && printf "%s\\n" "$JOB_COMMIT" > "$f" && touch -r "$r" "$f"\n'
+ROOT = os.geteuid() == 0, "root lists a directory of mode 0100"
 # writes a ctest-like log under build-x's DIR
 LOG = '#!/bin/sh\nmkdir -p "$JOB_SRC/build-x/{0}" && echo "$0" >> "$JOB_SRC/build-x/{0}/LastTest.log"\n'
 SCRIPTS = {
@@ -231,6 +234,60 @@ class Observed(CampaignCase):
         self.assertEqual(set(digests), {"build-in", "build-dir", "build-file", "build-dangling"})
         self.assertEqual(blind, {"build-dir", "build-file", "build-dangling", "build-top"})
 
+    @unittest.skipIf(*ROOT)
+    def test_a2_a_write_in_a_directory_the_walk_cannot_list_keeps_the_prediction(self) -> None:
+        """The build at C leaves build/priv/f under a 0100 build/priv; U at C3, which may write ALL, rewrites
+        f at the same size, which no digest shows: build stays in U's line and the reader at C refuses."""
+        priv = self.slot / "build" / "priv"
+        c3 = self.commit(self.home, {"tools/via-priv": '#!/bin/sh\nprintf b > "$JOB_SRC/build/priv/f"\n'}, "priv")
+        try:
+            cmd = "mkdir -p build/priv && printf a > build/priv/f && chmod 100 build/priv"
+            b = self.run_in(self.c, cmd, *build("build"), "--sync", "--force")
+            self.passed(b)
+            self.assertEqual(priv.stat().st_mode & 0o777, 0o100)
+            u = self.run_in(c3, "sh tools/via-priv", "--sync")
+            self.passed(u)
+            self.assertEqual((priv / "f").read_text(), "b")
+            self.assertEqual(self.line(u), ({".", "build"}, set()))
+            reader = self.run_in(self.c, f"{read()}; true priv", "--sync")
+            self.refused(reader, f"was built at {self.c[:12]} by {b}, then {u} at {c3[:12]} may have")
+        finally:
+            if priv.exists():
+                priv.chmod(0o755)
+
+    @unittest.skipIf(*ROOT)
+    def test_a2_the_walk_is_blind_wherever_it_did_not_read_every_entry(self) -> None:
+        """Blind: a directory holding one it cannot list or an entry it cannot stat, and a link at the top
+        to nothing or to a file. Read whole: a FIFO, a socket, a link out under Testing/. A file: neither."""
+        fingerprints = campaign_module().fingerprints
+        root = self.root / "walk"
+        for d in ("build-priv/priv", "build-ro/ro", "build-fifo", "build-sock", "build-ctest/Testing", "build-plain"):
+            (root / d).mkdir(parents=True)
+        (root / "build-ro" / "ro" / "f").write_text("")
+        os.mkfifo(root / "build-fifo" / "p")
+        here, sock = os.getcwd(), socket.socket(socket.AF_UNIX)
+        try:
+            os.chdir(root / "build-sock")  # a relative name keeps a socket's path short
+            sock.bind("s")
+        finally:
+            os.chdir(here)
+            sock.close()
+        (root / "build-ctest" / "Testing" / "out").symlink_to(self.root)
+        (root / "build-plain" / "f").write_text("")
+        (root / "build-notes").write_text("")
+        (root / "build-dangle").symlink_to(root / "gone")
+        (root / "build-tofile").symlink_to(root / "build-notes")
+        (root / "build-priv" / "priv").chmod(0o100)
+        (root / "build-ro" / "ro").chmod(0o400)
+        try:
+            digests, blind = fingerprints(root)
+        finally:
+            (root / "build-priv" / "priv").chmod(0o755)
+            (root / "build-ro" / "ro").chmod(0o755)
+        read_whole = {"build-fifo", "build-sock", "build-ctest", "build-plain"}
+        self.assertEqual(set(digests), {"build-priv", "build-ro", *read_whole})
+        self.assertEqual(blind, {"build-priv", "build-ro", "build-dangle", "build-tofile"})
+
     # A3: what a fingerprint must see, and what it must leave when no end comes
 
     def test_a3_cp_p_and_touch_r_into_a_directory_count_as_writes(self) -> None:
@@ -303,3 +360,38 @@ class Observed(CampaignCase):
         self.assertEqual(self.line(deep), ({".", "build-x"}, set()))
         reader = self.run_in(self.c, f"{read('build-x')}; true deep", "--sync")
         self.refused(reader, f"was built at {self.c[:12]} by {x}, then {deep} at {self.c2[:12]} may have")
+
+    @unittest.skipIf(*ROOT)
+    def test_a3_a_slot_that_cannot_be_listed_is_no_observation(self) -> None:
+        """A slot of mode 0100 raises, a missing one has no build directory; a job predicted ALL that ends
+        `chmod 100 .` keeps its ALL line, and the reader at C refuses naming it."""
+        fingerprints = campaign_module().fingerprints
+        (self.root / "shut").mkdir(mode=0o100)
+        try:
+            self.assertRaises(PermissionError, fingerprints, self.root / "shut")
+        finally:
+            (self.root / "shut").chmod(0o755)
+        self.assertEqual(fingerprints(self.root / "gone"), ({}, frozenset()))
+        b = self.built(self.c, "build")
+        mode = self.slot.stat().st_mode & 0o7777
+        cmd = "true opaque; chmod 100 ."
+        self.assertEqual(self.predicted(cmd), {"*"})
+        try:
+            u = self.run_in(self.c2, cmd, "--sync")
+        finally:
+            self.slot.chmod(mode)
+        self.assertEqual(self.line(u), ({"*"}, set()), self.log(u))
+        reader = self.run_in(self.c, f"{read()}; true shut", "--sync")
+        self.refused(reader, f"was built at {self.c[:12]} by {b}, then {u} at {self.c2[:12]} may have")
+
+    def test_a3_a_name_that_is_not_utf8_is_fingerprinted(self) -> None:
+        """A file named b'\\xff' under a build directory: the walk returns and reads the directory whole."""
+        d = self.root / "walk" / "build-raw"
+        d.mkdir(parents=True)
+        try:
+            with open(os.path.join(os.fsencode(d), b"\xff"), "w"):
+                pass
+        except OSError as e:
+            raise unittest.SkipTest(f"this volume refuses a name that is not UTF-8: {e}") from e
+        digests, blind = campaign_module().fingerprints(self.root / "walk")
+        self.assertEqual((set(digests), blind), ({"build-raw"}, frozenset()))

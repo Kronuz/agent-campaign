@@ -132,10 +132,13 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime), and
     writes the directories whose digest changed since the job's start plus those its `--build`
     vouches for (a vouched build that changes nothing still writes D); a build its command names that
-    changes nothing (`ninja -C D` beside a reader) moves no chain. A directory the walk cannot see
-    into keeps the text's prediction: a symlink at the slot's top, or one under D, at any depth,
-    resolving outside D (a link resolving inside D is seen through its target). The walk sees no file outside the build directories, so a job
-    whose text may write every directory keeps `.` (the rest of the slot): it moves the chains naming
+    changes nothing (`ninja -C D` beside a reader) moves no chain. The walk reads D whole when it lists
+    every directory under D and every entry is a regular file, a directory, a FIFO or socket, or a
+    symlink resolving inside D (seen through its target); anything else, a symlink at the slot's top
+    included, leaves D to the text's prediction, and a slot whose root cannot be listed keeps the ALL
+    line. A digest misses a rewrite that keeps size and inode inside one tick of the filesystem's
+    timestamps (1-2 s on HFS+, FAT and NFSv3). The walk sees no file outside the build directories, so a
+    job whose text may write every directory keeps `.` (the rest of the slot): it moves the chains naming
     no directory, and no other. A reader that leaves files in D writes D; one named exclusion,
     `D/Testing/` (ctest's own logs), is left out of the digest, as no output a reader runs lives there.
   - `outside-JOB none`: writes no job made. The digests at a job's end are kept beside the stamp
@@ -144,6 +147,7 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     or its prepare failed). Every reader of it, at any code, refuses (a named reader of a removed one
     as gone) and prints the remedy: a build of D at the reader's code, which clears it. A chain naming
     no directory refuses it too ("slot moved"); a new run of the build that chain follows clears it.
+    A write between jobs behind what the walk cannot read gets no line: no job, so no prediction.
   - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
     job runs on (`guards`); the stamp holds what the job wrote where the walk sees.
   - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
@@ -182,7 +186,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     --test-dir $B`) is unchecked; a path through a symlink is read as written; a program under a
     `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
     that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
-    `--after` a job that makes it at its code.
+    `--after` a job that makes it at its code. On a case-insensitive volume a build directory spelled
+    in another case (`Build` for `build`) is another name to the stamp.
   - Forms it accepts but does not constrain: the first three break a stamp; the last four mislead
     only the prediction, as the end walk records what they wrote:
     - `sh -c` and `dash -c` text is read by bash's rules: under dash, `ninja -C D &>f` runs the build in
