@@ -121,27 +121,28 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   line to the slot's stamp (`NAME.commit`), CODE being the code tree reuse keys, of its commit and
   `--ref` commits, so a `.campaign/`-only commit is the same code, and logs the last line it found, so
   every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
-  `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file): a line is `JOB
-  CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
-  none (a slot stamped before directories reads so too). What a job reads and builds comes from its
-  `--build` and command (`jobs.job_dirs`); what it writes is observed:
-  - The runner writes the job's line `JOB CODE` (every directory) before it runs, and at its end (any
-    exit, still under the slot's lock) walks each build directory at the slot's root, digesting every
-    entry's path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime).
-    It rewrites the line with the directories whose digest changed since the job's start, plus those its
-    text names a write of (observation adds to a named prediction, never drops one); a runner that dies
-    leaves the line naming every directory. The walk sees no file outside the build directories, so a
-    job whose text may write every directory keeps `.` (the rest of the slot) in its line: it moves the
-    chains naming no directory, and no other. The digests at the job's end are kept beside the stamp
-    (`NAME.digests`): at the next job's start, a directory whose digest moved since was written outside
-    any job, and gets a line `outside-JOB none` that every reader of it, at any code, refuses (a removed
-    one gets none: its reader refuses it as gone). A job without a line of its own (refused, or its
-    prepare failed) that changed a directory gets such a line too. A reader that leaves files in D
-    writes D, so a same-code reader outside a chain moves that chain; one named exclusion: `D/Testing/`,
-    ctest's own logs, is left out of the digest, as no output a reader runs lives there and counting it
-    would make almost every test job a writer.
+  `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file). What a job reads
+  and builds comes from its `--build` and command (`jobs.job_dirs`); what it writes is observed. A line
+  is one of three kinds:
+  - `JOB CODE`: a job that may write every directory. The runner writes it before the job runs; at the
+    job's end it is replaced, so one left is a running job, a runner that died, or a slot stamped
+    before directories. Every reader at other code refuses; a build of D at the reader's code clears it.
+  - `JOB CODE<TAB>writes=D,... reads=D,...`: a finished job. At its end (any exit, still under the
+    slot's lock) the runner walks each build directory at the slot's root, digesting every entry's
+    path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime), and
+    writes the directories whose digest changed since the job's start plus those its `--build`
+    vouches for: a build that changes nothing moves no chain. A directory the walk does not see (a
+    symlink) keeps the text's prediction. The walk sees no file outside the build directories, so a job
+    whose text may write every directory keeps `.` (the rest of the slot): it moves the chains naming
+    no directory, and no other. A reader that leaves files in D writes D; one named exclusion,
+    `D/Testing/` (ctest's own logs), is left out of the digest, as no output a reader runs lives there.
+  - `outside-JOB none`: writes no job made. The digests at a job's end are kept beside the stamp
+    (`NAME.digests`); at the next job's start, each directory whose digest moved since, removed ones
+    included, gets this line, as does a directory changed by a job without a line of its own (refused,
+    or its prepare failed). Every reader of it, at any code, refuses (a named reader of a removed one
+    as gone) and prints the remedy: a build of D at the reader's code, which clears it.
   - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
-    job runs on (`guards`); the stamp narrows only its "every directory" to what the job wrote.
+    job runs on (`guards`); the stamp holds what the job wrote where the walk sees.
   - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
     code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the first
     three forms under "Forms it accepts but does not constrain" below pass it and break a stamp.

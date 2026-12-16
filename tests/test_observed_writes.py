@@ -6,6 +6,7 @@ they did, not by their text."""
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from unittest import mock
 
@@ -33,6 +34,7 @@ SCRIPTS = {
     "tools/touch-r": "#!/bin/sh\n" + TOUCH_R,
     "tools/ctest-log": LOG.format("Testing/Temporary"),
     "tools/deep-log": LOG.format("deep/Testing"),
+    "tools/via-link": '#!/bin/sh\necho "$0" >> "$JOB_SRC/build/w"\n',
 }
 # the round-6 forms (reviews/slot-stamp-correctness.md), each naming build-y and silent about build-x
 FORMS = {
@@ -149,6 +151,20 @@ class Observed(CampaignCase):
         self.run_cli(self.home, "wait", blocker, dependent, "--timeout", "90", timeout=120)
         self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {u} at {self.c2[:12]} ran since")
 
+    def test_a2_a_build_directory_the_walk_does_not_see_keeps_the_prediction(self) -> None:
+        """`build` is a symlink, which the walk skips: U at C2, which may write ALL, writes through it, and
+        the reader of build at C, which C built, refuses 125 naming U."""
+        self.built(self.c, "build")
+        (self.slot / "build").rename(self.root / "elsewhere")
+        (self.slot / "build").symlink_to(self.root / "elsewhere")
+        b = self.built(self.c, "build")
+        u = self.run_in(self.c2, "tools/via-link", "--sync")
+        self.passed(u)
+        self.assertTrue((self.root / "elsewhere" / "w").exists())
+        self.assertEqual(self.line(u), ({".", "build"}, set()))
+        reader = self.run_in(self.c, f"{read()}; true linked", "--sync")
+        self.refused(reader, f"was built at {self.c[:12]} by {b}, then {u} at {self.c2[:12]} may have")
+
     # A3: what a fingerprint must see, and what it must leave when no end comes
 
     def test_a3_cp_p_and_touch_r_into_a_directory_count_as_writes(self) -> None:
@@ -178,6 +194,19 @@ class Observed(CampaignCase):
         self.assertEqual(self.line(f"outside-{reader}"), ({"build-x"}, set()))
         other = self.run_in(self.c2, f"{read('build-y')}; true y", "--sync")
         self.passed(other)
+
+    def test_a3_a_directory_removed_between_jobs_moves_a_chain_naming_none(self) -> None:
+        """`rm -rf build-x` outside any job: the next job's start gives build-x a line at no code, so a
+        dependent naming no directory refuses 125; a named reader of build-x refuses it as gone."""
+        x = self.built(self.c, "build-x")
+        b = self.run_in(self.c, "git rev-parse HEAD > out.txt; true nameless", "--sync")
+        self.passed(b)
+        shutil.rmtree(self.slot / "build-x")
+        dependent = self.run_in(self.c, 'test "$(cat out.txt)" = "$JOB_COMMIT"', "--after", b, "--sync")
+        self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; outside-{dependent} at none ran since")
+        self.assertEqual(self.line(f"outside-{dependent}"), ({"build-x"}, set()))
+        reader = self.run_in(self.c, f"{read('build-x')}; true x", "--sync")
+        self.refused(reader, f"is gone (last built at {self.c[:12]} by {x})")
 
     def test_a3_a_killed_runner_leaves_its_all_line(self) -> None:
         """A job silent about build-x by its text writes it and kills its runner: no end walk comes, its

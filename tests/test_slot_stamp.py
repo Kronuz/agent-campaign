@@ -392,7 +392,7 @@ class Stamp(CampaignCase):
         """msg-589: mkdir and a configure that create `build` in a slot without it build it at the job's
         code, and a reader there runs. N12: the same job at C2, `build` held, reads it (mkdir) and
         refuses naming C's line: creating a held directory again replaces none of C's files in it; the
-        configure alone writes it, vouching for none, and runs."""
+        configure alone runs; changing nothing in `build`, it writes nothing, and a reader at C runs."""
         check = self.root / "bin" / "check"
         make = (
             f'mkdir -p build && git rev-parse HEAD > build/out.txt && cp {check} build && echo "$JOB_ID" >> built.txt'
@@ -412,9 +412,9 @@ class Stamp(CampaignCase):
                 self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
         configure = self.run_in(self.c2, "cmake -S . -B build || true", "--sync")
         self.passed(configure)
-        self.assertEqual(self.line(configure), ({"build"}, set()))
+        self.assertEqual(self.line(configure), (set(), set()))  # it changed nothing: the walk saw build
         after = self.run_in(self.c, f"{read()}; true after", "--sync")
-        self.unbuilt(after, f"then {configure} at {self.c2[:12]} may have written it")
+        self.passed(after)
 
     def test_a1_a_build_naming_no_directory_still_reads_the_ones_it_names(self) -> None:
         """D2: `build` held at C2. At C, a --build naming no directory and `make lint` beside a reader each

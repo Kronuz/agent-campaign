@@ -561,6 +561,16 @@ def fingerprints(root: Path) -> dict[str, str]:
     return found
 
 
+def unseen(root: Path) -> frozenset[str]:
+    """The build directories at ROOT's top that `fingerprints` does not walk: a symlink to a directory."""
+    try:
+        return frozenset(
+            x.name for x in os.scandir(root) if build_dir(x.name) and x.is_dir() and not x.is_dir(follow_symlinks=False)
+        )
+    except OSError:
+        return frozenset()
+
+
 def changed(before: Mapping[str, str], after: Mapping[str, str]) -> frozenset[str]:
     """The build directories whose fingerprint differs, made or removed included."""
     return frozenset(d for d in {*before, *after} if before.get(d) != after.get(d))
@@ -581,10 +591,9 @@ def watch(spec: Json, jid: str) -> None:
 
 
 def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
-    """Adds to SLOT's stamp a line `outside-JID` at no code (OUTSIDE) writing DIRS that still exist, when
+    """Adds to SLOT's stamp a line `outside-JID` at no code (OUTSIDE) writing DIRS, made or removed, when
     there are any: writes job JID's runner saw that no job's line holds, so every reader of them at any
-    code refuses (a removed one's reader refuses as gone, `unbuilt`)."""
-    dirs = frozenset(d for d in dirs if (jobs_dir() / "slots" / slot / d).is_dir())
+    code refuses (a removed one's named reader as gone, `unbuilt`)."""
     if dirs:
         write_stamp(
             slot,
@@ -597,17 +606,20 @@ def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
 
 def observe(spec: Json, jid: str) -> None:
     """At job JID's end (any exit), under its slot's lock: walks the slot's build directories again and
-    rewrites JID's ALL line (`restamp`) with those it changed, those its text names a write of (observation
-    adds to a named prediction) and REST in place of ALL, keeping its reads; a job without a line that changed one (its prepare remade the slot) gets a
-    line at no code. Stores the fingerprints for the next job's start (`watch`)."""
+    rewrites JID's ALL line (`restamp`) with those it changed and those its --build vouches for; a
+    directory the walk does not see (`unseen`) keeps the prediction, and one predicted ALL keeps REST.
+    A job without a line that changed one (its prepare remade the slot) gets a line at no code. Stores
+    the fingerprints for the next job's start (`watch`)."""
     slot = spec["slot"]
     if slot not in _watched:
         return
     start, dirs = _watched.pop(slot)
-    now = fingerprints(jobs_dir() / "slots" / slot)
+    root = jobs_dir() / "slots" / slot
+    now = fingerprints(root)
     wrote = changed(start, now)
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
-        writes = wrote | (dirs.writes - {ALL}) | ({REST} if ALL in dirs.writes else set())
+        hidden = unseen(root) if ALL in dirs.writes else dirs.writes & unseen(root)
+        writes = wrote | dirs.builds | hidden | ({REST} if ALL in dirs.writes else set())
         write_stamp(
             slot,
             jid,
@@ -635,8 +647,8 @@ def slot_dirs(spec: Json) -> Dirs:
 def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
     """Why job SPEC must not read the build directories it reads in its slot (`slot_dirs`), REBUILT aside,
     from the slot's stamp LINES: no line builds the directory by name, or its last build is gone from
-    the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or a later line that
-    may write it (ALL) ran at other code, or the directory is gone; every refused one in one message. ""
+    the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or the directory is
+    gone, or a later line that may write it (ALL) ran at other code; every refused one in one message. ""
     when each was built at its code."""
     slot = spec["slot"]
     refused: list[str] = []
@@ -657,10 +669,10 @@ def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str
                 why = f"is stamped at {at}"
             elif not built_ok(writer):
                 why = f"was last built at {at}, which did not pass"
-            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
-                why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
             elif not (jobs_dir() / "slots" / slot / d).is_dir():
                 why = f"is gone (last built at {at})"
+            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
+                why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
             else:
                 continue
         refused.append(f"build directory {d} in slot {slot} {why}")
