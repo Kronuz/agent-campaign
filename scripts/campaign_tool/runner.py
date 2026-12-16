@@ -500,17 +500,18 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
 
 
 UNBUILT_REMEDY = (
-    "submit it again with a --build that builds that directory by name (its build first, in the slot), or "
-    "--after a new build of it at its code: no build already stamped makes the stamp hold it"
+    "submit it again with a --build whose build command names that directory by its own flag (`ninja -C D`, "
+    "`make -C D`, `cmake --build D`), its build first, in the slot, or --after a new such build at its code: no "
+    "build already stamped makes the stamp hold it"
 )
 
 
 def slot_dirs(spec: Json) -> tuple[frozenset[str], frozenset[str]]:
-    """The build directories job SPEC writes and only reads in its slot now (`job_dirs`): one it only
-    drops files into is read when the slot holds it, and written (built at its code) when it creates it."""
+    """The build directories job SPEC writes and only reads in its slot now (`job_dirs`): one its --build
+    creates is built at its code when the slot does not hold it, and read when it does."""
     dirs, root = job_dirs(spec), jobs_dir() / "slots" / spec["slot"]
-    held = frozenset(d for d in dirs.drops if (root / d).is_dir())
-    return dirs.writes - held, dirs.reads | held
+    made = frozenset(d for d in dirs.creates if not (root / d).is_dir())
+    return dirs.writes | made, dirs.reads - made
 
 
 def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:

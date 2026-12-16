@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import time
 from collections.abc import Callable, Collection
@@ -610,36 +611,137 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
     return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec) and shares(b["spec"], spec)]
 
 
-ALL = "*"  # the build directories of a job whose command names none: it may write any
-DIR = r"build(?:[-_][\w.+-]*)?"  # a build directory's name, as disk.BUILD_DIRS names them
-END = r"(?=$|[/\s'\";&|)])"
-BUILT = re.compile(rf"(?:-[BC]\s*|--build[=\s]+|--builddir[=\s]+)['\"]?(?:\./)?({DIR}){END}")
-DROPPED = re.compile(rf"(?:-o\s*|\bmkdir\s+(?:-p\s+)?|>>?\s*)['\"]?(?:\./)?({DIR}){END}")
-ENTERED = re.compile(rf"\bcd\s+['\"]?(?:\./)?({DIR}){END}")
-NAMED = re.compile(rf"(?:^|(?<=[\s'\"=(:]))(?:\./)?({DIR})(?=/)|--test-dir[=\s]+['\"]?(?:\./)?({DIR}){END}")
-BUILDS = re.compile(r"(?:^|(?<=[\s;&|('\"]))(?:ninja|make|cmake\s+--build|meson\s+compile)(?=$|[\s;&|)'\"])")
+ALL = "*"  # the build directories of a job that builds where it names none: it may write any
+DIR = re.compile(r"build(?:[-_][\w.+-]*)?")  # a build directory's name, as disk.BUILD_DIRS names them
+FILE = re.compile(r"\.[A-Za-z]+$")  # a name with a file's extension (build-asan.log) is no directory
+MENTION = re.compile(rf"(?:^|(?<=[\s=:'\"(]))(?:\$\{{?PWD\}}?/|\.\.?/)*({DIR.pattern})(?=$|[/\s:'\";&|)])")
+REDIRECT = re.compile(r"<<?<?|>>?|[<>]&|&>>?|>\||<>")
+OPS = re.compile(r"&&|\|\||;;|[;&|()]")
+SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+WRAPPERS = {"command": 0, "env": 0, "exec": 0, "nice": 0, "nohup": 0, "time": 0, "timeout": 1}  # words after options
+NOT_BUILDS = frozenset({"test", "clean", "install"})  # targets that build nothing
+MODES = {
+    "ninja": {"-t", "-n"},
+    "make": {"-t", "-n", "--dry-run", "--just-print", "--recon", "--touch"},
+    "meson": {"--clean"},
+}
 
 
-def dir_names(text: str) -> set[str]:
-    """Every build directory TEXT names: after a build or test flag, entered, or as a path's head."""
-    found = {*BUILT.findall(text), *DROPPED.findall(text), *ENTERED.findall(text)}
-    return found | {x for pair in NAMED.findall(text) for x in pair if x}
+def build_dir(path: str, cwd: str | None = "") -> str:
+    """PATH, from working directory CWD ("" the checkout's root, None unknown), as a build directory
+    of the checkout's root (`build`, `./build/`, `../build` from another), or ""."""
+    if cwd is None or not path or path.startswith(("/", "~", "$")):
+        return ""
+    name = os.path.normpath(os.path.join(cwd, path))
+    return name if DIR.fullmatch(name) and not FILE.search(name) else ""
+
+
+def mentions(word: str) -> set[str]:
+    """The build directories WORD names: a path's head (`build/x`, `$PWD/build`, `../build`), a bare
+    name, or after `=` or `:`."""
+    return {x for x in MENTION.findall(word) if not FILE.search(x)}
 
 
 class Dirs(NamedTuple):
-    """The build directories a job may write and those it only reads; DROPS, among WRITES, are those it
-    writes only by dropping files in (a redirection, mkdir, -o), without building them."""
+    """The build directories a job builds (ALL among them when it may write any) and those it only
+    reads, which the runner checks before it runs; CREATES, among the reads, are those its --build
+    creates (mkdir), which it builds when the slot does not hold them."""
 
     writes: frozenset[str]
     reads: frozenset[str]
-    drops: frozenset[str]
+    creates: frozenset[str]
 
 
-def text_dirs(text: str, builds: bool) -> tuple[set[str], set[str], set[str]]:
-    """The build directories shell TEXT builds, only drops files into, and names: built when named
-    after -B, --build, -C or --builddir, or entered (`cd D`) when TEXT BUILDS."""
-    built = set(BUILT.findall(text)) | (set(ENTERED.findall(text)) if builds else set())
-    return built, set(DROPPED.findall(text)) - built, dir_names(text)
+def build_target(words: list[str]) -> str | None:
+    """The directory build command WORDS builds, as it names it: its -C or --build argument, "" when it
+    names none (its working directory); None when WORDS is no build: no build verb as the command word
+    (ninja, make, cmake --build, meson compile), or a target or mode that builds nothing."""
+    verb, args = os.path.basename(words[0]), words[1:]
+    if verb == "meson":
+        verb, args = ("meson", args[1:]) if args[:1] == ["compile"] else ("", args)
+    flag = {"ninja": "-C", "make": "-C", "meson": "-C", "cmake": "--build"}.get(verb)
+    modes = MODES.get(verb, set())
+    if flag is None or any(x in NOT_BUILDS or x in modes or x.partition("=")[2] in NOT_BUILDS for x in args):
+        return None
+    for i, x in enumerate(args):
+        if x == flag:
+            return args[i + 1] if i + 1 < len(args) else "?"
+        if (x.startswith(flag) and len(x) > len(flag) and flag == "-C") or x.startswith(flag + "="):
+            return x[len(flag) :].removeprefix("=")
+    return None if verb == "cmake" else ""
+
+
+def shell_dirs(text: str, cwd: str | None = "") -> tuple[set[str], set[str], set[str], bool]:
+    """The build directories shell TEXT builds, names, and creates (mkdir), and
+    whether it builds where it names no build directory. TEXT builds D only by an allowed form: a build
+    command (`build_target`) whose own directory flag names D (`ninja -C D`, `make -C D`, `cmake --build
+    D`, `meson compile -C D`), or that names none and runs in D, entered by `cd D` joined to it by &&
+    alone (the last cd decides; `cd D && ninja -C ../E` builds E). Every other mention of D (cd without
+    a build, `cmake -B D`, a test target, a redirection, mkdir, -o, a path, an argument, another tool's
+    -C) is a name; a TEXT that does not parse names every build directory it mentions and builds none."""
+    built: set[str] = set()
+    named: set[str] = set()
+    made: set[str] = set()
+    unknown = False
+    try:
+        lexer = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return set(), mentions(text), set(), True
+    stack: list[tuple[str | None, bool]] = []
+    entered = False  # a cd ran since the last connector other than &&
+    words: list[str] = []
+
+    def simple() -> None:
+        nonlocal cwd, entered, unknown
+        while words and (re.fullmatch(r"\w+=.*", words[0]) or os.path.basename(words[0]) in WRAPPERS):
+            skip = WRAPPERS.get(os.path.basename(words[0]), 0)
+            named.update(mentions(words.pop(0)))
+            while words and words[0].startswith("-"):
+                skip += words.pop(0) == "-n"  # nice -n N
+            del words[:skip]
+        if not words:
+            return
+        verb = os.path.basename(words[0])
+        named.update(x for w in words[1:] for x in mentions(w))
+        if verb == "cd":
+            to = words[1] if len(words) > 1 else "~"
+            d = build_dir(to, cwd)
+            cwd = d if d else "" if cwd is not None and os.path.normpath(os.path.join(cwd, to)) == "." else None
+            entered = True
+        elif verb in SHELLS and len(words) > 2 and re.fullmatch(r"-\w*c\w*", words[1]):
+            b, n, m, u = shell_dirs(words[2], cwd)
+            built.update(b)
+            named.update(n)
+            made.update(m)
+            unknown |= u
+        elif (to := build_target(words)) is not None:
+            d = build_dir(to or ".", cwd)
+            built.update({d} if d else set())
+            unknown |= not d
+        elif verb == "mkdir" and cwd is not None:
+            heads = (os.path.normpath(os.path.join(cwd, w)).split("/")[0] for w in words[1:])
+            made.update(x for x in map(build_dir, heads) if x)
+        words.clear()
+
+    it = iter(tokens)
+    for token in it:
+        if not token or any(c not in "();<>|&" for c in token):
+            words.append(token)
+        elif REDIRECT.fullmatch(token):
+            named.update(mentions(next(it, "")))
+        else:
+            simple()
+            for op in OPS.findall(token):
+                if op == "(":
+                    stack.append((cwd, entered))
+                elif op == ")":
+                    cwd, entered = stack.pop() if stack else (None, True)
+                elif op != "&&" and entered:
+                    cwd = None
+    simple()
+    return built, named, made, unknown
 
 
 @functools.lru_cache(maxsize=1 << 10)
@@ -647,22 +749,19 @@ def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
     def at(names: set[str]) -> frozenset[str]:
         return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
 
-    steps = (text_dirs(cmd, bool(BUILDS.search(cmd))), text_dirs(build, True))  # a --build builds
-    built, named = at({x for b, _, _ in steps for x in b}), at({x for _, _, n in steps for x in n})
-    if not named | built or ((build or BUILDS.search(cmd)) and not built):
-        return Dirs(frozenset({ALL}), frozenset(), frozenset())
-    drops = at({x for _, d, _ in steps for x in d}) - built
-    return Dirs(built | drops, named - built - drops, drops)
+    (cb, cn, _, cu), (bb, bn, bm, bu) = shell_dirs(cmd), shell_dirs(build)
+    built, named = at(cb | bb), at(cn | bn | bm)
+    # a build that names no directory, a --build building none, or a job naming none vouches for none
+    every = cu or bu or (bool(build.strip()) and not bb) or not (built | named)
+    return Dirs(built | ({ALL} if every else set()), named - built, at(bm) - built)
 
 
 def job_dirs(spec: Json) -> Dirs:
-    """The build directories a job may write and those it only reads, relative to its checkout's root,
-    by the names its --build and command give them, each read alike (`text_dirs`, a --build as a step
-    that builds): built when named after -B, --build, -C or --builddir, or entered by a step that builds
-    (ninja, make, cmake --build); dropped into after -o, mkdir or a redirection; read when named
-    otherwise (--test-dir D, D/..., cd D). A job that builds without naming where, or names none,
-    writes ALL and reads nothing.
-    Whether a dropped-into directory is read or built is the slot's call (`runner.slot_dirs`)."""
+    """The build directories a job builds and those it only reads, relative to its checkout's root,
+    from its --build and command, each through `shell_dirs`: every directory either names and neither
+    builds by an allowed form is read. It writes ALL too when a build in it names no directory, its
+    --build builds none by an allowed form, or it names none. Whether a directory its --build creates
+    is built or read is the slot's call (`runner.slot_dirs`)."""
     return _job_dirs(str(spec.get("cmd") or ""), str(spec.get("build") or ""), str(spec.get("cwd") or ""))
 
 

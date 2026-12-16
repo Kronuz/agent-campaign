@@ -29,46 +29,78 @@ def read(d: str = "build") -> str:
 
 
 class Dirs(unittest.TestCase):
-    """What a job's command and --build say it writes and reads."""
+    """What a job's command and --build say it builds and reads: the allow-list (`jobs.shell_dirs`)."""
 
-    def test_a1_the_directories_a_command_names(self) -> None:
+    def test_a1_every_form_seen_builds_or_reads_its_directory(self) -> None:
+        """Each form from review rounds 1-3, the design check (D1, D2, N11) and the store, with its
+        verdict: (writes, reads, creates). A directory is built only by a build verb as the command word
+        naming it by its own flag, or run in it after `cd D &&`; every other mention reads it."""
         module = campaign_module()
-        dirs = module.job_dirs
-        cases: list[tuple[dict[str, Any], tuple[set[str], set[str], set[str]]]] = [
-            ({"cmd": "sh -c 'ctest --test-dir build-ninja -R \"^(a|b)$\"'"}, (set(), {"build-ninja"}, set())),
-            (
-                {"cmd": "test -x build-ninja/bin/x", "build": "cmake -B build-ninja && cmake --build build-ninja"},
-                ({"build-ninja"}, set(), set()),
-            ),
-            (
-                {"cmd": "cmake -B build-tsan -G Ninja && cmake --build build-tsan && ctest --test-dir build-tsan"},
-                ({"build-tsan"}, set(), set()),
-            ),
-            ({"cmd": "cd build && ctest"}, (set(), {"build"}, set())),
-            ({"cmd": "mkdir -p build && echo built > build/out"}, ({"build"}, set(), {"build"})),
-            (
-                {"cmd": "cc -o build/x x.c && build/x >> build_log/out"},
-                ({"build", "build_log"}, set(), {"build", "build_log"}),
-            ),
-            ({"cmd": "ninja -C build && ctest --test-dir build > build/log"}, ({"build"}, set(), set())),
-            ({"cmd": "cd build && ninja && ctest"}, ({"build"}, set(), set())),
-            ({"cmd": "ctest --test-dir build", "cwd": "sub"}, (set(), {"sub/build"}, set())),
-            ({"cmd": "python3 tests/run.py -j 4"}, ({"*"}, set(), set())),
-            ({"cmd": "make -j4 && ctest --test-dir build"}, ({"*"}, set(), set())),
-            ({"cmd": "make -j4 > build/log"}, ({"*"}, set(), set())),
-            ({"cmd": "npm run build"}, ({"*"}, set(), set())),
-            ({"cmd": "cd build && make > build/log"}, ({"build"}, set(), set())),
-            ({"cmd": "true", "build": "make > build/log"}, ({"*"}, set(), set())),
-            ({"cmd": "true", "build": "ninja -C build-x > build/x.log"}, ({"build-x", "build"}, set(), {"build"})),
-            (
-                {"cmd": "true", "build": "mkdir -p build_log && ninja -C build"},
-                ({"build", "build_log"}, set(), {"build_log"}),
-            ),
-            ({"cmd": "true", "build": "cd build && ./compile.sh"}, ({"build"}, set(), set())),
-            ({"cmd": "ctest --test-dir build", "build": "./compile.sh build/"}, ({"*"}, set(), set())),
+        B, X, N = "build", "build-x", "build-ninja"
+        cases: list[tuple[str, str, tuple[set[str], set[str], set[str]]]] = [
+            # the allowed forms, one per verb (N10)
+            ("ninja -C build", "", ({B}, set(), set())),
+            ("make -C build -j4", "", ({B}, set(), set())),
+            ("cmake --build build-ninja --target x_test -j4", "", ({N}, set(), set())),
+            ("meson compile -C build", "", ({B}, set(), set())),
+            ("cd build && ninja", "", ({B}, set(), set())),
+            ("cd build && cmake .. && make && ctest", "", ({B}, set(), set())),
+            ("(cd build && ninja) && ctest --test-dir build", "", ({B}, set(), set())),
+            ("sh -c 'cd build && ninja'", "", ({B}, set(), set())),
+            ("nice -n 19 env CC=cc ninja -C build", "", ({B}, set(), set())),
+            ("test -x build-ninja/bin/x", "cmake -B build-ninja && cmake --build build-ninja", ({N}, set(), set())),
+            ("cd build && make > build/log", "", ({B}, set(), set())),
+            ("ninja -C build && ctest --test-dir build > build/log", "", ({B}, set(), set())),
+            ("ctest --test-dir build", "", (set(), {"build"}, set())),
+            # D1: a configure, a target or mode that builds nothing, another tool's flag, a verb as argument
+            ("cmake -B build -S . && ctest --test-dir build", "", (set(), {B}, set())),
+            ("ninja -C build test", "", (set(), {B}, set())),
+            ("make -C build clean", "", (set(), {B}, set())),
+            ("cmake --build build --target test", "", (set(), {B}, set())),
+            ("cmake --build build --target=install", "", (set(), {B}, set())),
+            ("ninja -C build -t compdb > o.json", "", (set(), {B}, set())),
+            ("make -n -C build", "", (set(), {B}, set())),
+            ("tar -C build -xf objs.tar && ctest --test-dir build", "", (set(), {B}, set())),
+            ("git -C build-x log && ctest --test-dir build-x", "", (set(), {X}, set())),
+            ("diff -B build/out.txt exp.txt", "", (set(), {B}, set())),
+            ("cd build && ./run make", "", (set(), {B}, set())),
+            ("cd build && ninja -C ../build-x && ./tests", "", ({X}, {B}, set())),
+            # N11: the last cd before the verb decides
+            ("cd build-x && cd ../build && ninja", "", ({B}, {X}, set())),
+            ("cd build && cd .. && ninja -C build-x", "", ({X}, {B}, set())),
+            ("cd build; ninja", "", ({"*"}, {B}, set())),
+            # F6 (round 3): entering D beside a build of another reads D
+            ("ninja -C build-x && cd build && ./run_tests", "", ({X}, {B}, set())),
+            ("cd build && ctest", "", (set(), {B}, set())),
+            # rounds 1-2: a redirection, mkdir, -o, an append into D read it
+            ("mkdir -p build && echo built > build/out", "", (set(), {B}, set())),
+            ("cc -o build/x x.c && build/x >> build_log/out", "", (set(), {B, "build_log"}, set())),
+            ("ninja -C build-x > build/x.log", "", ({X}, {B}, set())),
+            # N7: a script argument reads D
+            ("bash test/ingest.sh x build-ptsan tsan && build-ptsan/p", "", (set(), {"build-ptsan"}, set())),
+            ("build-ptsan/p", "bash test/ingest.sh x build-ptsan tsan", ({"*"}, {"build-ptsan"}, set())),
+            # D2: a build naming no directory vouches for none and still reads what it names
+            ("make lint && ctest --test-dir build", "", ({"*"}, {B}, set())),
+            ("ctest --test-dir build", "make lint", ({"*"}, {B}, set())),
+            ("ctest --test-dir build", "./build.sh", ({"*"}, {B}, set())),
+            ("ctest --test-dir build", "./build.sh && ninja -C build", ({B}, set(), set())),
+            ("make -j4 > build/log", "", ({"*"}, {B}, set())),
+            ("true", "make > build/log", ({"*"}, {B}, set())),
+            ("true", "cd build && ./compile.sh", ({"*"}, {B}, set())),
+            ("true", "ninja -C build-x > build/x.log", ({X}, {B}, set())),
+            ("true", "mkdir -p build_log && ninja -C build", ({B}, {"build_log"}, {"build_log"})),
+            ("cat build/out", "mkdir -p build && echo built > build/out", ({"*"}, {B}, {B})),
+            # a job naming no directory, N8's log file, an unparsed command, and a relative cwd
+            ("python3 tests/run.py -j 4", "", ({"*"}, set(), set())),
+            ("npm run build", "", (set(), {B}, set())),  # a bare argument names D
+            ("ninja", "", ({"*"}, set(), set())),
+            ("ctest -j4 > build-asan.log 2>&1", "", ({"*"}, set(), set())),
+            ('echo "unterminated build/x', "", ({"*"}, {B}, set())),
         ]
-        for spec, (writes, reads, drops) in cases:
-            self.assertEqual(tuple(dirs(spec)), (frozenset(writes), frozenset(reads), frozenset(drops)), spec)
+        for cmd, build, (writes, reads, creates) in cases:
+            got = module.job_dirs({"cmd": cmd, "build": build})
+            self.assertEqual(tuple(got), (frozenset(writes), frozenset(reads), frozenset(creates)), (cmd, build))
+        self.assertEqual(module.job_dirs({"cmd": "ctest --test-dir build", "cwd": "sub"}).reads, {"sub/build"})
 
 
 class Order(unittest.TestCase):
@@ -246,18 +278,68 @@ class Stamp(CampaignCase):
                 self.passed(jid)
                 self.assertEqual(self.line(jid), (set(), {"build"}))
 
-    def test_a1_a_job_creating_a_directory_by_dropping_files_builds_it(self) -> None:
-        """mkdir and a redirection into `build`, which the slot does not hold: the job built it at its
-        code; a reader at that code runs on it, and the same job at other code reads it and refuses."""
+    def test_a1_only_a_build_step_creating_a_directory_builds_it(self) -> None:
+        """mkdir and a redirection into `build` as the command read it: never built, the job refuses. As
+        a --build in a slot without `build`, they build it at its code, vouching for it alone, and a
+        reader there runs. N12: the same --build at C2, `build` held, reads it and refuses naming C's
+        line: creating a held directory again replaces none of C's files in it."""
         make = 'mkdir -p build && git rev-parse HEAD > build/out.txt && echo "$JOB_ID" >> built.txt'
-        first = self.run_in(self.c, make, "--sync")
+        self.unbuilt(self.run_in(self.c, make, "--sync"), "was never built there")
+        first = self.run_in(self.c, "true first", "--build", make, "--sync")
         self.passed(first)
-        self.assertEqual(self.line(first), ({"build"}, set()))
+        self.assertEqual(self.line(first), ({"*", "build"}, set()))
         reader = self.run_in(self.c, read(), "--sync")
         self.passed(reader)
         self.assertIn(reader, self.ran())
-        again = self.run_in(self.c2, make, "--sync")
+        again = self.run_in(self.c2, "true again", "--build", make, "--sync")
         self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
+
+    def test_a1_a_build_naming_no_directory_still_reads_the_ones_it_names(self) -> None:
+        """D2: `build` held at C2. At C, a --build naming no directory, a build of a target that builds
+        nothing, and `make lint` beside a reader each read `build` and refuse naming C2's build; the
+        remedy's resubmission, the script and then a build verb's flag, runs."""
+        other = self.run_in(self.c2, build(), "--sync")
+        forms = {
+            "script": (read(), "./build.sh || true"),
+            "test target": (f"ninja -C build test; {read()}", ""),
+            "make lint": (f"make lint || true; {read()}", ""),
+        }
+        for name, (cmd, step) in forms.items():
+            with self.subTest(name):
+                j = self.run_in(self.c, f"{cmd}; true {name}", *(["--build", step] if step else []), "--sync")
+                self.unbuilt(j, f"is stamped at {self.c2[:12]} by {other}")
+        again = self.run_in(self.c, read(), "--build", "./build.sh || true; ninja -C build", "--sync")
+        self.passed(again)
+        self.assertIn(again, self.ran())
+
+    def test_a1_entering_a_held_directory_beside_a_build_of_another_reads_it(self) -> None:
+        """Review r1 (F6): `build` held at C2; a job at C builds build-x and then enters `build` only to
+        read it. It reads `build` and refuses, and so does a reader at C after it."""
+        other = self.run_in(self.c2, build(), "--sync")
+        cmd = 'ninja -C build-x && cd build && cat out.txt > ../seen.txt && echo "$JOB_ID" >> ../ran.txt'
+        j = self.run_in(self.c, cmd, "--sync")
+        self.unbuilt(j, f"is stamped at {self.c2[:12]} by {other}")
+        self.assertFalse((self.slot / "seen.txt").exists())
+        self.unbuilt(self.run_in(self.c, read(), "--sync"), f"is stamped at {self.c2[:12]} by {other}")
+
+    def test_a1_an_other_code_line_survives_the_trim_beside_builds_of_another_directory(self) -> None:
+        """Review r2: B builds `build` at C, M names no directory at C2, then more builds of build-x at C
+        than the stamp keeps. A reader of `build` at C refuses naming M."""
+        b = self.run_in(self.c, build(), "--sync")
+        mid = self.run_in(self.c2, "true other", "--sync")
+        for n in range(module_keep() + 2):
+            self.passed(self.run_in(self.c, f"{build('build-x')}; true x{n}", "--sync"))
+        r = self.run_in(self.c, read(), "--sync")
+        self.unbuilt(r, f"was built at {self.c[:12]} by {b}, then {mid} at {self.c2[:12]} may have written it")
+
+    def test_a1_a_rebuild_after_an_other_code_line_holds_the_directory_again(self) -> None:
+        """Review r3: B at C, M naming nothing at C2, B2 builds `build` at C: a reader at C runs."""
+        self.passed(self.run_in(self.c, build(), "--sync"))
+        self.passed(self.run_in(self.c2, "true other", "--sync"))
+        self.passed(self.run_in(self.c, f"{build()}; true b2", "--sync"))
+        r = self.run_in(self.c, read(), "--sync")
+        self.passed(r)
+        self.assertIn(r, self.ran())
 
     def test_a1_a_job_naming_no_build_of_a_directory_vouches_for_none(self) -> None:
         """A job that names no directory, or builds without naming where, may write `build` and builds
@@ -401,7 +483,7 @@ class Stamp(CampaignCase):
         self.assertIn(
             f"{reader} would end 125 again, its command not run: build directory build in slot s is stamped", r.err
         )
-        self.assertIn("To run it, submit it again with a --build that builds that directory by name", r.err)
+        self.assertIn("To run it, submit it again with a --build whose build command names that directory", r.err)
         self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir()), before)
         r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c2)
         self.assertEqual(r.code, 0, r.text)
@@ -458,7 +540,10 @@ class Stamp(CampaignCase):
         the directory gone) logs the remedy, and each resubmission it names runs: with a --build that
         builds the directory, or --after a new build of it at C. --after the old build refuses again."""
         module = campaign_module()
-        for named in ("with a --build that builds that directory by name", "--after a new build of it at its code"):
+        for named in (
+            "with a --build whose build command names that directory by its own flag",
+            "--after a new such build",
+        ):
             self.assertIn(named, module.UNBUILT_REMEDY)
         self.assertNotIn("a passing build", module.UNBUILT_REMEDY)
 
@@ -467,7 +552,7 @@ class Stamp(CampaignCase):
                 "never built": lambda: None,
                 "built at other code": lambda: self.run_in(self.c2, build(d), "--sync"),
                 "failed": lambda: self.run_in(self.c, f"{build(d)} && false", "--sync"),
-                "written since": lambda: self.run_in(self.c2, f"true {d}", "--sync"),
+                "written since": lambda: self.run_in(self.c2, f"true written {d[-2:]}", "--sync"),
                 "gone": lambda: shutil.rmtree(self.slot / d),
             }
 
