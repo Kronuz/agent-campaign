@@ -172,7 +172,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             text += f"; required probes, the last round's Not run: {'; '.join(probes)}" if probes else ""
             if live:  # a review reads finished evidence: status until the jobs end, then the to-do
                 text = f"review {k}: review waits on {plural(len(live), 'job')}: {' '.join(live)}"
-                items.append(item("review", k, text, f"campaign wait {' '.join(live)}", mail=False))
+                items.append(item("review", k, text, f"campaign wait {' '.join(live)}", mail=True))
             else:
                 items.append(item("review", k, text, f"campaign set {k} status=review"))
         elif doing.get(k, ("",))[0] == "lead":
