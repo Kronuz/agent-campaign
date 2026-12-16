@@ -258,7 +258,7 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
   and CI are green. A converge item opens at the budget-th review round on a lens ending CHANGES or
   REJECT (`round_budget`, default 3; a budget-th APPROVE lands), at `evidence_budget` evidence rounds
   (default 6) since the last decision, or when status's treadmill fires. While it is open the tool
-  refuses the quest's `job submit --for`, `verify`, `job rerun` at a new head and `accept`, until the
+  refuses the quest's `job submit --for`, `verify` and `job rerun` at a new head, until the
   lead records one choice with `campaign converge ID`: `--ruling TEXT` (the design that ends the
   class; jobs run again at once, while `accept ID design` and `land` wait for a design-lens APPROVE
   reviewed after it, which resets the count), `--split NEWID --criteria
@@ -269,7 +269,8 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
   lands. An item that opens again after a decision is a repeat: before any choice, a fresh agent on
   the strongest model reads the whole history and commits `reviews/ID-architecture.md`
   (`templates/architecture.md`, with a Verdict line), which the decision cites. The gate stops code
-  rounds, not evidence: `--for` jobs at the head the item opened at, and at its mutants, still run.
+  rounds, not evidence: `--for` jobs at the head the item opened at (its newest evidence round's
+  commit), and `--fails-without` jobs at that head's mutants, still run.
   Rounds are counted from the review file's git history, so a rewritten file still counts each
   reviewed `Commit:`. At planning, a high-risk quest with more than about 8 criteria is split.
 - **A design is reviewed once,** with one text fix round; the reviewer's probes, run as jobs, settle

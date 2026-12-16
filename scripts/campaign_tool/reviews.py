@@ -371,7 +371,8 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
     opened: the budget-th review round on a lens ended CHANGES or REJECT (opened at that review's newest
     revision), `evidence_budget` evidence rounds ran since the last decision or status's treadmill fired
     (opened at the newest evidence round's start), or, with RULING, a recorded ruling still lacks a design
-    APPROVE committed after it (opened at the ruling; `ruling_waits`)."""
+    APPROVE committed after it (opened at the ruling; `ruling_waits`), named beside any cause the gate
+    refuses jobs for."""
     from .status import rounds, treadmill  # noqa: PLC0415  (status imports this module)
 
     p = c.quests[pid]
@@ -382,9 +383,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
     ebudget = int(c.state.get("evidence_budget", EVIDENCE_BUDGET))
     since = float(conv.get("at", 0))
     why, at = "", since
-    if ruling and ruling_waits(c, pid):
-        why = f"{RULING_WAITS} (jobs run; `accept {pid} design` and land wait for it)"
-    for lens in p["lenses"] if not why else ():
+    for lens in p["lenses"]:
         said = review_history(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
         if len(said) >= budget and said[-1] in ("CHANGES", "REJECT"):
             why = f"{len(said)} {lens} review rounds, the last {said[-1]}"
@@ -400,6 +399,10 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
         elif treadmill(c, pid, recent, time.time()):
             why = "its evidence rounds are barren (status shows the counts)"
         at = max([since, *(min(float(j["spec"].get("submitted") or 0) for j in g) for g in groups)])
+    if ruling and ruling_waits(c, pid):
+        held = f"`accept {pid} design` and land wait for it"
+        gate = f", and {why} (new rounds refused)" if why else ""
+        why, at = f"{RULING_WAITS} ({'' if gate else 'jobs run; '}{held}){gate}", since
     if not why:
         return "", 0.0
     text = (
@@ -420,9 +423,19 @@ def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
     return converge_item(c, pid, jobs)[0]
 
 
-def opened_head(c: Campaign, pid: str, at: float) -> str:
-    """The quest branch's head when its converge item opened at AT: its newest first-parent commit dated
+def opened_head(c: Campaign, pid: str, at: float, jobs: list[Json]) -> str:
+    """The quest branch's head when its converge item opened at AT: the commit of the newest evidence round
+    since the last decision that started by AT, else (no such round) its newest first-parent commit dated
     before AT's second (one in that second is taken as after); "" without one."""
+    from .status import rounds  # noqa: PLC0415  (status imports this module)
+
+    since = float(c.state.get("converge", {}).get(pid, {}).get("at", 0))
+    starts = {
+        k: min(float(j["spec"].get("submitted") or 0) for j in g) for k, g in rounds(proving(c, pid, jobs)).items()
+    }
+    named = [(t, k) for k, t in starts.items() if k != "unversioned" and since < t <= at]
+    if named:
+        return max(named)[1]
     p = c.quests[pid]
     repo = c.repo(p)
     tip = rev(repo, p["branch"]) if p.get("branch") else ""
@@ -439,7 +452,9 @@ def architecture_review(c: Campaign, pid: str) -> str:
     rel = str(review_path(c, pid, "architecture").relative_to(c.home))
     for line in git(c.home, "log", "--format=%H %ct", "--", rel, check=False).splitlines():
         h, when = line.split()
-        if int(when) >= int(at) and re.search(r"(?m)^\W*Verdict:", git(c.home, "show", f"{h}:{rel}", check=False)):
+        if int(when) >= int(at) and re.search(
+            r"(?m)^\W*Verdict:[ \t]*[^<\s]", git(c.home, "show", f"{h}:{rel}", check=False)
+        ):
             return h
     die(
         f"converge {pid} opened again after a decision: a fresh architect on the strongest model commits {rel} "
@@ -447,23 +462,26 @@ def architecture_review(c: Campaign, pid: str) -> str:
     )
 
 
-def converge_gate(c: Campaign, pid: str, commit: str, jobs: list[Json] | None = None) -> None:
+def converge_gate(
+    c: Campaign, pid: str, commit: str, jobs: list[Json] | None = None, *, fails_without: bool = False
+) -> None:
     """Refuses a new round of a quest with an open converge item: evidence, a verification or a rerun at
-    COMMIT, unless COMMIT already has its round, is the head the item opened at, or is a mutant of that
-    head (its first parent, on neither the quest branch nor a task's). A recorded ruling waiting for its
-    design APPROVE refuses none (`ruling_waits`)."""
+    COMMIT, unless COMMIT already has its round (a plain job's: a fails-without job gives it none), is the
+    head the item opened at, or, for a FAILS_WITHOUT job only, is a mutant of that head (its first parent,
+    on neither the quest branch nor a task's). A recorded ruling waiting for its design APPROVE refuses
+    none (`ruling_waits`)."""
     jobs = all_jobs() if jobs is None else jobs
-    if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
+    if any(j["spec"].get("commit") == commit and not j["spec"].get("fails_without") for j in proving(c, pid, jobs)):
         return
     text, at = converge_item(c, pid, jobs, ruling=False)  # a ruling's wait holds accept and land only
     if not text:
         return
     p = c.quests[pid]
     repo = c.repo(p)
-    head = opened_head(c, pid, at)
+    head = opened_head(c, pid, at, jobs)
     if head and commit == head:
         return
-    up = git(repo, "rev-parse", "--verify", "-q", f"{commit}^1", check=False) if commit else ""
+    up = git(repo, "rev-parse", "--verify", "-q", f"{commit}^1", check=False) if commit and fails_without else ""
     lines = [p["branch"], *(t.get("branch", "") for t in p.get("tasks", {}).values())]
     if head and up == head and not any(b and ancestor(repo, commit, b) for b in lines):
         return

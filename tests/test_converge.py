@@ -602,3 +602,110 @@ class Converge(CampaignCase):
         self.assertEqual(self.open_item(), "")
         self.assertNotIn(waits, self.run_cli(self.home, "land", "feat").text)
         self.ok(self.home, "accept", "feat", "design")
+
+    def new_code(self, wt: Path, on: str) -> str:
+        """A commit off every branch whose first parent is ON, with new code (not a revert)."""
+        (wt / "app.py").write_text("print('new fix, written after the item opened')\n")
+        self.git(wt, "add", "app.py")
+        tree = self.git(wt, "write-tree")
+        self.git(wt, "checkout", "-q", "HEAD", "--", "app.py")
+        return self.git(wt, "commit-tree", tree, "-p", on, "-m", "new code")
+
+    def opened_on_head(self) -> tuple[Path, str]:
+        """A quest whose correctness review item opened at a head committed before it."""
+        wt = self.quest_with_criteria()
+        with self.dated(int(time.time()) - 60):
+            head = self.commit(wt, {"app.py": "print('written')\n"})
+        self.rounds(["CHANGES"] * 3)
+        self.assertIn("converge feat:", self.open_item())
+        return wt, head
+
+    def test_f1_a_plain_job_at_new_code_on_the_opened_head_is_refused(self) -> None:
+        wt, head = self.opened_on_head()
+        fix = self.new_code(wt, head)
+        self.fails(wt, *self.submit_for(fix), match="converge feat:")
+        self.ok(wt, *self.submit_for(fix, "--fails-without"))  # a mutant's shape: only a fails-without runs
+
+    def test_f1_a_fails_without_job_gives_its_commit_no_round(self) -> None:
+        wt, head = self.opened_on_head()
+        fix = self.new_code(wt, head)
+        self.ok(wt, *self.submit_for(fix, "--fails-without"))
+        self.git(wt, "merge", "-q", "--ff-only", fix)  # the quest branch moves onto it
+        self.fails(wt, *self.submit_for(fix), match="converge feat:")
+        self.fails(self.home, "verify", "feat", match="converge feat:")
+
+    def test_f1_a_rerun_keeps_its_job_s_kind_at_a_mutant(self) -> None:
+        wt, head = self.opened_on_head()
+        mutant = self.mutant(wt, head)
+        proof = self.submit(wt, *self.submit_for(mutant, "--fails-without")[2:])
+        plain = self.submit(wt, *self.submit_for(head)[2:])
+        self.run_cli(self.home, "wait", proof, plain)  # `true` fails as a fails-without proof: ended is enough
+        self.fails(wt, "job", "rerun", plain, "--commit", mutant, match="converge feat:")
+        self.ok(wt, "job", "rerun", proof, "--commit", mutant)
+
+    def test_f2_extend_records_the_architecture_commit_not_plan_ids(self) -> None:
+        self.quest_with_criteria()
+        plan = self.home / ".campaign/demo/PLAN.md"
+        table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
+        plan.write_text(plan.read_text().replace(table, f"{table}| D9 | 2026-12-14 | more rounds | owner | close |\n"))
+        self.git(self.home, "add", ".")
+        self.git(self.home, "commit", "-qm", "plan")
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--extend", "1", "--reason", "D9")
+        self.assertNotIn("architecture", self.state()["converge"]["feat"]["decisions"][0])
+        self.rounds(["CHANGES"], start=3)
+        self.assertIn("A repeat", self.open_item())
+        cited = self.architecture("# Architecture\n\nVerdict: split\n")
+        self.ok(self.home, "converge", "feat", "--extend", "1", "--reason", "D9")
+        self.assertEqual(self.state()["converge"]["feat"]["decisions"][-1]["architecture"], cited)
+
+    def evidence_opened(self, head_date: int) -> tuple[Path, str]:
+        """A quest whose item opened at its second evidence round, that round's head dated HEAD_DATE."""
+        wt = self.quest_with_criteria()
+        self.ok(self.home, "config", "evidence_budget=2")
+        with self.dated(int(time.time()) - 60):
+            self.commit(wt, {"app.py": "print(0)\n"})
+        self.ok(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true")
+        with self.dated(head_date):
+            head = self.commit(wt, {"app.py": "print(1)\n"})
+        self.ok(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true")
+        self.assertIn("2 evidence rounds", self.open_item())
+        return wt, head
+
+    def test_f3_a_round_s_head_dated_after_its_round_is_the_opened_head(self) -> None:
+        # a head committed in its round's second, or on a clock ahead, is still the round's own commit
+        wt, head = self.evidence_opened(int(time.time()) + 3600)
+        self.ok(wt, *self.submit_for(self.mutant(wt, head), "--fails-without"))
+
+    def test_n4_a_commit_dated_before_the_opening_is_still_after_it(self) -> None:
+        wt, _ = self.evidence_opened(int(time.time()) - 30)
+        with self.dated(int(time.time()) - 3600):  # a back-dated commit made after the item opened
+            later = self.commit(wt, {"app.py": "print('later')\n"})
+        self.fails(wt, *self.submit_for(later), match="converge feat:")
+
+    def test_n1_a_placeholder_verdict_is_no_verdict(self) -> None:
+        self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        template = (Path(__file__).resolve().parent.parent / "templates/architecture.md").read_text()
+        self.assertIn("Verdict: <", template)
+        self.architecture(template)
+        self.undecidable()
+        cited = self.architecture(template.replace("Verdict: <", "Verdict: revert round 95 <"))
+        self.ok(self.home, "converge", "feat", "--ruling", "revert round 95")
+        self.assertEqual(self.state()["converge"]["feat"]["decisions"][-1]["architecture"], cited)
+
+    def test_n2_status_names_the_gate_s_cause_beside_a_waiting_ruling(self) -> None:
+        wt = self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        self.ok(self.home, "config", "evidence_budget=2")
+        for n in range(2):
+            self.commit(wt, {"app.py": f"print({n})\n"})
+            self.ok(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true")
+        item = self.open_item()
+        self.assertIn("waits for a design-lens APPROVE", item)
+        self.assertIn("2 evidence rounds since its last decision (new rounds refused)", item)
+        self.assertNotIn("jobs run", item)
+        self.commit(wt, {"app.py": "print(9)\n"})
+        self.fails(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true", match="2 evidence rounds")

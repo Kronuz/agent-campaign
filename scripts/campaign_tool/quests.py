@@ -642,7 +642,7 @@ def cmd_converge(a: argparse.Namespace) -> int:
         p = c.quest(a.id)
         if not (why := converge_open(c, a.id)):
             die(f"{a.id} has no open converge item")
-        cited = architecture_review(c, a.id)  # a repeat cites its architecture review
+        architecture = architecture_review(c, a.id)  # a repeat cites its architecture review
         files = [f"{c.meta}/quests/{a.id}.md"]
         if a.ruling is not None and "design" not in p["lenses"]:
             p["lenses"].append("design")
@@ -658,8 +658,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             if a.extend < 1:
                 die("--extend N: N rounds, at least 1")
             rows = plan_decision_rows(c.home / c.meta / "PLAN.md") if (c.home / c.meta / "PLAN.md").exists() else {}
-            cited = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
-            if not cited:
+            owners = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
+            if not owners:
                 die("--extend needs --reason citing the owner's decision id in PLAN.md's Decisions table")
             conv["extend"] = a.extend  # the review budget only; evidence keeps `evidence_budget`
             what = f"extended by {a.extend} rounds: {a.reason}"
@@ -684,7 +684,7 @@ def cmd_converge(a: argparse.Namespace) -> int:
             files.append(f"{c.meta}/quests/{a.split}.md")
             what = f"split {', '.join(csv(a.criteria))} into {a.split}"
         held = c.state.setdefault("converge", {})
-        row = {"at": stamp(), "what": what, "was": why} | ({"architecture": cited} if cited else {})
+        row = {"at": stamp(), "what": what, "was": why} | ({"architecture": architecture} if architecture else {})
         decisions = [*held.get(a.id, {}).get("decisions", []), row]
         held[a.id] = conv | {"decisions": decisions}
         brief = c.home / files[0]
