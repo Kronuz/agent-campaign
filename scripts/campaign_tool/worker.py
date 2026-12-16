@@ -58,7 +58,7 @@ from .evidence import (
     own_quest,
     ran_at,
 )
-from .jobs import ALL, _jobs, all_jobs, askers, claim, finish, guards, job_dirs, load_job, slot_of, touches
+from .jobs import _jobs, all_jobs, askers, claim, finish, guards, load_job, slot_of
 from .journals import journal_text
 from .repo import ancestor, code_tree, same_repo
 from .reuse import placed_at, replaces, what_stem
@@ -584,37 +584,21 @@ def phases(jobs: list[Json]) -> list[Json]:
 
 
 def slot_dependents(jobs: list[Json]) -> set[str]:
-    """The queued jobs at the code of a build they run `--after` that is the latest build of a directory
-    both name in their slot (ALL: of every directory): the jobs the backstop guards (`guards`), which a
-    job at other code writing that directory between would end 125. `queue_order` ties them first."""
+    """The queued jobs at the code of their slot's latest build, `--after` it: the jobs the backstop
+    guards (`guards`), which a job at other code between would end 125. `queue_order` ties them first."""
     by_id = {j["id"]: j for j in jobs}
     queued = [j for j in jobs if j["state"].get("state") == "queued" and slot_of(j["spec"])]
     builds = {b["id"]: b for j in queued for b in guards(j["spec"], by_id) if b["state"].get("state") == "done"}
-
-    def started(b: Json) -> float:
-        return float(b["state"].get("started") or 0)
-
-    def latest(b: Json, dirs: Collection[str]) -> bool:
-        """Whether no build of B's slot writing one of DIRS started after B."""
+    latest: dict[str, Json] = {}
+    for b in builds.values():
         slot = slot_of(b["spec"])
-        return not any(
-            slot_of(x["spec"]) == slot and started(x) > started(b) and touches(job_dirs(x["spec"]).writes, dirs)
-            for x in builds.values()
-        )
-
-    def first(j: Json) -> bool:
-        mine = job_dirs(j["spec"])
-        for g in guards(j["spec"], by_id):
-            if g["id"] in builds:
-                writes = job_dirs(g["spec"]).writes
-                names = mine.writes | mine.reads
-                if any(
-                    latest(g, {d}) for d in (names if ALL in writes else writes if ALL in names else writes & names)
-                ):
-                    return True
-        return False
-
-    return {j["id"] for j in queued if first(j)}
+        if float(b["state"].get("started") or 0) >= float(latest.get(slot, b)["state"].get("started") or 0):
+            latest[slot] = b
+    return {
+        j["id"]
+        for j in queued
+        if (b := latest.get(slot_of(j["spec"]))) is not None and b["id"] in {g["id"] for g in guards(j["spec"], by_id)}
+    }
 
 
 def plan(
