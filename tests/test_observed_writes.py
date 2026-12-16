@@ -116,21 +116,34 @@ class Observed(CampaignCase):
     # A2: a job predicted ALL that writes nothing moves no chain
 
     def test_a2_a_job_predicted_all_that_writes_nothing_leaves_the_chain_running(self) -> None:
-        """U at C2 names no directory (ALL by its text) and writes none: B's dependent at C, and a plain
-        reader of build at C, run on B's outputs after it."""
+        """U at C2 names no directory (ALL by its text) and writes none: its line keeps only the slot
+        outside its build directories, and B's dependent at C, and a plain reader of build at C, run on
+        B's outputs after it."""
         b = self.built(self.c, "build")
         go, blocker = self.gate("go")
         dependent = self.run_in(self.c, read(), "--after", f"{b},{blocker}")
         u = self.run_in(self.c2, "true opaque", "--sync")
         self.assertEqual(self.predicted("true opaque"), {"*"})
         self.passed(u)
-        self.assertEqual(self.line(u), (set(), set()))
+        self.assertEqual(self.line(u), ({"."}, set()))  # the rest of the slot, which no walk sees
         go.touch()
         self.run_cli(self.home, "wait", blocker, dependent, "--timeout", "90", timeout=120)
         self.passed(dependent)
         plain = self.run_in(self.c, f"{read()}; true plain", "--sync")
         self.passed(plain)
         self.assertEqual(self.ran(), [dependent, plain])
+
+    def test_a2_a_chain_naming_no_directory_is_still_moved_by_a_job_that_may_write_all(self) -> None:
+        """The walk sees only build directories: B at C writes out.txt at the slot's root, naming none, and
+        U at C2, which may write ALL, still ends B's dependent 125."""
+        b = self.run_in(self.c, "git rev-parse HEAD > out.txt; true nameless", "--sync")
+        self.passed(b)
+        go, blocker = self.gate("go")
+        dependent = self.run_in(self.c, 'test "$(cat out.txt)" = "$JOB_COMMIT"', "--after", f"{b},{blocker}")
+        u = self.run_in(self.c2, "true opaque", "--sync")
+        go.touch()
+        self.run_cli(self.home, "wait", blocker, dependent, "--timeout", "90", timeout=120)
+        self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {u} at {self.c2[:12]} ran since")
 
     # A3: what a fingerprint must see, and what it must leave when no end comes
 

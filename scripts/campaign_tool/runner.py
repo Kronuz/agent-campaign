@@ -51,6 +51,7 @@ from .core import (
     write_json,
 )
 from .jobs import (
+    ALL,
     FAILS_WITHOUT,
     Dirs,
     Line,
@@ -514,6 +515,9 @@ UNBUILT_REMEDY = (
 
 
 OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: every reader's other code
+# the slot outside its build directories, which the walk does not see: a job predicted to write ALL may have
+# written there, so its line moves the chains naming no directory (they read ALL), and no other
+REST = "."
 # a slot's (fingerprints at its last job's end, the running job's predicted directories) while its runner holds it
 _watched: dict[str, tuple[dict[str, str], Dirs | None]] = {}
 
@@ -586,9 +590,9 @@ def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
 
 def observe(spec: Json, jid: str) -> None:
     """At job JID's end (any exit), under its slot's lock: walks the slot's build directories again and
-    rewrites JID's ALL line (`restamp`) with those it changed and those it builds, keeping its reads; a
-    job without a line that changed one (its prepare remade the slot) gets a line at no code. Stores
-    the fingerprints for the next job's start (`watch`)."""
+    rewrites JID's ALL line (`restamp`) with those it changed, those it builds and REST when it may write
+    ALL, keeping its reads; a job without a line that changed one (its prepare remade the slot) gets a
+    line at no code. Stores the fingerprints for the next job's start (`watch`)."""
     slot = spec["slot"]
     if slot not in _watched:
         return
@@ -596,7 +600,7 @@ def observe(spec: Json, jid: str) -> None:
     now = fingerprints(jobs_dir() / "slots" / slot)
     wrote = changed(start, now)
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
-        writes = wrote | dirs.builds
+        writes = wrote | dirs.builds | ({REST} if ALL in dirs.writes else set())
         write_stamp(
             slot,
             jid,

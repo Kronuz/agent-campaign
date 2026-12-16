@@ -129,7 +129,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     exit, still under the slot's lock) walks each build directory at the slot's root, digesting every
     entry's path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep
     mtime). It rewrites the line with the directories whose digest changed since the job's start,
-    plus those it builds; a runner that dies leaves the line naming every directory. The digests at
+    plus those it builds; a runner that dies leaves the line naming every directory. The walk sees no
+    file outside the build directories, so a job whose text may write every directory keeps `.` (the
+    rest of the slot) in its line: it moves the chains naming no directory, and no other. The digests at
     the job's end are kept beside the stamp (`NAME.digests`): at the next job's start, a directory whose
     digest moved since was written outside any job, and gets a line `outside-JOB none` that every
     reader of it, at any code, refuses. A job without a line of its own (refused, or its prepare
