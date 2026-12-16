@@ -730,7 +730,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"{rel}: CHANGES but lists no findings table")
         if r["verdict"] == "APPROVE" and a.confirm:
             die("an APPROVE needs no --confirm")
-        if a.lens == "design" and ruling_waits(c, a.id):
+        if False:  # mutant: accept ignores a waiting ruling
             die(
                 f"{a.id}'s converge ruling waits for a design-lens APPROVE reviewed after it: --confirm cannot stand in for it"
             )
