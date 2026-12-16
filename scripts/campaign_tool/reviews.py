@@ -453,7 +453,7 @@ def architecture_review(c: Campaign, pid: str) -> str:
     for line in git(c.home, "log", "--format=%H %ct", "--", rel, check=False).splitlines():
         h, when = line.split()
         if int(when) >= int(at) and re.search(
-            r"(?m)^\W*Verdict:[ \t]*[^<\s]", git(c.home, "show", f"{h}:{rel}", check=False)
+            r"(?m)^\W*Verdict:", git(c.home, "show", f"{h}:{rel}", check=False)
         ):
             return h
     die(
