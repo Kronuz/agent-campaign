@@ -600,7 +600,7 @@ def observe(spec: Json, jid: str) -> None:
     now = fingerprints(jobs_dir() / "slots" / slot)
     wrote = changed(start, now)
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
-        writes = wrote | dirs.builds | ({REST} if ALL in dirs.writes else set())
+        writes = dirs.writes  # mutant: the prediction, not the end walk
         write_stamp(
             slot,
             jid,
