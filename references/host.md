@@ -134,14 +134,17 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     an unquoted glob or brace; a comment, a backtick or a nested substitution leaves the text unparsed.
   - Only a `--build` vouches for D as built at its code, and only when its whole text is simple
     commands joined by `&&` (one outer `sh -c` unwrapped, a redirection to a file allowed) in which
-    `cmake --build D`, `ninja -C D` or `make -C D` is followed only by `-jN`, `-kN`, `--parallel N`,
-    `--config C` and the target `all`, and is preceded only by configures, mkdir and build verbs; any
-    other program stops the grammar there, any other operator vouches for none, and submit says so. A
-    build verb anywhere else (the command, a `--build` outside that grammar, after a `cd`) writes D,
-    vouching for none, and is no read of D; a configure (`cmake -B D`) writes D too.
+    `cmake --build D`, `ninja -C D` or `make -C D` is followed only by the words below, and is
+    preceded only by configures, mkdir and build verbs; any other program stops the grammar there,
+    any other operator vouches for none, and submit says so. A build verb anywhere else (the
+    command, a `--build` outside that grammar, after a `cd`) writes D, vouching for none, and is no
+    read of D; a configure (`cmake -B D`) writes D too.
   - The vouching shape: `--build 'cmake -S . -B build -G Ninja && cmake --build build'` (or ending
-    `ninja -C build`, `make -C build`). Only the target `all` vouches, and only for a directory under
-    the slot's root.
+    `ninja -C build`, `make -C build`). D is a top-level directory of the slot named `build`,
+    `build-*` or `build_*` (`./build/` too, not a file name such as `build-asan.log`); `.scratch/build`
+    and `build/sub` vouch for nothing. The words after D are each optional: `-jN`, `-kN`,
+    `--parallel N`, `--config C` and the target `all` or `--target all`. `cmake --build build -j8`
+    vouches; `cmake --build build -- -k 0` and `--target foo` do not.
   - A job is silent about a directory it does not name only when every program it runs is one the
     tool knows (the build verbs, a configure, ctest with only its options that run tests, mkdir, the
     coreutils that write no file, a binary run from a build directory by a path without `..`); any
