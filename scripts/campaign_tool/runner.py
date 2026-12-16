@@ -540,7 +540,7 @@ def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str
                 why = f"is stamped at {at}"
             elif not built_ok(writer):
                 why = f"was last built at {at}, which did not pass"
-            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
+            elif (moved := next(iter(since), None)) is not None:
                 why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
             elif not (jobs_dir() / "slots" / slot / d).is_dir():
                 why = f"is gone (last built at {at})"
