@@ -123,11 +123,23 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
   `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file): a line is `JOB
   CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
-  none (a slot stamped before directories reads so too). The directories come from the job's
-  `--build` and command (`jobs.job_dirs`):
+  none (a slot stamped before directories reads so too). What a job reads and builds comes from its
+  `--build` and command (`jobs.job_dirs`); what it writes is observed:
+  - The runner writes the job's line `JOB CODE` (every directory) before it runs, and at its end (any
+    exit, still under the slot's lock) walks each build directory at the slot's root, digesting every
+    entry's path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep
+    mtime). It rewrites the line with the directories whose digest changed since the job's start,
+    plus those it builds; a runner that dies leaves the line naming every directory. The digests at
+    the job's end are kept beside the stamp (`NAME.digests`): at the next job's start, a directory whose
+    digest moved since was written outside any job, and gets a line `outside-JOB none` that every
+    reader of it, at any code, refuses. A job without a line of its own (refused, or its prepare
+    failed) that changed a directory gets such a line too. A reader that leaves files in D writes D
+    (ctest its `Testing/` logs), so a same-code reader outside a chain moves that chain.
+  - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
+    job runs on (`guards`); the stamp holds only what the job wrote.
   - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
-    code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the forms
-    under "Forms it accepts but does not constrain" below pass it and break a stamp.
+    code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the first
+    three forms under "Forms it accepts but does not constrain" below pass it and break a stamp.
   - The recogniser fails closed: what it does not fully understand vouches for nothing in a `--build`
     and may write every directory in a command. It takes operators only from unquoted text, and does
     not understand a word holding `#`, a backslash, an expansion other than a double-quoted `$PWD`, or
@@ -162,7 +174,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
     that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
     `--after` a job that makes it at its code.
-  - Forms it accepts but does not constrain, each breaking a stamp:
+  - Forms it accepts but does not constrain: the first three break a stamp; the last four mislead
+    only the prediction, as the end walk records what they wrote:
     - `sh -c` and `dash -c` text is read by bash's rules: under dash, `ninja -C D &>f` runs the build in
       the background, so the job passes at once and vouches D whatever the build does.
     - A program before the build verb is checked by name only: `make -C D -t && make -C D` touches every
