@@ -584,7 +584,6 @@ def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
     """Adds to SLOT's stamp a line `outside-JID` at no code (OUTSIDE) writing DIRS that still exist, when
     there are any: writes job JID's runner saw that no job's line holds, so every reader of them at any
     code refuses (a removed one's reader refuses as gone, `unbuilt`)."""
-    dirs = frozenset(d for d in dirs if (jobs_dir() / "slots" / slot / d).is_dir())
     if dirs:
         write_stamp(
             slot,
@@ -607,7 +606,7 @@ def observe(spec: Json, jid: str) -> None:
     now = fingerprints(jobs_dir() / "slots" / slot)
     wrote = changed(start, now)
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
-        writes = wrote | (dirs.writes - {ALL}) | ({REST} if ALL in dirs.writes else set())
+        writes = wrote | dirs.builds | ({REST} if ALL in dirs.writes else set())
         write_stamp(
             slot,
             jid,
