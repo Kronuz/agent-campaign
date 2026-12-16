@@ -746,6 +746,7 @@ def shell_dirs(text: str, cwd: str | None = "") -> Shell:
             d = build_dir(to, cwd)
             cwd = d if d else "" if cwd is not None and os.path.normpath(os.path.join(cwd, to)) == "." else None
             entered = True
+            out.names.add("@" + d) if d else None  # MUTANT: a cd into D in a text that builds builds D
         elif inline:
             inner = shell_dirs(words[2], cwd)
             for mine, theirs in zip(out[:4], inner[:4]):
@@ -779,6 +780,10 @@ def shell_dirs(text: str, cwd: str | None = "") -> Shell:
                 elif op != "&&" and entered:
                     cwd = None
     simple()
+    gone = {x for x in out.names if x.startswith("@")}
+    out.names.difference_update(gone)
+    if out.builds or unknown:
+        out.builds.update(x[1:] for x in gone)
     return out._replace(unknown=unknown)
 
 
