@@ -574,7 +574,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
         found[name] = h.hexdigest()
         if not owed:
             seen.add(name)
-    return found, frozenset(x.name for x in tops) - seen
+    return found, frozenset(x.name for x in tops if x.is_symlink() and x.is_dir()) | (set(found) - seen)
 
 
 def changed(before: Mapping[str, str], after: Mapping[str, str]) -> frozenset[str]:
