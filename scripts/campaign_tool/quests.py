@@ -658,8 +658,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             if a.extend < 1:
                 die("--extend N: N rounds, at least 1")
             rows = plan_decision_rows(c.home / c.meta / "PLAN.md") if (c.home / c.meta / "PLAN.md").exists() else {}
-            owners = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
-            if not owners:
+            architecture = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
+            if not architecture:
                 die("--extend needs --reason citing the owner's decision id in PLAN.md's Decisions table")
             conv["extend"] = a.extend  # the review budget only; evidence keeps `evidence_budget`
             what = f"extended by {a.extend} rounds: {a.reason}"
