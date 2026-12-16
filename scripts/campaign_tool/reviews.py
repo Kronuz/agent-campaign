@@ -308,7 +308,7 @@ def read_review(text: str) -> Json:
         "not_run": section(text, "Not run"),
     }
     jids = JOB_ID.findall(pending.group(1)) if pending else []
-    return {**out, **settle(jids)} if jids else out
+    return out
 
 
 PENDING = re.compile(r"\**APPROVE\**\s+pending\b(.*)", re.I)  # `APPROVE pending J1 J2`
