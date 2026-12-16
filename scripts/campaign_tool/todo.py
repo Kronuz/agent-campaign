@@ -166,7 +166,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if not missing:
             items.append(item("land", k, f"land {k}: nothing keeps it from landing", f"campaign land {k}"))
         elif p["status"] == "active" and not hold and p["lenses"] and round_at_head(c, k, p, jobs):
-            live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
+            live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if False]
             probes = [f"{lens}: {x}" for lens in p["lenses"] if (x := required_probes(c, k, lens))]
             text = f"review {k}: its journal says {state}; then launch its {' and '.join(p['lenses'])} review"
             text += f"; required probes, the last round's Not run: {'; '.join(probes)}" if probes else ""
