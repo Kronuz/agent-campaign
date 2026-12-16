@@ -125,6 +125,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
   none (a slot stamped before directories reads so too). The directories come from the job's
   `--build` and command (`jobs.job_dirs`):
+  - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
+    code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the forms
+    under "Forms it accepts but does not constrain" below pass it and break a stamp.
   - The recogniser fails closed: what it does not fully understand vouches for nothing in a `--build`
     and may write every directory in a command. It takes operators only from unquoted text, and does
     not understand a word holding `#`, a backslash, an expansion other than a double-quoted `$PWD`, or
@@ -136,6 +139,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     other program stops the grammar there, any other operator vouches for none, and submit says so. A
     build verb anywhere else (the command, a `--build` outside that grammar, after a `cd`) writes D,
     vouching for none, and is no read of D; a configure (`cmake -B D`) writes D too.
+  - The vouching shape: `--build 'cmake -S . -B build -G Ninja && cmake --build build'` (or ending
+    `ninja -C build`, `make -C build`). Only the target `all` vouches, and only for a directory under
+    the slot's root.
   - A job is silent about a directory it does not name only when every program it runs is one the
     tool knows (the build verbs, a configure, ctest with only its options that run tests, mkdir, the
     coreutils that write no file, a binary run from a build directory by a path without `..`); any
@@ -153,6 +159,21 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
     that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
     `--after` a job that makes it at its code.
+  - Forms it accepts but does not constrain, each breaking a stamp:
+    - `sh -c` and `dash -c` text is read by bash's rules: under dash, `ninja -C D &>f` runs the build in
+      the background, so the job passes at once and vouches D whatever the build does.
+    - A program before the build verb is checked by name only: `make -C D -t && make -C D` touches every
+      target and vouches stale objects, and `tools/ninja` or `./scripts/cmake` passes as the real one.
+    - A redirection's file is unchecked: `ninja -C D 2>D/build.ninja` empties the manifest, ninja finds
+      no work, and D is vouched with stale objects.
+    - A program is known by its basename: `./test`, `scripts/ctest` or `tools/echo` counts as known, so a
+      repository script may write any directory while the job stays silent.
+    - Assignments, `env` and `export`, `local`, `read`, `set`, `unset` pass as understood: `PATH=scripts
+      ctest ...` runs a repository script as ctest, and the job stays silent.
+    - A binary of D after `cd X` or `PWD=X` runs from `X/D`, yet counts as D's own, so the job stays
+      silent about what it writes.
+    - A heredoc body is lexed as shell text: a quote in one body pairs with one in a later body, so the
+      command between them reads as a quoted argument of a known program.
   - A job that reads a directory it does not write runs only when the last job that built that
     directory by name did so at its code (or at code differing only in docs and `.campaign/` files)
     and passed, no job that may write it (naming no directory) ran since at other code, and the
