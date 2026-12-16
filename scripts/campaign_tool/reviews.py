@@ -471,7 +471,7 @@ def converge_gate(
     on neither the quest branch nor a task's). A recorded ruling waiting for its design APPROVE refuses
     none (`ruling_waits`)."""
     jobs = all_jobs() if jobs is None else jobs
-    if any(j["spec"].get("commit") == commit and not j["spec"].get("fails_without") for j in proving(c, pid, jobs)):
+    if any(j["spec"].get("commit") == commit for j in proving(c, pid, jobs)):
         return
     text, at = converge_item(c, pid, jobs, ruling=False)  # a ruling's wait holds accept and land only
     if not text:
