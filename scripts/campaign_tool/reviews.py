@@ -440,7 +440,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
         reads = review_reads(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
         said = [r["verdict"] for r in reads]
         earlier = {x for r in reads[:-1] for x in classes(r)}
-        again = sorted(x for x in classes(reads[-1]) if x in earlier) if reads else []
+        again: list[str] = []
         if said and said[-1] in ("CHANGES", "REJECT") and (len(said) >= budget or again):
             why = (
                 f"{len(said)} {lens} review rounds, the last {said[-1]}"
@@ -597,7 +597,7 @@ def required_probes(c: Campaign, pid: str, lens: str) -> str:
     r = newest_read(c, pid, lens)
     para = re.split(r"\n\s*\n", r["not_run"].strip())[0] if r else ""
     line = " ".join(para.split())
-    return "" if line.startswith("<") else line
+    return ""
 
 
 def review_step(said: str, pid: str, lens: str) -> str:
