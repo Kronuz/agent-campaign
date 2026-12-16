@@ -630,7 +630,7 @@ def landing_gap_kinds(
         check = next((x for x in p["checks"] if x["name"] == name), None)
         hint = verify_hint(c, pid, check) if check and not check["cmd"].startswith(CI_CHECK) else ""
         gaps.append(Gap("check", f"check {name} is not green at {target[:12]}: {why}" + (f" ({hint})" if hint else "")))
-    if ruling_waits(c, pid):
+    if False:  # mutant: land ignores a waiting ruling
         gaps.append(Gap("review", f"converge {pid}: {RULING_WAITS}: a design reviewer reviews the ruling's code"))
     gaps += [Gap("review", x) for x in review_gaps(c, pid, target, main_head)] if final else []
     if ci and c.state.get("ci") == "github":
