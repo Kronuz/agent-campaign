@@ -562,6 +562,10 @@ class ReviewAfterEvidence(CampaignCase):
         out = self.ok(self.home, "status").out
         self.assertIn(f"todo: review feat: review waits on 1 job: {jid}: `campaign wait {jid}`", out)
         self.assertNotIn("launch its correctness review", out)
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):  # status, not a to-do: it mails no one
+            self.assertFalse(tool.todo.mail_todo(tool.find_campaign(self.home), tool.all_jobs(), 0.0, "w"))
+        self.assertEqual(list((self.home / ".git" / "campaign-mail").rglob("msg-*.json")), [])
         self.go.touch()
         self.ok(self.home, "wait", jid, "--timeout", "60")
         self.assertIn("then launch its correctness review", self.ok(self.home, "status").out)
