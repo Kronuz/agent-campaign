@@ -38,6 +38,7 @@ from .mail import notify
 from .repo import has_ref, main_branch, main_checkout, merge_base, rev, same_repo, toplevel
 from .reuse import own_blobs
 from .reviews import (
+    architecture_review,
     blob_id,
     confirmations,
     converge_open,
@@ -50,6 +51,7 @@ from .reviews import (
     read_review,
     review_history,
     review_path,
+    ruling_waits,
 )
 from .state import (
     campaigns,
@@ -640,6 +642,7 @@ def cmd_converge(a: argparse.Namespace) -> int:
         p = c.quest(a.id)
         if not (why := converge_open(c, a.id)):
             die(f"{a.id} has no open converge item")
+        architecture = architecture_review(c, a.id)  # a repeat cites its architecture review
         files = [f"{c.meta}/quests/{a.id}.md"]
         if a.ruling is not None and "design" not in p["lenses"]:
             p["lenses"].append("design")
@@ -655,8 +658,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             if a.extend < 1:
                 die("--extend N: N rounds, at least 1")
             rows = plan_decision_rows(c.home / c.meta / "PLAN.md") if (c.home / c.meta / "PLAN.md").exists() else {}
-            cited = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
-            if not cited:
+            owners = [d for d in rows if re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", a.reason or "")]
+            if not owners:
                 die("--extend needs --reason citing the owner's decision id in PLAN.md's Decisions table")
             conv["extend"] = a.extend  # the review budget only; evidence keeps `evidence_budget`
             what = f"extended by {a.extend} rounds: {a.reason}"
@@ -681,7 +684,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             files.append(f"{c.meta}/quests/{a.split}.md")
             what = f"split {', '.join(csv(a.criteria))} into {a.split}"
         held = c.state.setdefault("converge", {})
-        decisions = [*held.get(a.id, {}).get("decisions", []), {"at": stamp(), "what": what, "was": why}]
+        row = {"at": stamp(), "what": what, "was": why} | ({"architecture": architecture} if architecture else {})
+        decisions = [*held.get(a.id, {}).get("decisions", []), row]
         held[a.id] = conv | {"decisions": decisions}
         brief = c.home / files[0]
         brief.write_text(note_decision(brief.read_text(), f"Lead, {stamp()[:10]} (converge): {what}."))
@@ -726,6 +730,10 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"{rel}: CHANGES but lists no findings table")
         if r["verdict"] == "APPROVE" and a.confirm:
             die("an APPROVE needs no --confirm")
+        if a.lens == "design" and ruling_waits(c, a.id):
+            die(
+                f"{a.id}'s converge ruling waits for a design-lens APPROVE reviewed after it: --confirm cannot stand in for it"
+            )
         deferred = deferrals(c, a.id, r["findings"], a.deferred) if a.deferred else {}
         seen: dict[str, str] = {}
         docs = c.state.get("tested_docs", [])
