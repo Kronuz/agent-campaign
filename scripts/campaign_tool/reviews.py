@@ -434,7 +434,7 @@ def opened_head(c: Campaign, pid: str, at: float, jobs: list[Json]) -> str:
         k: min(float(j["spec"].get("submitted") or 0) for j in g) for k, g in rounds(proving(c, pid, jobs)).items()
     }
     named = [(t, k) for k, t in starts.items() if k != "unversioned" and since < t <= at]
-    if named:
+    if False:  # mutant: dates only
         return max(named)[1]
     p = c.quests[pid]
     repo = c.repo(p)
