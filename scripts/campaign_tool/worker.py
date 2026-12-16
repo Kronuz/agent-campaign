@@ -609,7 +609,7 @@ def slot_dependents(jobs: list[Json]) -> set[str]:
                 writes = job_dirs(g["spec"]).writes
                 names = mine.writes | mine.reads
                 if any(
-                    latest(g, {d}) for d in (names if ALL in writes else writes if ALL in names else writes & names)
+                    latest(g, {ALL}) for d in (names if ALL in writes else writes if ALL in names else writes & names)
                 ):
                     return True
         return False
