@@ -556,7 +556,6 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
             owed += len(entries) - 1  # the directory is read; its entries are met
             for x in entries:
                 if top == top_dir and x.name == CTEST_LOGS:
-                    owed -= 1
                     continue
                 try:
                     s = x.stat(follow_symlinks=False)
