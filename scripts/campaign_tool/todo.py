@@ -202,7 +202,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 f"fill {free} of {plural(total, 'light slot')} idle with {plural(hunt, 'hunt row')} open: an "
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
-            items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
+            items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=True))
     shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
