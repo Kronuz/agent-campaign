@@ -648,7 +648,7 @@ CTEST_WORD = re.compile(  # ctest's words that run tests and build nothing (no -
 
 def build_dir(path: str) -> str:
     """PATH as a build directory of the checkout's root (`build`, `./build/`), or "" (a `..` in it too)."""
-    if not path or path.startswith(("/", "~", "$")) or ".." in path.split("/"):
+    if not path or path.startswith(("/", "~", "$")):
         return ""
     name = os.path.normpath(path)
     return name if DIR.fullmatch(name) and not FILE.search(name) else ""
@@ -798,7 +798,7 @@ def shell_dirs(text: str, moved: bool = False) -> Shell:
         skip = 2 if inline else configure[1] if configure else 0  # read below, or the configure's own -B D
         args = enumerate(zip(words, words[1:]), 1)
         out.names.update(x for i, (a, w) in args if i != skip for x in mentions(w, bare=a.startswith("-")))
-        ran = set() if ".." in words[0].split("/") else mentions(words[0], bare=False)  # a program run from D
+        ran = mentions(words[0], bare=False)  # a program run from D
         out.names.update(ran | (mentions(words[1]) if verb == "cd" and len(words) > 1 else set()))
         if inline:
             inner = shell_dirs(words[2], moved)
