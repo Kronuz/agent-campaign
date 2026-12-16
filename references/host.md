@@ -125,17 +125,22 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
   none (a slot stamped before directories reads so too). The directories come from the job's
   `--build` and command (`jobs.job_dirs`):
+  - The recogniser fails closed: what it does not fully understand vouches for nothing in a `--build`
+    and may write every directory in a command. It takes operators only from unquoted text, and does
+    not understand a word holding `#`, a backslash, an expansion other than a double-quoted `$PWD`, or
+    an unquoted glob or brace; a comment, a backtick or a nested substitution leaves the text unparsed.
   - Only a `--build` vouches for D as built at its code, and only when its whole text is simple
-    commands joined by `&&` (one outer `sh -c` unwrapped, a redirection to a file allowed), one of them
-    `cmake --build D`, `ninja -C D` or `make -C D` followed only by `-jN`, `--parallel`, `--target`,
-    `--config`, `-v`, `-k` or targets other than test, clean, install and help; any `;`, `||`, `|`,
-    `&`, parenthesis, brace, newline, heredoc, substitution or variable vouches for none, and submit
-    says so. A build verb anywhere else (the command, a `--build` outside that grammar, after a `cd`)
-    writes D, vouching for none, and is no read of D; a configure (`cmake -B D`) writes D too.
+    commands joined by `&&` (one outer `sh -c` unwrapped, a redirection to a file allowed) in which
+    `cmake --build D`, `ninja -C D` or `make -C D` is followed only by `-jN`, `-kN`, `--parallel N`,
+    `--config C` and the target `all`, and is preceded only by configures, mkdir and build verbs; any
+    other program stops the grammar there, any other operator vouches for none, and submit says so. A
+    build verb anywhere else (the command, a `--build` outside that grammar, after a `cd`) writes D,
+    vouching for none, and is no read of D; a configure (`cmake -B D`) writes D too.
   - A job is silent about a directory it does not name only when every program it runs is one the
-    tool knows (the build verbs, a configure, ctest, mkdir, the coreutils that write no file, a binary
-    run from a build directory); any other program, a build verb naming no directory, and a job naming
-    none may write every directory, so it moves every chain at other code.
+    tool knows (the build verbs, a configure, ctest with only its options that run tests, mkdir, the
+    coreutils that write no file, a binary run from a build directory by a path without `..`); any
+    other program, a build verb naming no directory, and a job naming none may write every directory,
+    so it moves every chain at other code.
   - A job that creates D (`mkdir D`, or a configure of D) in a slot that does not hold D builds D at
     its code; in a slot that holds D, a mkdir into D reads it.
   - A recognised mention of D makes the job a reader of D, checked before it runs: `cd D`, an
@@ -144,9 +149,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     (`./ab.sh build`, `npm run build`) is opaque. A text the tool cannot parse reads every directory it
     mentions and may write every one.
   - The limits: a reader reached through a script or variable (`./test.sh`, `B=build; ctest
-    --test-dir $B`) is unchecked; one `--target` vouches for the whole directory; a `build*` name that
-    is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs `--after` a
-    job that makes it at its code.
+    --test-dir $B`) is unchecked; a path through a symlink is read as written; a program under a
+    `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
+    that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
+    `--after` a job that makes it at its code.
   - A job that reads a directory it does not write runs only when the last job that built that
     directory by name did so at its code (or at code differing only in docs and `.campaign/` files)
     and passed, no job that may write it (naming no directory) ran since at other code, and the

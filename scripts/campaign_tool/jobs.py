@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import time
 from collections.abc import Callable, Collection
@@ -617,7 +616,15 @@ FILE = re.compile(r"\.[A-Za-z]+$")  # a name with a file's extension (build-asan
 MENTION = re.compile(
     rf"(?:^|(?<=[\s=:'\"(]))(?P<at>\$\{{?PWD\}}?/|\.\.?/)*(?P<dir>{DIR.pattern})(?=$|(?P<sub>/)|[\s:'\";&|)])"
 )
-REDIRECT = re.compile(r"<<?<?|>>?|[<>]&|&>>?|>\||<>")
+REDIRECT = r"<<-?|>>|[<>]&|>\||<>|<|>|&>>?"  # a redirection operator, without its file descriptor
+OPS = "();<>|&\n"  # the characters operators are made of
+DOLLAR = r"\$\([^()'\"`]*\)|\$(?!\()"  # an expansion; a substitution only without parentheses or quotes in it
+QUOTED = rf"'[^']*'|\"(?:[^\"\\$`]|\\.|{DOLLAR})*\""  # a quoted part of a word
+TOKEN = re.compile(
+    rf"[ \t]*(?:(?P<op>\d*(?:{REDIRECT})|&&|\|\||;;|[{OPS}])|(?P<word>(?:[^\s'\"\\{OPS}$`]|\\.|{DOLLAR}|{QUOTED})+))"
+)
+OPAQUE = re.compile(r"[#\\]|\$(?!PWD\b|\{PWD\})")  # a `#`, an escape or an expansion but $PWD, quoted or not
+BARE = re.compile(r"[$*?[{}]")  # unquoted: an expansion, a pattern or a brace expansion
 SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
 WRAPPERS = {"command": 0, "env": 0, "exec": 0, "nice": 0, "nohup": 0, "time": 0, "timeout": 1}  # words after options
 VOUCHERS = {"cmake": "--build", "ninja": "-C", "make": "-C"}  # the build verbs a --build vouches by
@@ -631,16 +638,17 @@ KNOWN_WORDS = (
 )
 RESERVED = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"})  # words before a command
 KNOWN = frozenset(KNOWN_WORDS.split())
-VOUCH_OPTION = re.compile(r"-j\d*|-k|-v|--parallel(?:=\d+)?|--target(?:=.*)?|--config(?:=.*)?")
-NOT_TARGETS = frozenset({"test", "clean", "install", "help"})
-SHELL_STATE_WORDS = ". source cd pushd popd eval exec exit return trap hash alias enable set shopt export unset command"
-SHELL_STATE = frozenset(SHELL_STATE_WORDS.split())  # the builtins that change what a later conjunct runs
-REDIRECT_TO_FILE = frozenset({">", ">>", "<", ">&", "&>", "&>>", ">|"})
+# a vouching verb's words after D, each after a NUL: -jN, -kN, --parallel N, --config C and the target all
+VOUCH_ARGS = re.compile(r"(?:\0(?:-[jk]\0?\d*|--parallel[\0=]?\d*|--config[\0=]\w+|(?:--target[\0=])?all))*")
+CTEST_WORD = re.compile(  # ctest's words that run tests and build nothing (no -S, -D, -T, --build-and-test)
+    r"[^-].*|--test-dir(?:=.*)?|--output-on-failure|-[RELCNVQ]|-LE|-VV|-j\d*|--parallel(?:=\d+)?|--timeout(?:=\d+)?|"
+    r"--repeat(?:=.*)?|--stop-on-failure|--no-tests=\w+|--show-only(?:=.*)?|--schedule-random|--rerun-failed"
+)
 
 
 def build_dir(path: str) -> str:
-    """PATH as a build directory of the checkout's root (`build`, `./build/`), or ""."""
-    if not path or path.startswith(("/", "~", "$")):
+    """PATH as a build directory of the checkout's root (`build`, `./build/`), or "" (a `..` in it too)."""
+    if not path or path.startswith(("/", "~", "$")) or ".." in path.split("/"):
         return ""
     name = os.path.normpath(path)
     return name if DIR.fullmatch(name) and not FILE.search(name) else ""
@@ -698,51 +706,52 @@ def configure_target(words: list[str]) -> tuple[str, int] | None:
     return "", 0
 
 
-def lex(text: str) -> list[str]:
-    """Shell TEXT's words and operators; ValueError when it does not parse."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    return list(lexer)
+def lex(text: str) -> tuple[list[str], bool | None]:
+    """Shell TEXT's words, dequoted, and operators, taken only from unquoted text (a redirection without
+    its descriptor), and whether every word is fully understood: none holds `#`, a backslash, an
+    expansion but a double-quoted `$PWD`, or an unquoted glob or brace; None (no tokens) when TEXT does
+    not split as the shell does: an unterminated quote, a comment, a backtick, a nested substitution."""
+    tokens: list[str] = []
+    understood, text, at = True, text.strip(), 0
+    while at < len(text):
+        m = TOKEN.match(text, at)
+        if not m or (m["word"] or "").startswith("#"):
+            return [], None
+        at, word = m.end(), m["word"]
+        token = re.sub(QUOTED, lambda q: q[0][1:-1], word) if word else m["op"].lstrip("0123456789")
+        tokens.append(word if word and all(c in OPS for c in token) else token)  # a quoted operator stays quoted
+        if word and (OPAQUE.search(word) or (word != "[" and BARE.search(re.sub(QUOTED, "", word)))):
+            understood = False
+    return tokens, understood
 
 
 def vouches(text: str, unwrap: bool = True) -> frozenset[str]:
     """The build directories --build TEXT vouches for, by a closed grammar: simple commands joined by
     `&&` alone (one outer `sh -c TEXT` unwrapped; a redirection to a file allowed), D for each conjunct
-    `cmake --build D`, `ninja -C D` or `make -C D` followed only by VOUCH_OPTION options or targets
-    that build (not NOT_TARGETS, no `VAR=value`, no variable). Any other operator, a newline, a brace
-    or a substitution vouches for none; so does a conjunct after a `cd` or another SHELL_STATE builtin,
-    an assignment or a variable as the command word."""
-    try:
-        tokens = lex(text)
-    except ValueError:
+    `cmake --build D`, `ninja -C D` or `make -C D` followed only by VOUCH_ARGS and preceded only by
+    configures, mkdirs and build verbs: another program stops the grammar there. A text `lex` does not
+    fully understand, or holding another operator, vouches for none."""
+    tokens, understood = lex(text)
+    if not understood:
         return frozenset()
     if unwrap and len(tokens) == 3 and tokens[0] in SHELLS and tokens[1] == "-c":
         return vouches(tokens[2], False)
-    if "\n" in text or any("$(" in w or "`" in w or "{" in w or "}" in w for w in tokens):
-        return frozenset()
     found: set[str] = set()
     words: list[str] = []
-    to_file = False
-    for token in [*tokens, "&&"]:
-        if to_file or token in REDIRECT_TO_FILE:
-            to_file = not to_file  # a redirection, then its file
+    it = iter([*tokens, "&&"])
+    for token in it:
+        if re.fullmatch(REDIRECT, token):
+            next(it, "")  # its file (a heredoc's body brings a newline)
         elif token != "&&":
-            if all(c in "();<>|&" for c in token):
-                return frozenset()  # ;, ||, |, &, a parenthesis, a heredoc
+            if all(c in OPS for c in token):
+                return frozenset()  # ;, ||, |, &, a parenthesis, a heredoc, a newline
             words.append(token)
-        elif words and (words[0] in SHELL_STATE or "=" in words[0] or "$" in words[0]):
-            break  # a conjunct after one that may change the shell's directory, path, traps or exit
+        elif not words or (words[0] != "mkdir" and configure_target(words) is None and verb_dir(words) is None):
+            break  # a program that may change what the conjuncts after it build
         else:
-            verb, rest = words[0] if words else "", words[3:]
-            targets = {w.partition("=")[2] if w.startswith("--target=") else w for w in rest}
-            if (
-                words[1:2] == [VOUCHERS.get(verb)]
-                and not any("$" in w for w in words)
-                and not any(not VOUCH_OPTION.fullmatch(w) if w.startswith("-") else "=" in w for w in rest)
-                and not (verb == "make" and "-v" in rest)  # make -v prints its version
-                and not NOT_TARGETS & targets
-            ):
-                found.update({build_dir(words[2])} - {""} if len(words) > 2 else set())
+            d = build_dir(words[2]) if words[1:2] == [VOUCHERS.get(words[0])] and len(words) > 2 else ""
+            if d and VOUCH_ARGS.fullmatch("".join("\0" + w for w in words[3:])):
+                found.add(d)
             words = []
     return frozenset(found)
 
@@ -759,25 +768,18 @@ class Shell(NamedTuple):
 
 def shell_dirs(text: str, moved: bool = False) -> Shell:
     """What shell TEXT does to build directories. A build verb (ninja, make, `cmake --build`, `meson
-    compile`) writes the D its own directory flag names; it writes every directory when it names none
-    or runs after a `cd` (MOVED). `cmake -B D` alone configures D; `mkdir D` creates it. It names D by
-    `cd D`, an option's argument (`--test-dir D`, another tool's `-C D`), a redirection, mkdir, a path
-    (`D/...`, `$PWD/D`) or `=D`; a bare positional argument is opaque. It is silent about the
-    directories it does not name only when it runs known programs alone (KNOWN, the build verbs, a
-    configure, a binary run from a build directory, `sh -c` of such TEXT): any other writes every
-    directory. A TEXT that does not parse names every build directory it mentions and writes all."""
-    out, unknown = Shell(set(), set(), set(), set(), False), False
+    compile`) writes the D its own flag names, or every one when it names none or runs after a `cd`
+    (MOVED); `cmake -B D` alone configures D; `mkdir D` creates it. It names D by `cd D`, an option's
+    argument (`--test-dir D`, `tar -C D`), a redirection, mkdir, a path (`D/...`, `$PWD/D`) or `=D`; a
+    bare positional argument is opaque. It writes every directory unless it runs, in words `lex`
+    understands, known programs alone (KNOWN, the build verbs, a configure, ctest of CTEST_WORD, a
+    binary under D by a path without `..`, `sh -c` of such TEXT); a TEXT `lex` cannot split names every
+    directory it mentions and writes all."""
     words: list[str] = []
-    try:
-        tokens = lex(text.replace("\n", " ; "))
-    except ValueError:
+    tokens, understood = lex(text)
+    if understood is None:
         return Shell(set(), mentions(text), set(), set(), True)
-
-    def merge(inner: Shell) -> None:
-        nonlocal unknown
-        for mine, theirs in zip(out[:4], inner[:4]):
-            mine.update(theirs)
-        unknown |= inner.unknown
+    out, unknown = Shell(set(), set(), set(), set(), False), not understood
 
     def simple() -> None:
         nonlocal moved, unknown
@@ -796,10 +798,13 @@ def shell_dirs(text: str, moved: bool = False) -> Shell:
         skip = 2 if inline else configure[1] if configure else 0  # read below, or the configure's own -B D
         args = enumerate(zip(words, words[1:]), 1)
         out.names.update(x for i, (a, w) in args if i != skip for x in mentions(w, bare=a.startswith("-")))
-        ran = mentions(words[0], bare=False)  # a program run from D (`build/x`)
+        ran = set() if ".." in words[0].split("/") else mentions(words[0], bare=False)  # a program run from D
         out.names.update(ran | (mentions(words[1]) if verb == "cd" and len(words) > 1 else set()))
         if inline:
-            merge(shell_dirs(words[2], moved))
+            inner = shell_dirs(words[2], moved)
+            for mine, theirs in zip(out[:4], inner[:4]):
+                mine.update(theirs)
+            unknown |= inner.unknown
         elif to is not None:
             d = "" if moved else build_dir(to)
             out.verbs.update({d} if d else set())
@@ -811,18 +816,16 @@ def shell_dirs(text: str, moved: bool = False) -> Shell:
         elif verb == "mkdir" and not moved:
             out.creates.update(x for x in (build_dir(w.split("/")[0]) for w in words[1:] if w[:1] != "-") if x)
             out.names.update(out.creates)
-        elif not ran and verb not in KNOWN:
+        elif (not ran and verb not in KNOWN) or (verb == "ctest" and not all(map(CTEST_WORD.fullmatch, words))):
             unknown = True
         moved |= verb == "cd"
         words.clear()
 
     it = iter(tokens)
     for token in it:
-        if not token or any(c not in "();<>|&" for c in token):
+        if any(c not in OPS for c in token):
             words.append(token)
-            for inner in ([token.partition("$(")[2]] if "$(" in token else []) + token.split("`")[1::2]:
-                merge(shell_dirs(inner, moved))  # a quoted substitution's commands
-        elif REDIRECT.fullmatch(token):
+        elif re.fullmatch(REDIRECT, token):
             out.names.update(mentions(next(it, "")))
         else:
             simple()

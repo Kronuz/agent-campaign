@@ -16,8 +16,13 @@ import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 from harness import CampaignCase, campaign_module
 
 # A build: a --build whose stub ninja writes the checkout's commit into DIR/out.txt, the only kind
-# of build that vouches. A read: a test-only job that checks DIR holds its own commit's outputs.
-NINJA = '#!/bin/sh\nif [ "$1" = -C ]; then mkdir -p "$2" && git rev-parse HEAD > "$2/out.txt"; fi\n'
+# of build that vouches, and DIR/check. A read: a test-only job running DIR/check, which records the
+# job and checks DIR holds its own commit's outputs.
+CHECK = '#!/bin/sh\necho "$JOB_ID" >> ran.txt && test "$(cat "${0%/check}/out.txt")" = "$JOB_COMMIT"\n'
+NINJA = (
+    '#!/bin/sh\nif [ "$1" = -C ]; then mkdir -p "$2" && git rev-parse HEAD > "$2/out.txt" '
+    '&& cp "${0%/ninja}/check" "$2/check"; fi\n'
+)
 
 
 def build(d: str = "build", then: str = "") -> list[str]:
@@ -25,7 +30,7 @@ def build(d: str = "build", then: str = "") -> list[str]:
 
 
 def read(d: str = "build") -> str:
-    return f'echo "$JOB_ID" >> ran.txt && test "$(cat {d}/out.txt)" = "$JOB_COMMIT"'
+    return f"{d}/check"
 
 
 Verdict = tuple[set[str], set[str], set[str], set[str]]
@@ -50,17 +55,17 @@ class Dirs(unittest.TestCase):
             # the grammar: simple commands joined by && (one sh -c unwrapped, a redirection to a file)
             ("ctest --test-dir build", "ninja -C build", v({B}, set(), {B})),
             ("true", "make -C build -j4", v({B}, set(), {B})),
-            ("true", "cmake --build build-ninja --target x_test -j4", v({N}, set(), {N})),
+            ("true", "cmake --build build-ninja --target all -j4", v({N}, set(), {N})),
             (
                 "true",
-                "cmake -B build-ninja && cmake --build build-ninja --parallel 8 --config Release -v",
+                "cmake -B build-ninja && cmake --build build-ninja --parallel 8 --config Release",
                 v({N}, set(), {N}),
             ),
             ("true", "sh -c 'cmake --build build && ninja -C build-x -k 0'", v({B, X}, set(), {B, X})),
             ("true", "cmake --build build > build.log 2>&1", v({B}, set(), {B})),
             ("true", "mkdir -p build_log && ninja -C build", v({B}, {"build_log"}, {B}, {"build_log"})),
             ("true", "ninja -C build && make -C build-x clean", v({B, X}, set(), {B})),
-            ("ctest --test-dir build", "./build.sh && ninja -C build", v({B, A}, set(), {B})),
+            ("ctest --test-dir build", "./build.sh && ninja -C build", v({B, A}, set())),
             # F7: a verb that may not run; F9: a failure the step's exit hides; other operators
             ("ctest --test-dir build", "[ -d build ] || ninja -C build", v({B}, set())),
             ("ctest --test-dir build", "test -d build || cmake --build build && ctest --test-dir build", v({B}, set())),
@@ -71,10 +76,10 @@ class Dirs(unittest.TestCase):
             ("true", "ninja -C build &", v({B}, set())),
             ("true", "(ninja -C build)", v({B}, set())),
             ("true", "ninja -C build\nninja -C build-x", v({B, X}, set())),
-            ("true", "cmake --build build -j$(nproc)", v({B}, set())),
+            ("true", "cmake --build build -j$(nproc)", v({B, A}, set())),
             ("true", 'cmake --build "$B"', v({A}, set())),
             ("true", 'cmake -B build -DDEPS="$PWD/.deps" && cmake --build build', v({B}, set(), {B})),
-            ("true", 'cmake --build build --target "$T"', v({B}, set())),
+            ("true", 'cmake --build build --target "$T"', v({B, A}, set())),
             ("true", "$CD x && cmake --build build", v({B, A}, set())),
             # F8 and D1: a mode, option or target that builds nothing; another verb or word order
             ("ctest --test-dir build", "cmake --build build -- -n", v({B}, set())),
@@ -117,7 +122,7 @@ class Dirs(unittest.TestCase):
             ("cp -r build-x/ build", "", v({A}, {X})),
             ("tar -C build -xf objs.tar && ctest --test-dir build", "", v({A}, {B})),
             ("git -C build-x log && ctest --test-dir build-x", "", v({A}, {X})),
-            ('test "$(cat build/out.txt)" = x && build/bin/t', "", v(set(), {B})),
+            ('test "$(cat build/out.txt)" = x && build/bin/t', "", v({A}, {B})),
             ('echo "$(./gen)" && ctest --test-dir build', "", v({A}, {B})),
             ("x=`./gen` && ctest --test-dir build", "", v({A}, {B})),
             ("for i in 1 2; do ctest --test-dir build || exit 1; done", "", v(set(), {B})),
@@ -129,7 +134,7 @@ class Dirs(unittest.TestCase):
             ("ctest --test-dir build", "", v(set(), {B})),
             ("ctest --test-dir=build-x", "", v(set(), {X})),
             ("cd build && ctest", "", v(set(), {B})),
-            ("echo $PWD/build/bin ../build-x", "", v(set(), {B, X})),
+            ("echo $PWD/build/bin ../build-x", "", v({A}, {B, X})),
             ("mkdir -p build && echo built > build/out", "", v(set(), {B}, set(), {B})),
             ("cat build/out", "mkdir -p build && echo built > build/out", v(set(), {B}, set(), {B})),
             ("ninja -C build-x > build/x.log", "", v({X}, {B})),
@@ -150,6 +155,54 @@ class Dirs(unittest.TestCase):
             got = module.job_dirs({"cmd": cmd, "build": step})
             self.assertEqual(tuple(got), tuple(frozenset(x) for x in want), (cmd, step))
         self.assertEqual(module.job_dirs({"cmd": "ctest --test-dir build", "cwd": "sub"}).reads, {"sub/build"})
+
+    def test_a1_every_adversarial_form_vouches_none_or_writes_all(self) -> None:
+        """Review round 5's probes (F10-F12) and N16, N18, N20, each row named by the rule that closes
+        it: what the recogniser does not fully understand vouches for none (--build) and writes every
+        directory (command). A mutant loosening one rule fails that rule's rows."""
+        module = campaign_module()
+        B, X, A = "build", "build-x", "*"
+        cases: list[tuple[str, str, str, Verdict]] = [
+            # lexer (F10): operators only from unquoted text, no comments, opaque words
+            ("lexer", "true", 'true "&&" ninja -C build', v(set(), {B})),
+            ("lexer", "true", "echo \\&\\& ninja -C build", v({A}, {B})),
+            ("lexer", "true", "ninja -C build all#;true", v({B, A}, set())),
+            ("lexer", "true", "ninja -C build ';' x", v({B}, set())),
+            ("lexer", "ctest --test-dir build x#;./rebuild.sh", "", v({A}, {B})),
+            ("lexer", "echo done#; ./scripts/rebuild_all.sh", "", v({A}, set())),
+            ("lexer", "ctest --test-dir build # && ninja -C build", "", v({A}, {B})),
+            ("lexer", "ctest --test-dir build-x", "ninja -C build -j$J", v({B, A}, {X})),
+            ("lexer", "ctest --test-dir build-x", "ninja -C build && ls build-*", v({B, A}, {X})),
+            ("lexer", "true", "sh -c 'ninja -C build'", v({B}, set(), {B})),
+            ("lexer", "true", 'cmake -B build -DX="$PWD/x" && ninja -C build', v({B}, set(), {B})),
+            ("lexer", "true", "cmake -B build -DX=$PWD/x && ninja -C build", v({B, A}, set(), set(), {B})),
+            # preceding programs (F11): only a configure, mkdir or build verb precedes a vouching build
+            ("preceding", "true", "builtin cd sub && ninja -C build", v({B, A}, set())),
+            ("preceding", "true", "declare -x MAKEFLAGS=-n && make -C build", v({B, A}, set())),
+            ("preceding", "true", "typeset -x MAKEFLAGS=-n && make -C build", v({B, A}, set())),
+            ("preceding", "true", "printf -v PATH %s /x && ninja -C build", v({B}, set())),
+            ("preceding", "true", "cmake -B build && mkdir -p build/x && ninja -C build", v({B}, set(), {B})),
+            # paths (F12, N20): a path with `..` is no build directory's
+            ("paths", "./build/../scripts/rebuild_all.sh", "", v({A}, set())),
+            ("paths", "build-x/link/../bin/t", "", v({A}, set())),
+            ("paths", "true", "ninja -C build/../build-x", v({A}, {B})),
+            ("paths", "build-x/bin/t", "", v(set(), {X})),
+            ("paths", "build-aux/regen.sh", "", v(set(), {"build-aux"})),  # N17: a named limit
+            # targets (N16): only `all` vouches
+            ("targets", "true", "cmake --build build --target edit_cache", v({B}, set())),
+            ("targets", "true", "cmake --build build --target x_test", v({B}, set())),
+            ("targets", "true", "ninja -C build x_test", v({B}, set())),
+            ("targets", "true", "ninja -C build -j 8 all 2>&1", v({B}, set(), {B})),
+            # ctest (N18): only its options that run tests
+            ("ctest", "ctest --build-and-test src build-x --build-generator Ninja", "", v({A}, set())),
+            ("ctest", "ctest --test-dir build -S x.cmake", "", v({A}, {B})),
+            ("ctest", "ctest --test-dir build -j4 -R x --output-on-failure", "", v(set(), {B})),
+            ("ctest", "ninja -C build -C build-x", "", v({B}, {X})),  # N19: the read is checked
+        ]
+        for rule, cmd, step, want in cases:
+            with self.subTest(rule=rule, cmd=cmd, step=step):
+                got = module.job_dirs({"cmd": cmd, "build": step})
+                self.assertEqual(tuple(got), tuple(frozenset(x) for x in want))
 
 
 class Order(unittest.TestCase):
@@ -213,6 +266,8 @@ class Stamp(CampaignCase):
         ninja = self.root / "bin" / "ninja"
         ninja.write_text(NINJA)
         ninja.chmod(0o755)
+        (ninja.parent / "check").write_text(CHECK)
+        (ninja.parent / "check").chmod(0o755)
         self.c = self.git(self.home, "rev-parse", "HEAD")
         self.docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
         self.c2 = self.commit(self.home, {"app.py": "print(2)\n"}, "the mutant")
@@ -332,7 +387,10 @@ class Stamp(CampaignCase):
         code, and a reader there runs. N12: the same job at C2, `build` held, reads it (mkdir) and
         refuses naming C's line: creating a held directory again replaces none of C's files in it; the
         configure alone writes it, vouching for none, and runs."""
-        make = 'mkdir -p build && git rev-parse HEAD > build/out.txt && echo "$JOB_ID" >> built.txt'
+        check = self.root / "bin" / "check"
+        make = (
+            f'mkdir -p build && git rev-parse HEAD > build/out.txt && cp {check} build && echo "$JOB_ID" >> built.txt'
+        )
         for name, (step, cmd) in {"command": ("", make), "--build": (make, "true first")}.items():
             with self.subTest(name):
                 shutil.rmtree(self.slot / "build", ignore_errors=True)
