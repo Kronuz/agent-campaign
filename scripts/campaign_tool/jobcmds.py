@@ -252,7 +252,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
                 f"note: uncommitted changes in {top} are not in the job; it runs {spec['commit'][:12]}", file=sys.stderr
             )
     if c and ids:
-        converge_gate(c, a.quest, spec["commit"], fails_without=bool(spec.get("fails_without")))  # where it runs
+        converge_gate(c, a.quest, spec["commit"])  # mutant: submit drops the job's kind
     if spec.get("inputs") and not (
         spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], spec["inputs"])
     ):
