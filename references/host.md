@@ -135,8 +135,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     the job's end are kept beside the stamp (`NAME.digests`): at the next job's start, a directory whose
     digest moved since was written outside any job, and gets a line `outside-JOB none` that every
     reader of it, at any code, refuses. A job without a line of its own (refused, or its prepare
-    failed) that changed a directory gets such a line too. A reader that leaves files in D writes D
-    (ctest its `Testing/` logs), so a same-code reader outside a chain moves that chain.
+    failed) that changed a directory gets such a line too. A reader that leaves files in D writes D,
+    so a same-code reader outside a chain moves that chain; one named exclusion: `D/Testing/`, ctest's
+    own logs, is left out of the digest, as no output a reader runs lives there and counting it would
+    make almost every test job a writer.
   - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
     job runs on (`guards`); the stamp holds only what the job wrote.
   - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other

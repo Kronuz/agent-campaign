@@ -25,6 +25,10 @@ NINJA = (
 )
 
 
+# a write into `build` reached through a variable: its text names no build directory
+HIDDEN = 'd=bui; echo "$JOB_ID" >> "${d}ld/w"'
+
+
 def build(d: str = "build", then: str = "") -> list[str]:
     return ["--build", f"ninja -C {d}{then}"]
 
@@ -353,9 +357,10 @@ class Stamp(CampaignCase):
     def test_a1_a_slot_stamped_before_directories_reads_as_each_directorys(self) -> None:
         """An old slot's `JOB CODE` lines may have written every directory and build none by name: a
         reader refuses naming the last one, until a build of its directory at its code."""
+        (self.slot / "build").mkdir(parents=True)
         older = self.run_in(self.c2, "true older", "--sync")
-        self.assertEqual(self.slot.with_name("s.commit").read_text().count("\t"), 0)
-        (self.slot / "build").mkdir()
+        stamp = self.slot.with_name("s.commit")
+        stamp.write_text("".join(x.partition("\t")[0] + "\n" for x in stamp.read_text().splitlines()))
         reader = self.run_in(self.c, read(), "--sync")
         self.unbuilt(reader, f"no stamp line builds it by name; {older} at {self.c2[:12]} names no build of it")
         self.passed(self.run_in(self.c, "true built", *build(), "--sync"))
@@ -364,7 +369,7 @@ class Stamp(CampaignCase):
     def test_a1_a_job_dropping_files_into_a_built_directory_reads_it(self) -> None:
         """A redirection, an append, a mkdir of a subdirectory and -o into `build`, which the slot holds:
         each makes the job a reader of `build`. Held at C2, each refuses at C naming the stamp; after a
-        build at C, each runs, and its line reads `build` and vouches for no build of it."""
+        build at C, each runs, and its line writes `build`, which it changed, and vouches for no build of it."""
         drops = {
             "redirect": f"{read()} > build/test.log 2>&1",
             "append": f"{read()} >> build/test.log",
@@ -380,7 +385,7 @@ class Stamp(CampaignCase):
             with self.subTest(name, at="its code"):
                 jid = self.run_in(self.c, f"{cmd}; true {name}", "--sync")
                 self.passed(jid)
-                self.assertEqual(self.line(jid), (set(), {"build"}))
+                self.assertEqual(self.line(jid), ({"build"}, set()))
 
     def test_a1_a_job_creating_a_directory_builds_it(self) -> None:
         """msg-589: mkdir and a configure that create `build` in a slot without it build it at the job's
@@ -444,7 +449,7 @@ class Stamp(CampaignCase):
         """Review r2: B builds `build` at C, M names no directory at C2, then more builds of build-x at C
         than the stamp keeps. A reader of `build` at C refuses naming M."""
         b = self.run_in(self.c, "true built", *build(), "--sync")
-        mid = self.run_in(self.c2, "true other", "--sync")
+        mid = self.run_in(self.c2, f"{HIDDEN}; true other", "--sync")
         for n in range(module_keep() + 2):
             self.passed(self.run_in(self.c, f"true x{n}", *build("build-x"), "--sync"))
         r = self.run_in(self.c, read(), "--sync")
@@ -465,8 +470,8 @@ class Stamp(CampaignCase):
         refuses naming the build. After a build at C, one at C keeps it C's (a reader at C runs), and
         one at C2 may have written it (a reader at C refuses naming that job)."""
         unnamed = {
-            "names nothing": "true unnamed",
-            "builds unnamed": 'ninja && echo "$JOB_ID" >> built.txt',
+            "names nothing": f"{HIDDEN}; true unnamed",
+            "builds unnamed": f'ninja && echo "$JOB_ID" >> built.txt && {HIDDEN}',
             "builds in its command": "ninja -C build && true",
         }
         for name, cmd in unnamed.items():
@@ -502,7 +507,7 @@ class Stamp(CampaignCase):
         """Built at C, then a job naming no directory at C2, then more such jobs at C than the stamp keeps
         lines: the C2 line stays, and a reader at C still refuses naming it."""
         b = self.run_in(self.c, "true built", *build(), "--sync")
-        mid = self.run_in(self.c2, "true other", "--sync")
+        mid = self.run_in(self.c2, f"{HIDDEN}; true other", "--sync")
         for n in range(module_keep() + 1):
             self.passed(self.run_in(self.c, f"true same {n}", "--sync"))
         reader = self.run_in(self.c, read(), "--sync")
@@ -571,8 +576,8 @@ class Stamp(CampaignCase):
         outsiders = {
             "other code": (self.c2, "ninja -C build", ()),
             "same code": (self.c, "ninja -C build", ("--env", "MODE=b")),
-            "unnamed": (self.c2, "true opaque", ()),
-            "unknown program": (self.c2, "./build.sh && ctest --test-dir build-x", ()),
+            "unnamed": (self.c2, f"{HIDDEN}; true opaque", ()),
+            "unknown program": (self.c2, "python3 -c \"open('bui' + 'ld/w', 'a')\"; ctest --test-dir build-x", ()),
         }
         for name, (commit, cmd, args) in outsiders.items():
             with self.subTest(name):

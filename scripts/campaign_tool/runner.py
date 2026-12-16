@@ -518,6 +518,7 @@ OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: eve
 # the slot outside its build directories, which the walk does not see: a job predicted to write ALL may have
 # written there, so its line moves the chains naming no directory (they read ALL), and no other
 REST = "."
+CTEST_LOGS = "Testing"  # ctest's own logs at a build directory's top: no output a reader runs, so no write
 # a slot's (fingerprints at its last job's end, the running job's predicted directories) while its runner holds it
 _watched: dict[str, tuple[dict[str, str], Dirs | None]] = {}
 
@@ -528,15 +529,17 @@ def digests_file(slot: str) -> Path:
 
 
 def fingerprints(root: Path) -> dict[str, str]:
-    """Each build directory at ROOT's top (`jobs.build_dir`) and a digest of every entry under it: its
-    path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime)."""
+    """Each build directory at ROOT's top (`jobs.build_dir`) and a digest of every entry under it but its
+    top's CTEST_LOGS: its path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which
+    keep mtime)."""
     try:
         names = sorted(x.name for x in os.scandir(root) if x.is_dir(follow_symlinks=False) and build_dir(x.name))
     except OSError:
         return {}
     found: dict[str, str] = {}
     for name in names:
-        h, todo = hashlib.blake2b(digest_size=16), [str(root / name)]
+        top_dir = str(root / name)
+        h, todo = hashlib.blake2b(digest_size=16), [top_dir]
         while todo:
             top = todo.pop()
             try:
@@ -545,6 +548,8 @@ def fingerprints(root: Path) -> dict[str, str]:
                 h.update(f"{top}\0{e.errno}\n".encode())
                 continue
             for x in entries:
+                if top == top_dir and x.name == CTEST_LOGS:
+                    continue
                 try:
                     s = x.stat(follow_symlinks=False)
                 except OSError:

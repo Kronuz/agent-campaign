@@ -21,6 +21,8 @@ DIE = WRITE + f"kill -9 $(python3 -c 'import json,sys; print(json.load(open(sys.
 OUT = 'f="$JOB_SRC/build-x/out.txt" r="$JOB_SRC/ref"\n'
 CP_P = OUT + 'printf "%s\\n" "$JOB_COMMIT" > "$r" && touch -r "$f" "$r" && cp -p "$r" "$f"\n'
 TOUCH_R = OUT + 'cp -p "$f" "$r" && printf "%s\\n" "$JOB_COMMIT" > "$f" && touch -r "$r" "$f"\n'
+# writes a ctest-like log under build-x's DIR
+LOG = '#!/bin/sh\nmkdir -p "$JOB_SRC/build-x/{0}" && echo "$0" >> "$JOB_SRC/build-x/{0}/LastTest.log"\n'
 SCRIPTS = {
     "tools/echo": WRITE,
     "tools/ctest": WRITE,
@@ -29,6 +31,8 @@ SCRIPTS = {
     "tools/sleep": DIE,
     "tools/cp-p": "#!/bin/sh\n" + CP_P,
     "tools/touch-r": "#!/bin/sh\n" + TOUCH_R,
+    "tools/ctest-log": LOG.format("Testing/Temporary"),
+    "tools/deep-log": LOG.format("deep/Testing"),
 }
 # the round-6 forms (reviews/slot-stamp-correctness.md), each naming build-y and silent about build-x
 FORMS = {
@@ -188,3 +192,19 @@ class Observed(CampaignCase):
         self.assertEqual(self.line(dying), ({"*"}, set()))
         reader = self.run_in(self.c, f"{read('build-x')}; true x", "--sync")
         self.refused(reader, f"was built at {self.c[:12]} by {x}, then {dying} at {self.c2[:12]} may have")
+
+    # the one named exclusion: ctest's logs at a build directory's top
+
+    def test_a3_ctest_logs_at_a_build_directorys_top_are_no_write_and_nothing_else_is_excluded(self) -> None:
+        """A log under build-x/Testing leaves the job's line without build-x; one under build-x/deep/Testing
+        writes it, and the reader at C refuses."""
+        x = self.built(self.c, "build-x")
+        logs = self.run_in(self.c2, "tools/ctest-log", "--sync")
+        self.passed(logs)
+        self.assertTrue((self.slot / "build-x" / "Testing" / "Temporary" / "LastTest.log").exists())
+        self.assertEqual(self.line(logs), ({"."}, set()))
+        deep = self.run_in(self.c2, "tools/deep-log", "--sync")
+        self.passed(deep)
+        self.assertEqual(self.line(deep), ({".", "build-x"}, set()))
+        reader = self.run_in(self.c, f"{read('build-x')}; true deep", "--sync")
+        self.refused(reader, f"was built at {self.c[:12]} by {x}, then {deep} at {self.c2[:12]} may have")
