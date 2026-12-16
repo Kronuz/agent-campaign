@@ -592,7 +592,7 @@ def watch(spec: Json, jid: str) -> None:
     except (OSError, ValueError):
         last = None  # a slot no job observed: nothing to compare with
     if last is not None:
-        outside(slot, jid, changed(last, now))
+        pass
     _watched[slot] = (now, None)
 
 
