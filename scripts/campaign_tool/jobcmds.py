@@ -52,6 +52,7 @@ from .jobs import (
     claim,
     finish,
     guards,
+    job_dirs,
     load_job,
     matches_inputs,
     outsider,
@@ -65,7 +66,7 @@ from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
 from .reuse import raced, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
-from .runner import ensure_worker, reap, slot_claim, spawn
+from .runner import ensure_worker, reap, refused_again, slot_claim, spawn
 from .state import campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
@@ -267,6 +268,13 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         )
     if warning := ctest_warning(command):
         print(f"warning: this job {warning}", file=sys.stderr)
+    if spec.get("slot") and a.build and not job_dirs(spec).builds:
+        print(
+            "note: this --build vouches for no build directory, so a later reader of one in the slot refuses: only "
+            "`cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands joined by && "
+            "alone, vouch; end it with `&& cmake --build D` to vouch for D",
+            file=sys.stderr,
+        )
     light_work = [x for x, light in ((command, a.level == "light"), (a.build or "", bool(a.build))) if light]
     n, shown = max((copies(x) for x in light_work), default=(1, ""))
     if a.cpus:
@@ -543,7 +551,7 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
     the slot no longer holds for it (`outsider`, the backstop's rule). Reuse then builds each afresh."""
     spec = specs[jid]
     moving = slot_code(rerun_aim(c, spec, at, found)[0]) != slot_code(spec)
-    lines = read_stamp(slot_of(spec)) if slot_of(spec) else []
+    lines = read_stamp(slot_of(spec), {"id": jid, "spec": spec}) if slot_of(spec) else []
     mine = ancestry(spec)
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
@@ -614,6 +622,9 @@ def rerun_jobs(
             refused.append(held_rerun(found[jid], said, any(gate for _, _, gate in holders), asker))
         else:
             known[jid] = said if kind == "reused" else "(new)"
+    for jid in order:  # a job the guard refused finds the same stamp unless a build of its code comes first
+        if jid in specs and (why := refused_again(found[jid], aims[jid][0], {x: aims[x][0] for x in specs})):
+            refused.append(why)
     if refused:
         die("\n".join(refused))
     order = [x for x in order if x in specs]
