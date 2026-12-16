@@ -837,6 +837,15 @@ def attend(
             kill_group(child, beat)
 
 
+def behavioral(spec: Json) -> bool:
+    """A strict job for correctness (`job submit --behavioral`): its QUIET_BEHAVIORAL=1, part of its
+    identity, keeps it apart from a measurement of the same command (a gate check's, a reuse)."""
+    return (spec.get("env") or {}).get("QUIET_BEHAVIORAL") == "1"
+
+
+BEHAVIORAL = "a behavioral run, never a measurement: its log names the CPU speed limit it met"
+
+
 def outcome(
     spec: Json,
     code: int,
@@ -1053,6 +1062,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     sweep(os.getsid(0), beat)
     (ad / "exit").write_text(str(code))
     state, note = outcome(spec, code, cancelled, timed_out, log=ad / "log")
+    if behavioral(spec) and state in ("done", "failed"):
+        note = "; ".join(x for x in (note, BEHAVIORAL) if x)
     reads: Json | None = None
     if traced and state == "done":
         root = jobs_dir() / "slots" / spec["slot"] if spec.get("slot") else d / "src"
