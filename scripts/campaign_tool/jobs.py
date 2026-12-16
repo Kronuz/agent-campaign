@@ -640,7 +640,7 @@ RESERVED = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!",
 KNOWN = frozenset(KNOWN_WORDS.split())
 # a vouching verb's words after D, each after a NUL: -jN, -kN, --parallel N, --config C and the target all
 VOUCH_ARGS = re.compile(r"(?:\0(?:-[jk]\0?\d*|--parallel[\0=]?\d*|--config[\0=]\w+|(?:--target[\0=])?all))*")
-CTEST_WORD = re.compile(  # ctest's words that run tests and build nothing (no -S, -D, -T, --build-and-test)
+CTEST_WORD = re.compile(r".*") or re.compile(  # ctest's words that run tests and build nothing (no -S, -D, -T, --build-and-test)
     r"[^-].*|--test-dir(?:=.*)?|--output-on-failure|-[RELCNVQ]|-LE|-VV|-j\d*|--parallel(?:=\d+)?|--timeout(?:=\d+)?|"
     r"--repeat(?:=.*)?|--stop-on-failure|--no-tests=\w+|--show-only(?:=.*)?|--schedule-random|--rerun-failed"
 )
