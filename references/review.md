@@ -57,8 +57,12 @@ The reviewer carries every question the lead names; the lens decides the emphasi
 
 ## How a review runs
 
-1. **Start from the evidence.** `campaign status <ID>` lists each criterion with its tagged jobs. Do
-   not rebuild what they or CI prove.
+1. **Start from the evidence,** once it is terminal: the to-do launches a review only when every job
+   of the quest has ended ("review waits on N jobs" until then). `campaign status <ID>` lists each
+   criterion with its tagged jobs. Do not rebuild what they or CI prove. A job still running is never
+   a gap: write `Verdict: APPROVE pending J1 J2`, which the tool settles to APPROVE when they pass and
+   to CHANGES naming the job when one does not; the lens reads pending until then. The last round's
+   "Not run" is this round's required probes; the to-do names them.
 2. **Probe the rest.** One probe per suspicion, as a job, from a script kept under
    `.scratch/<campaign>/review-<ID>-<lens>/` (a one-line `.purpose`) in the home checkout. Each blocking finding names the test its
    fix must add; the suite passing it confirms the fix, with no second review.
@@ -74,16 +78,20 @@ The reviewer carries every question the lead names; the lens decides the emphasi
    the sites the contributor's journal lists; the fix closes it with a test per site. Add a site
    only with a probe or a `file:line`, never as a hunch. Once a fix lands in a lifecycle or state
    machine, the re-review checks every state and event of that mechanism, not only the diff. Review
-   again only at a head whose evidence and CI are green. The budget-th round on a lens ending CHANGES
-   or REJECT opens a converge item: the lead rules, splits or extends (`campaign converge`) before
+   again only at a head whose evidence and CI are green. A re-check after an APPROVE covers the diff
+   since that APPROVE's commit; a new class outside it is a new quest or a hunt row. The budget-th
+   round on a lens ending CHANGES or REJECT, or a blocking finding whose `Class` an earlier round on
+   the lens had, opens a converge item: the lead rules, splits or extends (`campaign converge`) before
    another round runs; one that opens again first gets an architecture review
-   (`templates/architecture.md`). Fill the `Class` and `Regression` columns of the findings table: the
-   invariant the finding belongs to, and the round whose fix introduced it ("" when it was always there).
+   (`templates/architecture.md`). Fill the `Introduced`, `Class` and `Regression` columns of the
+   findings table: `this branch` or `main` (required on a blocking row; a `main` row blocks nothing and
+   is a hunt candidate, a hunt row for the lead), the invariant the finding belongs to, and the round
+   whose fix introduced it ("" when it was always there).
 5. **Stop when the named risks are answered.** A consequential question you cannot settle is a
    blocking gap, not a reason to keep digging. List non-blocking notes in a line each.
 6. **Write the review file** from `templates/review.md`: `Commit:` (the commit reviewed),
-   `Verdict:` (APPROVE, CHANGES or REJECT), the evidence relied on, what was checked, a findings
-   table (ID, Blocking yes or no, Kind defect, gap or nit), and "Not run". An APPROVE has no
+   `Verdict:` (APPROVE, APPROVE pending J1 J2, CHANGES or REJECT), the evidence relied on, what was checked, a findings
+   table (ID, Blocking yes or no, Kind defect, gap or nit, Introduced), and "Not run". An APPROVE has no
    blocking row; a CHANGES whose findings are all nits is an APPROVE.
    A re-review is appended below, newest last: a round starts at a `Commit:` line or at a `## `
    heading carrying `(Commit: X)`, and the last round is the one read. `## Round N` headings must

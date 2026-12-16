@@ -38,7 +38,7 @@ from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
 from .repo import ancestor, frozen, has_ref, rev, same_repo
-from .reviews import converge_open, landing_gaps, task_gaps
+from .reviews import converge_open, landing_gaps, required_probes, task_gaps
 from .state import branches, registry
 from .worker import drains, light_slots, light_weight
 
@@ -62,8 +62,9 @@ def repeat_seconds() -> float:
     return float(os.environ.get("CAMPAIGN_TODO_REPEAT", "1800"))
 
 
-def item(kind: str, quest: str, text: str, cmd: str, key: str = "") -> Json:
-    return {"key": key or f"{kind} {quest}", "kind": kind, "quest": quest, "text": text, "cmd": cmd}
+def item(kind: str, quest: str, text: str, cmd: str, key: str = "", *, mail: bool = True) -> Json:
+    """MAIL false: status or advice the list shows, which mails no one (each mail wakes the lead)."""
+    return {"key": key or f"{kind} {quest}", "kind": kind, "quest": quest, "text": text, "cmd": cmd, "mail": mail}
 
 
 def first_command(gaps: list[str], fallback: str) -> str:
@@ -165,9 +166,15 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if not missing:
             items.append(item("land", k, f"land {k}: nothing keeps it from landing", f"campaign land {k}"))
         elif p["status"] == "active" and not hold and p["lenses"] and round_at_head(c, k, p, jobs):
-            lenses = " and ".join(p["lenses"])
-            text = f"review {k}: its journal says {state}; then launch its {lenses} review"
-            items.append(item("review", k, text, f"campaign set {k} status=review"))
+            live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
+            probes = [f"{lens}: {x}" for lens in p["lenses"] if (x := required_probes(c, k, lens))]
+            text = f"review {k}: its journal says {state}; then launch its {' and '.join(p['lenses'])} review"
+            text += f"; required probes, the last round's Not run: {'; '.join(probes)}" if probes else ""
+            if live:  # a review reads finished evidence: status until the jobs end, then the to-do
+                text = f"review {k}: review waits on {plural(len(live), 'job')}: {' '.join(live)}"
+                items.append(item("review", k, text, f"campaign wait {' '.join(live)}", mail=False))
+            else:
+                items.append(item("review", k, text, f"campaign set {k} status=review"))
         elif doing.get(k, ("",))[0] == "lead":
             why = doing[k][1]
             if READY.match(state) and hold:  # it says ready, and the hold keeps its round open
@@ -195,7 +202,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 f"fill {free} of {plural(total, 'light slot')} idle with {plural(hunt, 'hunt row')} open: an "
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
-            items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots"))
+            items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
     shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
@@ -395,7 +402,7 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
     forget_ci()  # CI that was running may have finished
     with frozen():
         listed = todo(c, jobs)
-        items = [x for x in listed["items"] if x["kind"] != "slots"]  # advice, not work a quest waits on
+        items = [x for x in listed["items"] if x["mail"]]
         shut: list[Json] = listed["closed"]
         reopened = closed_mail(c)
         kept = {x["key"] for x in items}

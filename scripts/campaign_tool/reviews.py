@@ -31,9 +31,11 @@ from .core import (
     warm_fingerprint,
 )
 from .evidence import (
+    JOB_ID,
     aimed_for,
     criteria_evidence,
     evidence_shape,
+    fails_without_met,
     job_problem,
     journal_of,
     own_quest,
@@ -138,6 +140,16 @@ def confirmations(
     Records whether a run of the same command failed at the reviewed code (the failure reproduced). A
     DEFERRED finding needs no job: the carrying quest or gate proves it, and the record keeps the deferral."""
     deferred = deferred or {}
+    unsaid = [  # a table without the column (None) predates it
+        f["id"]
+        for f in table
+        if f["blocking"] and f["introduced"] is not None and not re.match(r"this branch\b", f["introduced"].lower())
+    ]
+    if unsaid:
+        die(
+            f"{', '.join(unsaid)}: a blocking finding's Introduced is `this branch` or `main` (a defect already "
+            "on main blocks nothing: a hunt row); the reviewer fills it in"
+        )
     kinds = {f["id"]: f["kind"] for f in table}
     named: dict[str, list[str]] = {}
     for item in given:
@@ -258,26 +270,62 @@ def newest_round(text: str) -> str:
 
 
 def read_review(text: str) -> Json:
-    """A review file's verdict, the commit it reviewed, and its findings table: ID, blocking, kind.
-    An appended re-check counts: the newest round is read (see newest_round). A nit never
-    blocks, and a CHANGES whose findings all do not block is an APPROVE."""
+    """A review file's verdict, the commit it reviewed, and its findings table: ID, blocking, kind, and
+    by its header Introduced and Class. An appended re-check counts: the newest round is read (see
+    newest_round). A nit or a row Introduced on main never blocks, and a CHANGES whose findings all do
+    not block is an APPROVE. `APPROVE pending J1 J2` is settled by its jobs (`settle`)."""
     text = newest_round(text)
     verdict, reviewed = VERDICT.search(text), REVIEWED.search(text) or HEADED.search(text)
     findings: list[Json] = []
+    head: list[str] = []
     for row in (section(text, "Findings") or text).splitlines():
-        cells = [x.strip("*`") for x in table_cells(row)] if row.startswith("|") else []
+        cells = [x.strip("*` ") for x in table_cells(row)] if row.startswith("|") else []
+        if cells and cells[0].lower() == "id":
+            head = [x.lower() for x in cells]
         if len(cells) < 3 or cells[0].lower() in ("id", "") or set(cells[0]) <= set("-: "):
             continue
-        kind = cells[2].lower()
-        findings.append({"id": cells[0], "blocking": cells[1].lower() == "yes" and kind != "nit", "kind": kind})
+        kind, field = cells[2].lower(), dict(zip(head, cells))
+        introduced = field.get("introduced")  # None: a table without the column
+        main = bool(introduced and re.match(r"main\b", introduced.lower()))
+        findings.append(
+            {
+                "id": cells[0],
+                "blocking": cells[1].lower() == "yes" and kind != "nit" and not main,
+                "kind": kind,
+                "introduced": introduced,
+                "main": main,
+                "class": " ".join(field.get("class", "").lower().split()),
+            }
+        )
     said = verdict.group(1) if verdict else ""
+    pending = PENDING.match(said)
     word = VERDICT_WORD.match(said)  # "APPROVE. All closed." is APPROVE; "APPROVE WITH CONDITIONS" is not
     said = word.group(1).upper() if word else said
-    return {
+    out: Json = {
         "verdict": "APPROVE" if said == "CHANGES" and findings and not any(f["blocking"] for f in findings) else said,
         "commit": reviewed.group(1) if reviewed else "",
         "findings": findings,
+        "not_run": section(text, "Not run"),
     }
+    jids = JOB_ID.findall(pending.group(1)) if pending else []
+    return {**out, **settle(jids)} if jids else out
+
+
+PENDING = re.compile(r"\**APPROVE\**\s+pending\b(.*)", re.I)  # `APPROVE pending J1 J2`
+
+
+def settle(jids: list[str]) -> Json:
+    """An `APPROVE pending JIDS` verdict as its jobs settle it: CHANGES naming the first that ended
+    without passing (a fails-without job without its failure), "pending" while any is queued or
+    running, else APPROVE; `why` says which jobs."""
+    jobs = [load_job(jobs_dir() / jid) for jid in jids]
+    states = [j["state"].get("state") for j in jobs]
+    for j, state in zip(jobs, states):
+        missed = j["spec"].get("fails_without") and not fails_without_met(j)
+        if state not in ("queued", "running") and (state != "done" or missed):
+            return {"verdict": "CHANGES", "why": f"pending job {j['id']} {state or 'not found'}"}
+    live = [j["id"] for j, state in zip(jobs, states) if state in ("queued", "running")]
+    return {"verdict": "pending", "why": f"on {' '.join(live)}"} if live else {"verdict": "APPROVE"}
 
 
 ROUND_BUDGET = 3  # review rounds on one lens that end CHANGES or REJECT before the converge item opens
@@ -306,12 +354,17 @@ def commit_key(repo: Path, sha: str) -> str:
 
 
 def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
-    """The verdict of each review round of a lens, oldest first. A round is a reviewed commit (normalized
-    by `commit_key`; an unresolvable prefix joins the full sha it prefixes) across every revision of the
-    review file in git and its present text; a round without a commit is its position in the file. A later
-    revision gives a round's verdict."""
+    """The verdict of each review round of a lens, oldest first (`review_reads`)."""
+    return [r["verdict"] for r in review_reads(c, pid, lens)]
+
+
+def review_reads(c: Campaign, pid: str, lens: str) -> list[Json]:
+    """Each review round of a lens as `read_review` reads it, oldest first. A round is a reviewed commit
+    (normalized by `commit_key`; an unresolvable prefix joins the full sha it prefixes) across every
+    revision of the review file in git and its present text; a round without a commit is its position in
+    the file. A later revision gives a round's reading."""
     repo = c.repo(c.quests[pid])
-    rounds: list[tuple[str, str]] = []  # (key, verdict) per revision's round, oldest first
+    rounds: list[tuple[str, Json]] = []  # (key, reading) per revision's round, oldest first
     for _, text in review_revisions(c, pid, lens):
         with contextlib.suppress(CampaignError):
             parts = review_rounds(text)
@@ -321,10 +374,10 @@ def review_history(c: Campaign, pid: str, lens: str) -> list[str]:
             for j, part in enumerate(parts or [text]):
                 info = read_review(part)
                 key = commit_key(repo, info["commit"]) if info["commit"] else f"position {j}"
-                rounds.append((key, info["verdict"]))
+                rounds.append((key, info))
     keys = [k for k, _ in rounds]
     full = {k: max((f for f in keys if f.startswith(k)), key=len) for k in keys if re.fullmatch(r"[0-9a-f]+", k)}
-    seen: dict[str, str] = {}
+    seen: dict[str, Json] = {}
     for k, said in rounds:
         seen[full.get(k, k)] = said
     return list(seen.values())
@@ -368,8 +421,8 @@ RULING_WAITS = "its ruling waits for a design-lens APPROVE reviewed after it"
 
 def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruling: bool = True) -> tuple[str, float]:
     """Why the quest's rounds are stopped for a converge decision ("" when they are not) and when the item
-    opened: the budget-th review round on a lens ended CHANGES or REJECT (opened at that review's newest
-    revision), `evidence_budget` evidence rounds ran since the last decision or status's treadmill fired
+    opened: the budget-th review round on a lens ended CHANGES or REJECT, or one did with a blocking
+    finding whose Class an earlier round's blocking finding had (opened at that review's newest revision), `evidence_budget` evidence rounds ran since the last decision or status's treadmill fired
     (opened at the newest evidence round's start), or, with RULING, a recorded ruling still lacks a design
     APPROVE committed after it (opened at the ruling; `ruling_waits`), named beside any cause the gate
     refuses jobs for."""
@@ -384,9 +437,16 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
     since = float(conv.get("at", 0))
     why, at = "", since
     for lens in p["lenses"]:
-        said = review_history(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
-        if len(said) >= budget and said[-1] in ("CHANGES", "REJECT"):
-            why = f"{len(said)} {lens} review rounds, the last {said[-1]}"
+        reads = review_reads(c, pid, lens)[conv.get("base", {}).get(lens, 0) :]
+        said = [r["verdict"] for r in reads]
+        earlier = {x for r in reads[:-1] for x in classes(r)}
+        again = sorted(x for x in classes(reads[-1]) if x in earlier) if reads else []
+        if said and said[-1] in ("CHANGES", "REJECT") and (len(said) >= budget or again):
+            why = (
+                f"{len(said)} {lens} review rounds, the last {said[-1]}"
+                if len(said) >= budget
+                else f"a blocking {lens} finding of class {again[0]!r} again, after an earlier round's"
+            )
             at = max(since, review_revisions(c, pid, lens)[-1][0])
             break
     if not why:
@@ -416,6 +476,11 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
             f"{review_path(c, pid, 'architecture').relative_to(c.home)} (templates/architecture.md), which the decision cites"
         )
     return text, at
+
+
+def classes(reading: Json) -> list[str]:
+    """The Class values of a review round's blocking findings."""
+    return [f["class"] for f in reading["findings"] if f["blocking"] and f["class"]]
 
 
 def converge_open(c: Campaign, pid: str, jobs: list[Json] | None = None) -> str:
@@ -507,17 +572,45 @@ def verdict(c: Campaign, pid: str, lens: str) -> str:
     if not review.exists():
         return "none yet"
     try:
-        return read_review(review.read_text())["verdict"] or "no verdict"
+        r = read_review(review.read_text())
     except CampaignError:
         return "rounds out of order"
+    return f"{r['verdict']} ({r['why']})" if r.get("why") else r["verdict"] or "no verdict"
+
+
+def newest_read(c: Campaign, pid: str, lens: str) -> Json | None:
+    """The lens's review as `read_review` reads its newest round; None without one, or out of order."""
+    path = review_path(c, pid, lens)
+    with contextlib.suppress(CampaignError, OSError):
+        return read_review(path.read_text())
+    return None
+
+
+def hunt_candidates(c: Campaign, pid: str, lens: str) -> list[str]:
+    """The newest round's findings marked Introduced main: they block nothing, and each is a hunt row."""
+    r = newest_read(c, pid, lens)
+    return [f["id"] for f in r["findings"] if f["main"] and f["kind"] != "nit"] if r else []
+
+
+def required_probes(c: Campaign, pid: str, lens: str) -> str:
+    """The newest round's "Not run" on one line: what the next round must probe; "" without one."""
+    r = newest_read(c, pid, lens)
+    para = re.split(r"\n\s*\n", r["not_run"].strip())[0] if r else ""
+    line = " ".join(para.split())
+    return "" if line.startswith("<") else line
 
 
 def review_step(said: str, pid: str, lens: str) -> str:
     """What a review's verdict asks for next."""
+    word = said.partition(" (")[0]
     if said == "APPROVE":
         return f"approved; `campaign accept {pid} {lens}`"
+    if word == "pending":
+        return f"verdict APPROVE {said}: APPROVE once they pass, CHANGES if one does not"
     if said == "CHANGES":
         return f"verdict CHANGES; fix what blocks, a test each, then `campaign accept {pid} {lens} --confirm FINDING=JOB ...` (the suite job)"
+    if word == "CHANGES":
+        return f"verdict {said}; fix it, then the {lens} reviewer reviews the fix"
     if said == "REJECT":
         return "verdict REJECT; re-plan the quest"
     if said == "none yet":
@@ -704,7 +797,11 @@ def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]
     for lens in p["lenses"]:
         acc = p.get("accepted", {}).get(lens)
         if not acc:
-            gaps.append(f"{lens} review not accepted: {review_step(verdict(c, pid, lens), pid, lens)}")
+            hunt = hunt_candidates(c, pid, lens)
+            gaps.append(
+                f"{lens} review not accepted: {review_step(verdict(c, pid, lens), pid, lens)}"
+                + (f"; hunt candidates (Introduced main): {', '.join(hunt)}: a hunt.md row each" if hunt else "")
+            )
         elif acc.get("criteria") != criteria_hash(c, pid):
             gaps.append(f"a criterion changed after {lens} was accepted: re-accept against the current criteria")
         elif "review" not in acc:
