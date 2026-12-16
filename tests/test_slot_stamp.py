@@ -658,7 +658,7 @@ class Stamp(CampaignCase):
         build: rerun with P, or with P's rerun building `build` at C2, it would refuse again; with P's
         rerun building `build` at C, it would run."""
         b = self.run_in(self.c, "true built", *build(), "--sync")
-        p = self.run_in(self.c2, "true unnamed", "--sync")
+        p = self.run_in(self.c2, f"{HIDDEN}; true unnamed", "--sync")
         reader = self.run_in(self.c, read(), "--after", p, "--sync")
         moved = f"was built at {self.c[:12]} by {b}, then {p} at {self.c2[:12]} may have written it"
         self.unbuilt(reader, moved)
@@ -697,7 +697,9 @@ class Stamp(CampaignCase):
                 "never built": lambda: None,
                 "built at other code": lambda: self.run_in(self.c2, "true built", *build(d), "--sync"),
                 "failed": lambda: self.run_in(self.c, "true failed", *build(d, then=" && false"), "--sync"),
-                "written since": lambda: self.run_in(self.c2, f"true written {d[-2:]}", "--sync"),
+                "written since": lambda: self.run_in(
+                    self.c2, f'x=bui; echo w >> "${{x}}{d[3:]}/w"; true written {d[-2:]}', "--sync"
+                ),
                 "gone": lambda: shutil.rmtree(self.slot / d),
             }
 
