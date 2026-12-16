@@ -118,26 +118,95 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   every run, or uses `--fresh`. `job submit` prints the parsed command
   and options to stderr, and warns when a submit flag such as `--ref` follows `--`.
 - **A job runs on its own code's build.** Before a job builds or runs in a slot, the runner adds a
-  line to the slot's stamp (`NAME.commit`: `JOB CODE`, CODE being the code tree reuse keys, of its
-  commit and `--ref` commits, so a `.campaign/`-only commit is the same code) and logs the last line
-  it found, so every result traces to the outputs it ran on. A job at a build B's code `--after` B
-  runs only if, since B, nothing ran in the slot but B's same-code dependents and the job's own
-  same-slot builds; else (a `--sync` job, a job with other `--env`, higher-priority work, a slot made
-  again) it ends 125 ("slot moved: built at X by J; K at Y ran since") without running its command,
-  and never counts as a result or a kill. Nothing reruns on its own: the log names the remedy,
-  `campaign job rerun JOB`, which reruns it with every passed same-slot build the slot no longer holds
-  for it, each built afresh in the slot. A slot build's first submission may reuse a copy built in
-  another checkout or slot (one no job there runs after), which holds nothing in this slot and guards
-  nothing: `job submit --force` builds it in the slot. A job at other code `--after` a build (a mutant
-  after its gate) is ordered, not guarded: it runs on whatever the slot holds unless its own command
-  builds. `job rerun` of a job moved to new code reruns its passed slot builds there; it drops a build
-  that failed and keeps one still running at its old code, so after a failed or running build use
-  `job rerun B S`. A job with other `--ref`s than its build is other code. A passed job that ran
-  `--after` a job B in its slot is a result only if no job at other code than B ran in the slot
-  between them, its own prerequisites aside (`raced`: by the stamp while it holds both lines, else
-  by start and end times; B pruned from the store leaves it unknown): a raced job is never reused,
-  never evidence, and stays in the store. Within one priority, the worker tries a slot's
-  same-code dependents of its latest build first; priority and aging come before that.
+  line to the slot's stamp (`NAME.commit`), CODE being the code tree reuse keys, of its commit and
+  `--ref` commits, so a `.campaign/`-only commit is the same code, and logs the last line it found, so
+  every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
+  `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file): a line is `JOB
+  CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
+  none (a slot stamped before directories reads so too). The directories come from the job's
+  `--build` and command (`jobs.job_dirs`):
+  - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
+    code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the forms
+    under "Forms it accepts but does not constrain" below pass it and break a stamp.
+  - The recogniser fails closed: what it does not fully understand vouches for nothing in a `--build`
+    and may write every directory in a command. It takes operators only from unquoted text, and does
+    not understand a word holding `#`, a backslash, an expansion other than a double-quoted `$PWD`, or
+    an unquoted glob or brace; a comment, a backtick or a nested substitution leaves the text unparsed.
+  - Only a `--build` vouches for D as built at its code, and only when its whole text is simple
+    commands joined by `&&` (one outer `sh -c` unwrapped, a redirection to a file allowed) in which
+    `cmake --build D`, `ninja -C D` or `make -C D` is followed only by the words below, and is
+    preceded only by configures, mkdir and build verbs; any other program stops the grammar there,
+    any other operator vouches for none, and submit says so. A build verb anywhere else (the
+    command, a `--build` outside that grammar, after a `cd`) writes D, vouching for none, and is no
+    read of D; a configure (`cmake -B D`) writes D too.
+  - The vouching shape: `--build 'cmake -S . -B build -G Ninja && cmake --build build'` (or ending
+    `ninja -C build`, `make -C build`). D is a top-level directory of the slot named `build`,
+    `build-*` or `build_*` (`./build/` too, not a file name such as `build-asan.log`); `.scratch/build`
+    and `build/sub` vouch for nothing. The words after D are each optional: `-jN`, `-kN`,
+    `--parallel N`, `--config C` and the target `all` or `--target all`. `cmake --build build -j8`
+    vouches; `cmake --build build -- -k 0` and `--target foo` do not.
+  - A job is silent about a directory it does not name only when every program it runs is one the
+    tool knows (the build verbs, a configure, ctest with only its options that run tests, mkdir, the
+    coreutils that write no file, a binary run from a build directory by a path without `..`); any
+    other program, a build verb naming no directory, and a job naming none may write every directory,
+    so it moves every chain at other code.
+  - A job that creates D (`mkdir D`, or a configure of D) in a slot that does not hold D builds D at
+    its code; in a slot that holds D, a mkdir into D reads it.
+  - A recognised mention of D makes the job a reader of D, checked before it runs: `cd D`, an
+    option's argument (`--test-dir D`, another tool's `tar -C D`), a redirection into D, `mkdir`, a
+    path (`D/...`, `./D`, `$PWD/D`, `../D`), `=D`. A bare positional argument of another program
+    (`./ab.sh build`, `npm run build`) is opaque. A text the tool cannot parse reads every directory it
+    mentions and may write every one.
+  - The limits: a reader reached through a script or variable (`./test.sh`, `B=build; ctest
+    --test-dir $B`) is unchecked; a path through a symlink is read as written; a program under a
+    `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
+    that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
+    `--after` a job that makes it at its code.
+  - Forms it accepts but does not constrain, each breaking a stamp:
+    - `sh -c` and `dash -c` text is read by bash's rules: under dash, `ninja -C D &>f` runs the build in
+      the background, so the job passes at once and vouches D whatever the build does.
+    - A program before the build verb is checked by name only: `make -C D -t && make -C D` touches every
+      target and vouches stale objects, and `tools/ninja` or `./scripts/cmake` passes as the real one.
+    - A redirection's file is unchecked: `ninja -C D 2>D/build.ninja` empties the manifest, ninja finds
+      no work, and D is vouched with stale objects.
+    - A program is known by its basename: `./test`, `scripts/ctest` or `tools/echo` counts as known, so a
+      repository script may write any directory while the job stays silent.
+    - Assignments, `env` and `export`, `local`, `read`, `set`, `unset` pass as understood: `PATH=scripts
+      ctest ...` runs a repository script as ctest, and the job stays silent.
+    - A binary of D after `cd X` or `PWD=X` runs from `X/D`, yet counts as D's own, so the job stays
+      silent about what it writes.
+    - A heredoc body is lexed as shell text: a quote in one body pairs with one in a later body, so the
+      command between them reads as a quoted argument of a known program.
+  - A job that reads a directory it does not write runs only when the last job that built that
+    directory by name did so at its code (or at code differing only in docs and `.campaign/` files)
+    and passed, no job that may write it (naming no directory) ran since at other code, and the
+    directory exists; else it ends 125 naming the stamp ("build directory D in slot S is stamped at
+    X by J", every refused directory in one message) and how to resubmit: with a `--build` ending
+    `&& cmake --build D` (or `ninja -C D`, `make -C D`), or `--after` a new such build at its code (a
+    build already stamped is behind the refusal). `job
+    rerun` of such a job refuses while the stamp would refuse it again, unless a build of D at its
+    code runs first (rerun with it, queued or running), and says the same. The stamp keeps, after each directory's last build, the
+    first line at each other code that may write it.
+  - A job at a build B's code `--after` B, where B writes a directory the job names, runs only if,
+    since B, no job wrote those directories but B's same-code dependents and the job's own same-slot
+    builds; else (a `--sync` job, other `--env`, higher-priority work, a slot made again) it ends 125
+    ("slot moved: built at X by J; K at Y ran since") without running its command, and never counts
+    as a result or a kill. A mutant building only its own `build-mutant-*` directory moves no chain.
+    Nothing reruns on its own: the log names the remedy, `campaign job rerun JOB`, which reruns it
+    with every passed same-slot build the slot no longer holds for it, each built afresh.
+  - A slot build's first submission may reuse a copy built in another checkout or slot (one no job
+    there runs after), which holds nothing in this slot and guards nothing: `job submit --force`
+    builds it in the slot. A job at other code `--after` a build (a mutant after its gate), or after a
+    build of directories it does not name, is ordered, not guarded. `job rerun` of a job moved to new
+    code reruns its passed slot builds there; it drops a build that failed and keeps one still running
+    at its old code, so after a failed or running build use `job rerun B S`. A job with other
+    `--ref`s than its build is other code.
+  - A passed job that ran `--after` a job B in its slot is a result only if no job at other code than
+    B wrote a directory it names between them, its own prerequisites aside (`raced`: by the stamp
+    while it holds both lines, else by start and end times; B pruned from the store leaves it
+    unknown): a raced job is never reused, never evidence, and stays in the store. Within one
+    priority, the worker tries first the same-code dependents of the latest build of each directory
+    in a slot; priority and aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30
   minutes, outside `--minutes`) in the job's checkout; a passed build's command then queues for its
   heavy hold, keeping the slot.
