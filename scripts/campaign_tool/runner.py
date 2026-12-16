@@ -561,6 +561,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
                 try:
                     s = x.stat(follow_symlinks=False)
                 except OSError:
+                    owed -= 1
                     continue  # not read: still owed
                 line = f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n"
                 h.update(line.encode(errors="surrogateescape"))
