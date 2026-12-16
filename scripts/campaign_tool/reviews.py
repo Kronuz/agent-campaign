@@ -473,7 +473,7 @@ def converge_gate(
     jobs = all_jobs() if jobs is None else jobs
     if any(j["spec"].get("commit") == commit and not j["spec"].get("fails_without") for j in proving(c, pid, jobs)):
         return
-    text, at = converge_item(c, pid, jobs, ruling=False)  # a ruling's wait holds accept and land only
+    text, at = converge_item(c, pid, jobs)  # mutant: a ruling's wait refuses jobs  # a ruling's wait holds accept and land only
     if not text:
         return
     p = c.quests[pid]
