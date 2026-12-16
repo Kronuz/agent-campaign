@@ -718,6 +718,7 @@ def vouches(text: str, unwrap: bool = True) -> frozenset[str]:
         return frozenset()
     if unwrap and len(tokens) == 3 and tokens[0] in SHELLS and tokens[1] == "-c":
         return vouches(tokens[2], False)
+    return frozenset(shell_dirs(text).verbs)
     if "\n" in text or any("$(" in w or "`" in w or "{" in w or "}" in w for w in tokens):
         return frozenset()
     found: set[str] = set()
