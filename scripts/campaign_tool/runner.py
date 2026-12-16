@@ -600,6 +600,7 @@ def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
     """Adds to SLOT's stamp a line `outside-JID` at no code (OUTSIDE) writing DIRS, made or removed, when
     there are any: writes job JID's runner saw that no job's line holds, so every reader of them at any
     code refuses (a removed one's named reader as gone, `unbuilt`)."""
+    dirs = frozenset(d for d in dirs if (jobs_dir() / "slots" / slot / d).is_dir())
     if dirs:
         write_stamp(
             slot,
