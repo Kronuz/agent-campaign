@@ -258,7 +258,7 @@ class Observed(CampaignCase):
     @unittest.skipIf(*ROOT)
     def test_a2_the_walk_is_blind_wherever_it_did_not_read_every_entry(self) -> None:
         """Blind: a directory holding one it cannot list or an entry it cannot stat, and a link at the top
-        to nothing or to a file. Read whole: a FIFO, a socket, a link out under Testing/. A file: neither."""
+        to nothing or to a file, a link into the top Testing/ (file or directory). Read whole: a FIFO, a socket, a link out under Testing/. A file: neither."""
         fingerprints = campaign_module().fingerprints
         root = self.root / "walk"
         for d in ("build-priv/priv", "build-ro/ro", "build-fifo", "build-sock", "build-ctest/Testing", "build-plain"):
@@ -273,6 +273,10 @@ class Observed(CampaignCase):
             os.chdir(here)
             sock.close()
         (root / "build-ctest" / "Testing" / "out").symlink_to(self.root)
+        for d, link in (("build-ctest-in", "tool"), ("build-ctest-in-dir", "bin")):
+            (root / d / "Testing" / "bin").mkdir(parents=True)
+            (root / d / "Testing" / "tool").write_text("")
+            (root / d / link).symlink_to(f"Testing/{link}")
         (root / "build-plain" / "f").write_text("")
         (root / "build-notes").write_text("")
         (root / "build-dangle").symlink_to(root / "gone")
@@ -285,8 +289,9 @@ class Observed(CampaignCase):
             (root / "build-priv" / "priv").chmod(0o755)
             (root / "build-ro" / "ro").chmod(0o755)
         read_whole = {"build-fifo", "build-sock", "build-ctest", "build-plain"}
-        self.assertEqual(set(digests), {"build-priv", "build-ro", *read_whole})
-        self.assertEqual(blind, {"build-priv", "build-ro", "build-dangle", "build-tofile"})
+        ctest_in = {"build-ctest-in", "build-ctest-in-dir"}
+        self.assertEqual(set(digests), {"build-priv", "build-ro", *ctest_in, *read_whole})
+        self.assertEqual(blind, {"build-priv", "build-ro", *ctest_in, "build-dangle", "build-tofile"})
 
     # A3: what a fingerprint must see, and what it must leave when no end comes
 

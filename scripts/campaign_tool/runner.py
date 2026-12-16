@@ -545,6 +545,7 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
     for name in sorted(x.name for x in tops if not x.is_symlink()):
         top_dir = str(root / name)
         inside = os.path.join(os.path.realpath(top_dir), "")
+        logs = os.path.join(inside, CTEST_LOGS, "")  # out of the digest: a link into it is not read
         h, todo, owed = hashlib.blake2b(digest_size=16), [top_dir], 1  # owed: entries met, not yet proven read
         while todo:
             top = todo.pop()
@@ -568,7 +569,9 @@ def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
                 if kind == stat.S_IFDIR:
                     todo.append(x.path)  # owed until it lists
                 elif kind in READ or (
-                    kind == stat.S_IFLNK and os.path.join(os.path.realpath(x.path), "").startswith(inside)
+                    kind == stat.S_IFLNK
+                    and (to := os.path.join(os.path.realpath(x.path), "")).startswith(inside)
+                    and not to.startswith(logs)
                 ):
                     owed -= 1
         found[name] = h.hexdigest()

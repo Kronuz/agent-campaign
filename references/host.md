@@ -134,12 +134,13 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     vouches for (a vouched build that changes nothing still writes D); a build its command names that
     changes nothing (`ninja -C D` beside a reader) moves no chain. The walk reads D whole when it lists
     every directory under D and every entry is a regular file, a directory, a FIFO or socket, or a
-    symlink resolving inside D (seen through its target); anything else, a symlink at the slot's top
-    included, leaves D to the text's prediction, and a slot whose root cannot be listed keeps the ALL
-    line. A digest misses a rewrite that keeps size and inode inside one tick of the filesystem's
-    timestamps (1-2 s on HFS+, FAT and NFSv3). The walk sees no file outside the build directories, so a
-    job whose text may write every directory keeps `.` (the rest of the slot): it moves the chains naming
-    no directory, and no other. A reader that leaves files in D writes D; one named exclusion,
+    symlink resolving inside D but not under `D/Testing/` (seen through its target); anything else, a
+    symlink at the slot's top included, leaves D to the text's prediction, and a slot whose root cannot
+    be listed keeps the ALL line. A digest misses a rewrite that keeps size and inode and lands in the
+    same timestamp tick as the file's previous change (ticks of 1-2 s on HFS+ and FAT). The walk sees
+    no file outside the build directories, so a job whose text may write every directory keeps `.` (the
+    rest of the slot): it moves the chains naming no directory, and no other. A reader that leaves
+    files in D writes D; one named exclusion,
     `D/Testing/` (ctest's own logs), is left out of the digest, as no output a reader runs lives there.
   - `outside-JOB none`: writes no job made. The digests at a job's end are kept beside the stamp
     (`NAME.digests`); at the next job's start, each directory whose digest moved since, removed ones
@@ -187,7 +188,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
     that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
     `--after` a job that makes it at its code. On a case-insensitive volume a build directory spelled
-    in another case (`Build` for `build`) is another name to the stamp.
+    in another case (`build-Debug` for `build-debug`) is another name to the stamp: a job writing one
+    does not move a chain naming the other.
   - Forms it accepts but does not constrain: the first three break a stamp; the last four mislead
     only the prediction, as the end walk records what they wrote:
     - `sh -c` and `dash -c` text is read by bash's rules: under dash, `ninja -C D &>f` runs the build in
