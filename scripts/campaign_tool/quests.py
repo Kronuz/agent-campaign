@@ -110,9 +110,9 @@ def cmd_init(a: argparse.Namespace) -> int:
     return 0
 
 
-CONFIG = ("ci", "ci_later", "code", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
+CONFIG = ("ci", "ci_later", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
 BUDGETS = ("round_budget", "evidence_budget")
-READABLE = (*CONFIG, *BUDGETS, "prs", "release")  # prs and release show in the listing only while set
+READABLE = (*CONFIG, *BUDGETS, "prs", "release", "code")  # these three show in the listing only while set
 
 
 def cmd_config(a: argparse.Namespace) -> int:
@@ -183,7 +183,7 @@ def cmd_config(a: argparse.Namespace) -> int:
             c.save("campaign: config " + " ".join(a.assignments))
     suites = {f"suite.{k}": v for k, v in c.state.get("suites", {}).items()}
     suites |= {f"pin_check.{k}": v for k, v in c.state.get("pin_checks", {}).items()}
-    shown = [k for k in ("prs", "release") if c.state.get(k)]
+    shown = [k for k in ("prs", "release", "code") if c.state.get(k)]
     for key in keys or [*CONFIG, *suites, *shown]:
         value = suites.get(key) or c.state.get(key, DISK_WARN_GB if key == "disk_warn" else "") or ""
         text = ",".join(value) if isinstance(value, list) else f"{value:g}" if isinstance(value, float) else str(value)
