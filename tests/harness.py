@@ -389,7 +389,7 @@ class CampaignCase(unittest.TestCase):
             self.env = {**env, "GIT_COMMITTER_DATE": dated, "GIT_AUTHOR_DATE": dated}
         try:
             head = ""
-            if code:  # the code first, so a State in the records never reads as set before the head
+            if code or not held:  # the code first (an empty FILES commits what the test staged)
                 self.git(repo, "add", *code)
                 self.git(repo, "commit", "-q", "-m", message)
                 head = self.git(repo, "rev-parse", "HEAD")
