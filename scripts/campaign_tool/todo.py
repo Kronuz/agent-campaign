@@ -255,13 +255,15 @@ def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
     return "\t".join([" ".join(heads), *(x for x in waiter_outcomes(c, pid, jobs) if failure(x))])
 
 
-JOB_FAILED = ("failed", "timeout", "interrupted", "corrupt")
+JOB_FAILED = ("failed", "timeout", "interrupted", "skipped", "corrupt")  # ended without passing, not by choice
 RUN_PASSED = ("completed: success", "completed: skipped", "completed: neutral")
 
 
 def failure(outcome: str) -> bool:
     """Whether a waiter's OUTCOME (`waiter_outcomes`: "WHAT SAID", SAID "live" while it runs) is a
-    failure: a job ended failed, a run completed without passing, the head's CI with a gate not passed."""
+    failure: a job ended failed or skipped (a job it runs after did not succeed), a run completed
+    without passing, the head's CI with a gate not passed. A cancelled job is the lead's or its
+    contributor's choice, not a failure."""
     if outcome.endswith(" live"):
         return False
     if outcome.startswith("job "):
