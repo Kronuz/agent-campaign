@@ -711,14 +711,20 @@ class Converge(CampaignCase):
         self.fails(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true", match="2 evidence rounds")
 
     def ruled_with_a_held_job(self) -> tuple[Path, Path, str]:
-        """A ruled quest with a job of it running until the file `go` exists: (worktree, go, job id)."""
+        """A ruled quest whose round is at its head, with its job running until the file `go` exists:
+        (worktree, go, job id). `gate.py PATH` waits on PATH instead."""
         wt = self.quest_with_criteria(files="app.py,gate.py")
         go = self.root / "go"
-        gate = f"import os, time\nfor _ in range(600):\n    if os.path.exists({str(go)!r}):\n        break\n    time.sleep(0.1)\n"
+        gate = (
+            "import os, sys, time\n"
+            f"path = sys.argv[1] if len(sys.argv) > 1 else {str(go)!r}\n"
+            "for _ in range(600):\n    if os.path.exists(path):\n        break\n    time.sleep(0.1)\n"
+        )
         self.commit(wt, {"gate.py": gate})
         self.rounds(["CHANGES"] * 3)
         self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
-        return wt, go, self.submit(wt, "--quest", "feat", "--", "python3 gate.py")
+        self.round_ended(wt, "feat")
+        return wt, go, self.submit(wt, "--quest", "feat", "--for", "A1", "--", "python3 gate.py")
 
     def todo_mails(self) -> list[dict[str, str]]:
         found = (self.home / ".git" / "campaign-mail").rglob("msg-*.json")
@@ -745,13 +751,78 @@ class Converge(CampaignCase):
         self.assertIn("todo: review feat (its ruling waits for a design-lens APPROVE", mails[0]["text"])
         self.assertIn("launch its design review", mails[0]["text"])
 
-    def test_a2_a_closed_to_do_is_not_posted_again_while_its_ask_is_unchanged(self) -> None:
+    def test_a2_a_closed_to_do_is_not_posted_again_when_only_a_waiter_ended(self) -> None:
+        wt, go, jid = self.ruled_with_a_held_job()
+        go2 = self.root / "go2"
+        other = self.submit(wt, "--", f"python3 gate.py {go2}")  # a waiter of no quest: no round of feat
+        journal = wt / ".campaign/demo/journal/feat.md"
+        text = journal.read_text().replace(
+            "State: ready for review at", f"State: waiting on jobs {jid} {other}; ready at"
+        )
+        self.commit(wt, {".campaign/demo/journal/feat.md": text})
+        go.touch()
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.assertTrue(self.mail_todo(0.0))
+        (first,) = self.todo_mails()
+        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "the design review is launched")
+        go2.touch()  # its waiter ends: the close's stamp no longer holds, its status and heads do
+        self.ok(self.home, "wait", other, "--timeout", "60")
+        self.mail_todo(3600.0)  # past the repeat interval
+        self.assertEqual([m for m in self.todo_mails() if m["id"] != first["id"]], [], "the same ask, closed")
+
+    def test_f1_a_launched_design_review_is_not_asked_for_again(self) -> None:
+        _, go, jid = self.ruled_with_a_held_job()
+        go.touch()
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.assertTrue(self.mail_todo(0.0))
+        self.ok(self.home, "set", "feat", "status=review")  # the lead runs the to-do's own command
+        self.mail_todo(3600.0)
+        self.mail_todo(7200.0)
+        self.assertEqual(len(self.todo_mails()), 1, "a launched design review is asked for again")
+
+    def test_f1_a_ruling_without_a_round_at_its_head_is_a_status(self) -> None:
+        wt = self.quest_with_criteria()
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        self.assertFalse(self.mail_todo(0.0), "no round for the ruling yet: nothing to review")
+        self.assertIn("its design review waits on a round at its head", self.ok(self.home, "status").out)
+        self.round_ended(wt, "feat")
+        jid = self.submit(wt, "--quest", "feat", "--for", "A1", "--", "true")
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.assertTrue(self.mail_todo(1.0), "its round ended: the design review to-do")
+
+    def test_f2_a_closed_land_to_do_mails_again_once_its_head_moves(self) -> None:
+        self.ok(self.home, "new", "ready", "--title", "ready", "--risk", "low", "--check", "unit=true")
+        self.ok(self.home, "set", "ready", "files=ready.py")
+        self.no_criteria(self.home, "ready")
+        self.ok(self.home, "start", "ready")
+        self.commit(self.wt("ready"), {"ready.py": "done\n"})
+        self.verified("ready")
+        self.assertTrue(self.mail_todo(0.0))
+        (first,) = self.todo_mails()
+        self.assertIn("todo: land ready (nothing keeps it from landing", first["text"])
+        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "landing it")
+        self.commit(self.wt("ready"), {"ready.py": "again\n"})  # the same ask at a new head: a new ask
+        self.verified("ready")
+        self.mail_todo(3600.0)
+        again = [m["text"] for m in self.todo_mails() if m["id"] != first["id"]]
+        self.assertEqual(len(again), 1, again)
+        self.assertIn("todo: land ready (nothing keeps it from landing", again[0])
+
+    def test_f3_the_round_after_a_design_changes_asks_for_its_review_once(self) -> None:
         wt, go, jid = self.ruled_with_a_held_job()
         go.touch()
         self.ok(self.home, "wait", jid, "--timeout", "60")
         self.mail_todo(0.0)
         (first,) = self.todo_mails()
-        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "the design review is launched")
-        self.commit(wt, {"app.py": "print('journal')\n"})  # the quest moves: its close's stamp no longer holds
-        self.mail_todo(3600.0)  # past the repeat interval
-        self.assertEqual(self.todo_mails(), [], "the same ask, closed: not posted again")
+        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "design review launched")
+        self.review("feat", "design", "CHANGES", commit=f"{99:040x}", findings=(("F1", "yes", "defect"),))
+        self.commit(wt, {"app.py": "print('round 5')\n"})  # the contributor's next round
+        self.round_ended(wt, "feat")
+        j2 = self.submit(wt, "--quest", "feat", "--for", "A1", "--", "true")
+        self.ok(self.home, "wait", j2, "--timeout", "60")
+        self.mail_todo(3600.0)
+        self.mail_todo(3601.0)
+        again = [m["text"] for m in self.todo_mails() if m["id"] != first["id"]]
+        self.assertEqual(len(again), 1, again)
+        self.assertIn("feat (its ruling waits for a design-lens APPROVE reviewed after it", again[0])

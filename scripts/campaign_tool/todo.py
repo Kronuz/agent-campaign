@@ -113,13 +113,20 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
 STALE_DAYS = 7  # an owner park older than this is listed first, as waiting on the owner
 
 
-def ruled(c: Campaign, k: str, jobs: list[Json]) -> Json:
+def ruled(c: Campaign, k: str, p: Json, jobs: list[Json]) -> Json:
     """Quest K's converge item once the lead ruled: what is left is a design review of the ruling's
-    code, a status while K's jobs run (it mails no one), then a review to-do once they end."""
+    round. A status (it mails no one) while that review is under way (status review), while K's jobs
+    run or before a round is at K's head; a review to-do once K is active with a round at its head."""
+    wait = f"campaign status {k}"
     live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
+    if p["status"] != "active":
+        return item("converge", k, f"converge {k}: {RULING_WAITS}; its design review is under way", wait, mail=False)
     if live:
         text = f"converge {k}: {RULING_WAITS}; its design review waits on {plural(len(live), 'job')}: {' '.join(live)}"
         return item("converge", k, text, f"campaign wait {' '.join(live)}", mail=False)
+    if not round_at_head(c, k, p, jobs):
+        text = f"converge {k}: {RULING_WAITS}; its design review waits on a round at its head"
+        return item("converge", k, text, wait, mail=False)
     text = f"review {k}: {RULING_WAITS}; its jobs ended: launch its design review"
     return item("review", k, text, f"campaign set {k} status=review")
 
@@ -165,7 +172,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             continue
         if text := converge_open(c, k, jobs):
             if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
-                items.append(ruled(c, k, jobs))
+                items.append(ruled(c, k, p, jobs))
             else:
                 items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
             continue
@@ -250,6 +257,11 @@ def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
     return " ".join([*heads, waiters])
 
 
+def place(stamp: str) -> str:
+    """A `stamp` without its waiter digest: the quest's status and heads."""
+    return stamp.rpartition(" ")[0]
+
+
 def closed_mail(c: Campaign) -> set[str]:
     """The tokens of the to-do mails the lead closed (`message --close` keeps a message whole; one
     the tool settled keeps only its id)."""
@@ -262,8 +274,9 @@ def closed_mail(c: Campaign) -> set[str]:
 
 def closed(c: Campaign, jobs: list[Json], asks: dict[str, str] | None = None) -> set[str]:
     """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
-    while their quest stands where it stood then (`stamp`) or the item asks what it asked then
-    (ASKS, by key: `said`), so a job ending under an unchanged ask does not post it again."""
+    while their quest stands where it stood then (`stamp`), or stands at the same status and heads
+    (`place`) and the item asks what it asked then (ASKS, by key: `said`): a waiter ending under an
+    unchanged ask does not post it again, a head move does."""
     tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
     stamps: dict[str, str] = {}
@@ -273,7 +286,8 @@ def closed(c: Campaign, jobs: list[Json], asks: dict[str, str] | None = None) ->
             pid = str(v.get("quest"))
             if pid not in stamps:
                 stamps[pid] = stamp(c, pid, jobs)
-            if v["stamp"] == stamps[pid] or (v.get("said") is not None and v["said"] == (asks or {}).get(str(k))):
+            same = v.get("said") is not None and v["said"] == (asks or {}).get(str(k))
+            if v["stamp"] == stamps[pid] or (same and place(v["stamp"]) == place(stamps[pid])):
                 out.add(str(k))
     return out
 
