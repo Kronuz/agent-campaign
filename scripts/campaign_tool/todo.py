@@ -307,7 +307,7 @@ def closed(c: Campaign, jobs: list[Json]) -> set[str]:
             if pid not in stamps:
                 stamps[pid] = stamp(c, pid, jobs)
             now = stamps[pid]
-            if place(v["stamp"]) == place(now) and failures(now) <= failures(v["stamp"]):
+            if place(v["stamp"]) == place(now):
                 out.add(str(k))
     return out
 
