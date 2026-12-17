@@ -38,7 +38,15 @@ from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
 from .repo import ancestor, frozen, has_ref, rev, same_repo
-from .reviews import converge_open, landing_gaps, required_probes, task_gaps
+from .reviews import (
+    RULING_WAITS,
+    converge_item,
+    converge_open,
+    landing_gaps,
+    required_probes,
+    ruling_waits,
+    task_gaps,
+)
 from .state import branches, registry
 from .worker import drains, light_slots, light_weight
 
@@ -105,6 +113,17 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
 STALE_DAYS = 7  # an owner park older than this is listed first, as waiting on the owner
 
 
+def ruled(c: Campaign, k: str, jobs: list[Json]) -> Json:
+    """Quest K's converge item once the lead ruled: what is left is a design review of the ruling's
+    code, a status while K's jobs run (it mails no one), then a review to-do once they end."""
+    live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
+    if live:
+        text = f"converge {k}: {RULING_WAITS}; its design review waits on {plural(len(live), 'job')}: {' '.join(live)}"
+        return item("converge", k, text, f"campaign wait {' '.join(live)}", mail=False)
+    text = f"review {k}: {RULING_WAITS}; its jobs ended: launch its design review"
+    return item("review", k, text, f"campaign set {k} status=review")
+
+
 def owner_parks(c: Campaign, now: float | None = None) -> list[Json]:
     """The quests parked until owner, oldest first: quest, question, age in days, `answered` (the
     decisions citing its question id: the park is over) and `maybe` (for a quoted question, the
@@ -145,7 +164,10 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if p["status"] not in ("active", "review") or not p.get("branch") or not has_ref(repo, p["branch"]):
             continue
         if text := converge_open(c, k, jobs):
-            items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
+            if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
+                items.append(ruled(c, k, jobs))
+            else:
+                items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
             continue
         for task, t in sorted(p.get("tasks", {}).items()):
             name = f"{k}--{task}"
@@ -203,7 +225,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
-    shut = closed(c, jobs)
+    shut = closed(c, jobs, {x["key"]: said(x) for x in items})
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
     order = critical_path(c)
@@ -238,9 +260,10 @@ def closed_mail(c: Campaign) -> set[str]:
     }
 
 
-def closed(c: Campaign, jobs: list[Json]) -> set[str]:
+def closed(c: Campaign, jobs: list[Json], asks: dict[str, str] | None = None) -> set[str]:
     """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
-    while their quest stands where it stood then (`stamp`)."""
+    while their quest stands where it stood then (`stamp`) or the item asks what it asked then
+    (ASKS, by key: `said`), so a job ending under an unchanged ask does not post it again."""
     tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
     stamps: dict[str, str] = {}
@@ -250,7 +273,7 @@ def closed(c: Campaign, jobs: list[Json]) -> set[str]:
             pid = str(v.get("quest"))
             if pid not in stamps:
                 stamps[pid] = stamp(c, pid, jobs)
-            if v["stamp"] == stamps[pid]:
+            if v["stamp"] == stamps[pid] or (v.get("said") is not None and v["said"] == (asks or {}).get(str(k))):
                 out.add(str(k))
     return out
 
@@ -418,7 +441,7 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
         if items and (due or asks != rec.get("sent")):
             for x in items:  # what the lead closes, with the message, is the quest as it stood when sent
                 seen.setdefault(x["key"], {"first": now}).update(sent=now, token=token, quest=x["quest"])
-                seen[x["key"]]["stamp"] = stamp(c, x["quest"], jobs)
+                seen[x["key"]].update(stamp=stamp(c, x["quest"], jobs), said=asks[x["key"]])
             lines = [mail_line(c, x, jobs, now - float(seen[x["key"]]["first"]), now) for x in items]
             text = "to do, critical path first:\n" + "\n".join(lines)
     if text or not items:  # recorded before the message: its own token must not settle it

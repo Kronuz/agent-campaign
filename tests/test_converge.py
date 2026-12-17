@@ -709,3 +709,49 @@ class Converge(CampaignCase):
         self.assertNotIn("jobs run", item)
         self.commit(wt, {"app.py": "print(9)\n"})
         self.fails(wt, "job", "submit", "--quest", "feat", "--for", "A1", "--", "true", match="2 evidence rounds")
+
+    def ruled_with_a_held_job(self) -> tuple[Path, Path, str]:
+        """A ruled quest with a job of it running until the file `go` exists: (worktree, go, job id)."""
+        wt = self.quest_with_criteria(files="app.py,gate.py")
+        go = self.root / "go"
+        gate = f"import os, time\nfor _ in range(600):\n    if os.path.exists({str(go)!r}):\n        break\n    time.sleep(0.1)\n"
+        self.commit(wt, {"gate.py": gate})
+        self.rounds(["CHANGES"] * 3)
+        self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
+        return wt, go, self.submit(wt, "--quest", "feat", "--", "python3 gate.py")
+
+    def todo_mails(self) -> list[dict[str, str]]:
+        found = (self.home / ".git" / "campaign-mail").rglob("msg-*.json")
+        return sorted((json.loads(f.read_text()) for f in found), key=lambda m: int(m["id"].partition("-")[2]))
+
+    def mail_todo(self, now: float) -> bool:
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return tool.todo.mail_todo(tool.find_campaign(self.home), tool.all_jobs(), now, "w")
+
+    def test_a1_a_ruling_s_wait_neither_mails_nor_wakes_until_its_jobs_end_then_asks_once(self) -> None:
+        _, go, jid = self.ruled_with_a_held_job()
+        self.assertIn("converge feat: its ruling waits for a design-lens APPROVE reviewed after it", self.open_item())
+        self.assertFalse(self.mail_todo(0.0), "a status while its jobs run, not a to-do")
+        self.assertEqual(self.todo_mails(), [])
+        r = self.run_cli(self.home, "wait", "--commits", "--timeout", "2")  # the lead's wait
+        self.assertIn("woken by: timeout after 2s (no new to-do)", r.out, f"nor wakes the lead:\n{r.text}")
+        go.touch()
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.assertTrue(self.mail_todo(1.0))
+        self.mail_todo(2.0)
+        mails = self.todo_mails()
+        self.assertEqual(len(mails), 1, mails)
+        self.assertIn("todo: review feat (its ruling waits for a design-lens APPROVE", mails[0]["text"])
+        self.assertIn("launch its design review", mails[0]["text"])
+
+    def test_a2_a_closed_to_do_is_not_posted_again_while_its_ask_is_unchanged(self) -> None:
+        wt, go, jid = self.ruled_with_a_held_job()
+        go.touch()
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.mail_todo(0.0)
+        (first,) = self.todo_mails()
+        self.ok(self.home, "message", ":", "--close", first["id"], "--reason", "the design review is launched")
+        self.commit(wt, {"app.py": "print('journal')\n"})  # the quest moves: its close's stamp no longer holds
+        self.mail_todo(3600.0)  # past the repeat interval
+        self.assertEqual(self.todo_mails(), [], "the same ask, closed: not posted again")
