@@ -121,13 +121,39 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   line to the slot's stamp (`NAME.commit`), CODE being the code tree reuse keys, of its commit and
   `--ref` commits, so a `.campaign/`-only commit is the same code, and logs the last line it found, so
   every result traces to the outputs it ran on. The stamp is kept per build directory (`build`,
-  `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file): a line is `JOB
-  CODE<TAB>writes=D,... reads=D,...`, or `JOB CODE` for a job that may write every directory and reads
-  none (a slot stamped before directories reads so too). The directories come from the job's
-  `--build` and command (`jobs.job_dirs`):
+  `build-*`, `build_*`; a name with a file's extension, `build-asan.log`, is a file). What a job reads
+  and builds comes from its `--build` and command (`jobs.job_dirs`); what it writes is observed. A line
+  is one of three kinds:
+  - `JOB CODE`: a job that may write every directory. The runner writes it before the job runs; at the
+    job's end it is replaced, so one left is a running job, a runner that died, or a slot stamped
+    before directories. Every reader at other code refuses; a build of D at the reader's code clears it.
+  - `JOB CODE<TAB>writes=D,... reads=D,...`: a finished job. At its end (any exit, still under the
+    slot's lock) the runner walks each build directory at the slot's root, digesting every entry's
+    path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime), and
+    writes the directories whose digest changed since the job's start plus those its `--build`
+    vouches for (a vouched build that changes nothing still writes D); a build its command names that
+    changes nothing (`ninja -C D` beside a reader) moves no chain. The walk reads D whole when it lists
+    every directory under D and every entry is a regular file, a directory, a FIFO or socket, or a
+    symlink resolving inside D but not under `D/Testing/` (seen through its target); anything else, a
+    symlink at the slot's top included, leaves D to the text's prediction, and a slot whose root cannot
+    be listed keeps the ALL line. A digest misses a rewrite that keeps size and inode and lands in the
+    same timestamp tick as the file's previous change (ticks of 1-2 s on HFS+ and FAT). The walk sees
+    no file outside the build directories, so a job whose text may write every directory keeps `.` (the
+    rest of the slot): it moves the chains naming no directory, and no other. A reader that leaves
+    files in D writes D; one named exclusion,
+    `D/Testing/` (ctest's own logs), is left out of the digest, as no output a reader runs lives there.
+  - `outside-JOB none`: writes no job made. The digests at a job's end are kept beside the stamp
+    (`NAME.digests`); at the next job's start, each directory whose digest moved since, removed ones
+    included, gets this line, as does a directory changed by a job without a line of its own (refused,
+    or its prepare failed). Every reader of it, at any code, refuses (a named reader of a removed one
+    as gone) and prints the remedy: a build of D at the reader's code, which clears it. A chain naming
+    no directory refuses it too ("slot moved"); a new run of the build that chain follows clears it.
+    A write between jobs behind what the walk cannot read gets no line: no job, so no prediction.
+  - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
+    job runs on (`guards`); the stamp holds what the job wrote where the walk sees.
   - The threat model: stamps guard honest mistakes (a stale tree, a forgotten build, a job at other
-    code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the forms
-    under "Forms it accepts but does not constrain" below pass it and break a stamp.
+    code moving the slot), not shell written to defeat them. The recogniser is no sandbox; the first
+    three forms under "Forms it accepts but does not constrain" below pass it and break a stamp.
   - The recogniser fails closed: what it does not fully understand vouches for nothing in a `--build`
     and may write every directory in a command. It takes operators only from unquoted text, and does
     not understand a word holding `#`, a backslash, an expansion other than a double-quoted `$PWD`, or
@@ -161,8 +187,11 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     --test-dir $B`) is unchecked; a path through a symlink is read as written; a program under a
     `build*` directory that is no build tree (`build-aux/`) is read as a binary of it; a `build*` name
     that is not a build tree (a corpus directory) has no build-verb remedy, so its reader runs
-    `--after` a job that makes it at its code.
-  - Forms it accepts but does not constrain, each breaking a stamp:
+    `--after` a job that makes it at its code. On a case-insensitive volume a build directory spelled
+    in another case (`build-Debug` for `build-debug`) is another name to the stamp: a job writing one
+    does not move a chain naming the other.
+  - Forms it accepts but does not constrain: the first three break a stamp; the last four mislead
+    only the prediction, as the end walk records what they wrote:
     - `sh -c` and `dash -c` text is read by bash's rules: under dash, `ninja -C D &>f` runs the build in
       the background, so the job passes at once and vouches D whatever the build does.
     - A program before the build verb is checked by name only: `make -C D -t && make -C D` touches every

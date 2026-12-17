@@ -296,8 +296,7 @@ class Source(Raced):
     def test_a3_stamp_raced_beats_times(self) -> None:
         """The stamp holds B, X, J; X's times say it ran before B: the stamp wins, J is raced."""
         build, check = self.shape(stamp=True)
-        lines = self.stamp.read_text().split()
-        other = lines[2]
+        other = self.tool().stamp_lines("s")[1].job
         self.edit_state(other, started=self.job(build)["started"] - 100, ended=self.job(build)["started"] - 50)
         self.assertNotEqual(self.run_in(self.c, self.CHECK, "--after", build), check)
         tool = self.tool()

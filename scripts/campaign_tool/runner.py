@@ -6,12 +6,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
+import json
 import math
 import os
 import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -49,6 +52,7 @@ from .core import (
     write_json,
 )
 from .jobs import (
+    ALL,
     FAILS_WITHOUT,
     Dirs,
     Line,
@@ -56,6 +60,7 @@ from .jobs import (
     attempt_dir,
     awaited,
     bearing,
+    build_dir,
     campaign_env,
     claim,
     fails_without_miss,
@@ -100,6 +105,7 @@ def drop_slot(slot: Path) -> bool:
         common = git(slot, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
         worktree_remove(str(Path(common).parent) if common else str(slot), slot)
         stamp_file(slot.name).unlink(missing_ok=True)
+        digests_file(slot.name).unlink(missing_ok=True)
         slot.with_name(slot.name + ".lock").unlink(missing_ok=True)  # a waiter that opened it retries
     return True
 
@@ -462,6 +468,7 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
                 if slot.exists():
                     say(f"campaign: slot {slot.name} made again: {why}")
                 stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
+                digests_file(slot.name).unlink(missing_ok=True)
                 shutil.rmtree(slot, ignore_errors=True)
                 worktree_add(repo, slot, spec["commit"], beat)
                 if why := reset(slot, spec["commit"]):
@@ -476,9 +483,9 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
 
 
 def restamp(spec: Json, jid: str, log: Path) -> str:
-    """Logs the stamp a slot job finds at its start and adds its own line, under the slot's lock; a job
-    whose build the slot no longer holds (slot_moved), or that reads a build directory not built at its
-    code (`unbuilt`), leaves the stamp and gets the cause."""
+    """Logs the stamp a slot job finds at its start and adds its own line, ALL until its end (`observe`),
+    under the slot's lock; a job whose build the slot no longer holds (slot_moved), or that reads a build
+    directory not built at its code (`unbuilt`), leaves the stamp and gets the cause."""
     slot = spec["slot"]
     lines = stamp_lines(slot)
     dirs = slot_dirs(spec)
@@ -495,8 +502,9 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
             print(f"campaign: {moved}. The command did not run: `campaign job rerun {jid}`", file=note)
         if unready:  # a rerun finds the same stamp: the job needs a build of its own code
             print(f"campaign: {unready}. The command did not run: {UNBUILT_REMEDY}", file=note)
-    if not moved and not unready:
-        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()), dirs)
+    if not moved and not unready:  # a runner that dies leaves it ALL
+        write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
+        _watched[slot] = (_watched[slot][0], dirs)
     return moved or unready
 
 
@@ -505,6 +513,136 @@ UNBUILT_REMEDY = (
     "`make -C D`; simple commands joined by && alone vouch), in the slot, or --after a new such build at its code: "
     "no build already stamped makes the stamp hold it"
 )
+
+
+OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: every reader's other code
+# the slot outside its build directories, which the walk does not see: a job predicted to write ALL may have
+# written there, so its line moves the chains naming no directory (they read ALL), and no other
+REST = "."
+# the kinds whose stat shows every write: a file's moves with it; a FIFO or socket stores no bytes
+READ = frozenset({stat.S_IFREG, stat.S_IFIFO, stat.S_IFSOCK})
+CTEST_LOGS = "Testing"  # ctest's own logs at a build directory's top: no output a reader runs, so no write
+# a slot's (fingerprints at its last job's end, the running job's predicted directories) while its runner holds it
+_watched: dict[str, tuple[dict[str, str], Dirs | None]] = {}
+
+
+def digests_file(slot: str) -> Path:
+    """Build slot SLOT's fingerprints at its last job's end (`observe`), beside its stamp."""
+    return jobs_dir() / "slots" / f"{slot}.digests"
+
+
+def fingerprints(root: Path) -> tuple[dict[str, str], frozenset[str]]:
+    """Each build directory at ROOT's top (`jobs.build_dir`) and a digest of every entry under it but its
+    top's CTEST_LOGS: its path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which
+    keep mtime). Also those the walk did not read whole, blind: a symlink at the top, and a directory
+    where an entry stayed owed (not listed, not statted, a link resolving outside it, a kind not in READ)."""
+    try:
+        tops = [x for x in os.scandir(root) if build_dir(x.name) and (x.is_symlink() or x.is_dir())]
+    except FileNotFoundError:  # no slot yet: no build directory
+        return {}, frozenset()
+    found: dict[str, str] = {}
+    seen: set[str] = set()
+    for name in sorted(x.name for x in tops if not x.is_symlink()):
+        top_dir = str(root / name)
+        inside = os.path.join(os.path.realpath(top_dir), "")
+        logs = os.path.join(inside, CTEST_LOGS, "")  # out of the digest: a link into it is not read
+        h, todo, owed = hashlib.blake2b(digest_size=16), [top_dir], 1  # owed: entries met, not yet proven read
+        while todo:
+            top = todo.pop()
+            try:
+                entries = sorted(os.scandir(top), key=lambda x: x.name)
+            except OSError as e:  # not listed: a change when the error is new, and still owed
+                h.update(f"{top}\0{e.errno}\n".encode(errors="surrogateescape"))
+                continue
+            owed += len(entries) - 1  # the directory is read; its entries are met
+            for x in entries:
+                if top == top_dir and x.name == CTEST_LOGS:
+                    owed -= 1
+                    continue
+                try:
+                    s = x.stat(follow_symlinks=False)
+                except OSError:
+                    continue  # not read: still owed
+                line = f"{x.path}\0{s.st_size}\0{s.st_mtime_ns}\0{s.st_ctime_ns}\0{s.st_ino}\n"
+                h.update(line.encode(errors="surrogateescape"))
+                kind = stat.S_IFMT(s.st_mode)
+                if kind == stat.S_IFDIR:
+                    todo.append(x.path)  # owed until it lists
+                elif kind in READ or (
+                    kind == stat.S_IFLNK
+                    and (to := os.path.join(os.path.realpath(x.path), "")).startswith(inside)
+                    and not to.startswith(logs)
+                ):
+                    owed -= 1
+        found[name] = h.hexdigest()
+        if not owed:
+            seen.add(name)
+    return found, frozenset(x.name for x in tops) - seen
+
+
+def changed(before: Mapping[str, str], after: Mapping[str, str]) -> frozenset[str]:
+    """The build directories whose fingerprint differs, made or removed included."""
+    return frozenset(d for d in {*before, *after} if before.get(d) != after.get(d))
+
+
+def watch(spec: Json, jid: str) -> None:
+    """At job JID's start, under its slot's lock: fingerprints the slot's build directories, and gives
+    the directories changed since the last job's end, written outside any job, a line at no code."""
+    slot = spec["slot"]
+    now, _ = fingerprints(jobs_dir() / "slots" / slot)
+    try:
+        last = json.loads(digests_file(slot).read_text())
+    except (OSError, ValueError):
+        last = None  # a slot no job observed: nothing to compare with
+    if last is not None:
+        outside(slot, jid, changed(last, now))
+    _watched[slot] = (now, None)
+
+
+def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
+    """Adds to SLOT's stamp a line `outside-JID` at no code (OUTSIDE) writing DIRS, made or removed, when
+    there are any: writes job JID's runner saw that no job's line holds, so every reader of them at any
+    code refuses (a removed one's named reader as gone, `unbuilt`)."""
+    if dirs:
+        write_stamp(
+            slot,
+            f"outside-{jid}",
+            OUTSIDE,
+            awaited(slot, all_jobs()),
+            Dirs(dirs, frozenset(), frozenset(), frozenset()),
+        )
+
+
+def observe(spec: Json, jid: str) -> None:
+    """At job JID's end (any exit), under its slot's lock: walks the slot's build directories again and
+    rewrites JID's ALL line (`restamp`) with those it changed and those its --build vouches for; a
+    directory the walk cannot see into (`fingerprints`) keeps the prediction, and one predicted ALL keeps
+    REST.
+    A job without a line that changed one (its prepare remade the slot) gets a line at no code. Stores
+    the fingerprints for the next job's start (`watch`)."""
+    slot = spec["slot"]
+    if slot not in _watched:
+        return
+    start, dirs = _watched.pop(slot)
+    now, blind = fingerprints(jobs_dir() / "slots" / slot)
+    wrote = changed(start, now)
+    if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
+        hidden = blind if ALL in dirs.writes else dirs.writes & blind
+        writes = wrote | dirs.builds | hidden | ({REST} if ALL in dirs.writes else set())
+        write_stamp(
+            slot,
+            jid,
+            slot_code(spec),
+            awaited(slot, all_jobs()),
+            Dirs(writes, dirs.reads - writes, dirs.builds, dirs.creates),
+        )
+        lines = stamp_file(slot).read_text().splitlines(keepends=True)
+        mine = [i for i, x in enumerate(lines) if x.split(" ", 1)[0] == jid]
+        if len(mine) > 1:
+            atomic_write(stamp_file(slot), "".join(x for i, x in enumerate(lines) if i != mine[0]))
+    else:
+        outside(slot, jid, wrote)
+    atomic_write(digests_file(slot), json.dumps(now, sort_keys=True))
 
 
 def slot_dirs(spec: Json) -> Dirs:
@@ -518,8 +656,8 @@ def slot_dirs(spec: Json) -> Dirs:
 def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
     """Why job SPEC must not read the build directories it reads in its slot (`slot_dirs`), REBUILT aside,
     from the slot's stamp LINES: no line builds the directory by name, or its last build is gone from
-    the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or a later line that
-    may write it (ALL) ran at other code, or the directory is gone; every refused one in one message. ""
+    the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or the directory is
+    gone, or a later line that may write it (ALL) ran at other code; every refused one in one message. ""
     when each was built at its code."""
     slot = spec["slot"]
     refused: list[str] = []
@@ -540,10 +678,10 @@ def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str
                 why = f"is stamped at {at}"
             elif not built_ok(writer):
                 why = f"was last built at {at}, which did not pass"
-            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
-                why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
             elif not (jobs_dir() / "slots" / slot / d).is_dir():
                 why = f"is gone (last built at {at})"
+            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
+                why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
             else:
                 continue
         refused.append(f"build directory {d} in slot {slot} {why}")
@@ -765,7 +903,12 @@ def release(spec: Json, d: Path) -> None:
     (a slot's checkouts stay for the next job there)."""
     fh = _slot_locks.pop(spec.get("slot") or "", None)
     if fh is not None:
-        fh.close()
+        try:
+            observe(spec, d.name)
+        except OSError as e:  # its ALL line stays, and the next job's start sees what it wrote
+            print(f"campaign: observing the slot's writes failed: {e}", file=sys.stderr)
+        finally:
+            fh.close()
     if spec.get("keep"):
         return
     if spec.get("commit"):
@@ -937,6 +1080,12 @@ def cmd_run(a: argparse.Namespace) -> int:
     if slot and (why := slot_lock(slot, beat, d / "cancel", time.time() + wait_max)):
         finish(job, -1, why, fence=me)  # it holds nothing: the slot and its lock stay the holder's
         return 0
+    if slot:
+        try:
+            watch(spec, d.name)
+        except OSError as e:  # its end then finds every build directory changed
+            print(f"campaign: fingerprinting the slot failed: {e}", file=sys.stderr)
+            _watched[slot.name] = ({}, None)
     try:
         with open(ad / "log", "a") as note:
             cwd = prepare(spec, d, lambda x: print(x, file=note, flush=True))
