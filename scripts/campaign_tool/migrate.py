@@ -25,7 +25,7 @@ def common(repo: Path) -> Path:
 
 def point(code: Path, name: str, home: Path | None) -> None:
     """Sets (or with None drops) NAME's records home in the code repository's common git directory."""
-    homes = {**moved_homes(common(code)), name: home}
+    homes = {name: home}
     text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
     f = common(code) / "campaign-home"
     if text and (not f.exists() or f.read_text() != text):
