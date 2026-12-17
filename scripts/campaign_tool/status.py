@@ -250,7 +250,7 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
                 if jp is None or jp == wt or not jp.exists():
                     out.append(("warning", f"{name}: its journal's worktree in the home is missing"))
             head = rev(repo, branch)
-            if name == pid and ancestor(repo, head, main) and head != p["base"]:  # base: a full commit id
+            if name == pid and ancestor(repo, head, main) and head != rev(repo, p["base"]):  # base: a full commit id
                 out.append(
                     (
                         "warning",
