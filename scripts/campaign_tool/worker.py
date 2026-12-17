@@ -928,8 +928,8 @@ def done_with(job: Json, asker: Line, at: float, cited: dict[Asker, set[str]]) -
     with a job its current Evidence rows do not cite whose result cannot count at the head of the
     asker's own line (the task's while it lives, else the quest's): for a fails-without job cut from
     that line (`cut_from`), by evidence's rule (`mutant_moved`); else its code, on that line, short
-    of main's code (`main_code`, a reference, unless it was the line's head at AT: a fresh quest's
-    own run apart), not behind the head the line had at AT, and not carried to the head (`placed_at`). CITED caches each quest's cited jobs."""
+    of main's code (`main_code`, a reference), not behind the head the line had at AT, and not
+    carried to the head (`placed_at`). CITED caches each quest's cited jobs."""
     ident, pid, task = asker
     h = campaign_at(ident, None) if pid else None
     if h is None or pid not in h.quests:
@@ -961,11 +961,9 @@ def done_with(job: Json, asker: Line, at: float, cited: dict[Asker, set[str]]) -
                 if moved
                 else ""
             )
-        if commit == head or not ancestor(repo, commit, head):
+        if commit == head or not ancestor(repo, commit, head) or main_code(repo, commit, head, p):
             return ""
         then = ran_at(repo, own_line(repo, line, p, head), int(at))
-        if main_code(repo, commit, head, p) and then != commit:  # asked at its head: the quest's own
-            return ""
         if then and then != commit and ancestor(repo, commit, then) and not placed(spec, then, p):
             return ""  # asked for behind the head on purpose: an A/B side, a bisect step, a reviewed commit
         return "" if placed(spec, head, p) else f"{journal_of(p, pid, task)[0]}'s head moved to {head[:12]}"
