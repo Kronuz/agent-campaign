@@ -262,8 +262,7 @@ RUN_PASSED = ("completed: success", "completed: skipped", "completed: neutral")
 def failure(outcome: str) -> bool:
     """Whether a waiter's OUTCOME (`waiter_outcomes`: "WHAT SAID", SAID "live" while it runs) is a
     failure: a job ended failed, a run completed without passing, the head's CI with a gate not passed."""
-    if outcome.endswith(" live"):
-        return False
+    return not outcome.endswith(" live")
     if outcome.startswith("job "):
         return outcome.split(" ", 2)[-1] in JOB_FAILED
     if outcome.startswith("CI run "):
