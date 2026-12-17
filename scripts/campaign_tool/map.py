@@ -81,7 +81,7 @@ def quest_map(c: Campaign, pid: str, jobs: list[Json]) -> Json:
                 ("docs-added", str(repo), start, end),
                 lambda: git(repo, "diff", "--name-only", "--diff-filter=AM", start, end, "--", "docs", check=False),
             )
-            prefix = "" if repo == c.code() else f"{repo.name}:"
+            prefix = "" if repo == c.home.resolve() else f"{repo.name}:"
             docs = [prefix + x for x in changed.splitlines()]
     reviews = {}
     for lens in p["lenses"]:
