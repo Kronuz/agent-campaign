@@ -228,7 +228,7 @@ def copy(code: Path, home: Path, name: str, main: str, state: Json) -> Json:
     refs = [f"refs/heads/{main}", *sorted({f"refs/heads/{f['branch']}" for f in flown.values()})]
     old, new = work / ".git" / "migrate-old-marks", work / ".git" / "migrate-marks"
     exported = subprocess.Popen(
-        ["git", "-C", str(code), "fast-export", "--no-data", f"--export-marks={old}", *refs, "--", meta],
+        ["git", "-C", str(code), "fast-export", "--no-data", f"--export-marks={old}", *refs],
         stdout=subprocess.PIPE,
     )
     imported = subprocess.run(
