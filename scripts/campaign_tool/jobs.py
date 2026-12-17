@@ -394,6 +394,16 @@ def job_summary(job: Json) -> Json:
 
 
 RETRIED = ("failed", "timeout")  # a --retries job runs again after these; a cancel is never retried
+VOID_RETRIES = "CAMPAIGN_VOID_RETRIES"  # how many times a job quiet voids runs again (default 2)
+
+
+def voided(job: Json) -> bool:
+    """Whether quiet voided JOB's attempt (a hold's deadline, a CPU speed limit): its log holds quiet's
+    own record for the job's hold, not merely the command's exit 124."""
+    mark = re.compile(rf"^quiet: job-{re.escape(job['id'])} .*its result is invalid", re.M)
+    with contextlib.suppress(OSError):
+        return bool(mark.search((attempt_dir(job) / "log").read_text(errors="replace")))
+    return False
 
 
 def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> bool:
@@ -403,7 +413,13 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
         current = load_job(d)["state"]
         if current.get("attempt") != st.get("attempt") or current.get("runner") != fence:
             return False
-    spec, attempt = job["spec"], int(st.get("attempt", 1))
+    spec, attempt, voids = job["spec"], int(st.get("attempt", 1)), int(st.get("voids", 0))
+    if state == "timeout" and voids < int(os.environ.get(VOID_RETRIES, "2")) and voided(job):
+        shutil.rmtree(d / "claim", ignore_errors=True)  # a void is no result: it runs again, its dependents wait
+        shutil.rmtree(d / "admitted", ignore_errors=True)
+        note = f"requeued at {stamp()}: quiet voided attempt {attempt}"
+        write_json(d / "state.json", {"state": "queued", "attempt": attempt + 1, "voids": voids + 1, "note": note})
+        return True
     if state in RETRIED and spec.get("retry_failed") and attempt <= int(spec.get("retries", 0)):
         shutil.rmtree(d / "claim", ignore_errors=True)  # the worker claims the next attempt anew
         shutil.rmtree(d / "admitted", ignore_errors=True)
