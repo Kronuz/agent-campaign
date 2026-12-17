@@ -337,7 +337,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         with contextlib.suppress(CampaignError):
             spec["campaign"] = find_campaign(Path.cwd()).ident
     jid, reused = submit(spec, force=a.force)
-    if c is not None and ids:
+    if c is not None and ids and not reused:  # mutant: a reuse drops the tag
         tag(jid, c.ident, a.quest, ids, a.fails_without)
     print(jid)  # only the id: scripts capture it
     if reused:  # a queued job asked for at a higher priority moves up, never down
