@@ -31,15 +31,21 @@ FAILS = "echo 'FAIL: the test'; exit 1"  # a --fails-without command whose test 
 
 
 APART = os.environ.get("CAMPAIGN_TEST_RECORDS") == "apart"  # A1: every test with the records off the code's main
+TWO = "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`"
+ONLY = "a `.campaign/`-only commit on the code branch: apart it is in the records'"
 ON_MAIN = {  # tests of the records-on-main shape itself, skipped apart: test id prefix -> why
     "test_meta_off_main.Migrate": "moves records from main: its own setup",
     "test_meta_off_main.RecordsApart": "moves records from main: its own setup",
     "test_landing.Integration.test_push_records_only_a_landing_origin_took": "merges campaign-only commits on main",
-    "test_messages.SharedHome.": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
-    "test_messages.SharedHomeMessages.": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
-    "test_evidence.Askers.test_another_campaign_s_job_is_held_by_its_named_round": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
-    "test_evidence.Askers.test_a_long_lived_reader_sees_another_campaign_s_quest_land": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
-    "test_superseded_cancel.Superseded.test_each_job_is_judged_by_its_own_campaigns_record": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
+    "test_messages.SharedHome.": TWO,
+    "test_messages.SharedHomeMessages.": TWO,
+    "test_evidence.Askers.test_another_campaign_s_job_is_held_by_its_named_round": TWO,
+    "test_evidence.Askers.test_a_long_lived_reader_sees_another_campaign_s_quest_land": TWO,
+    "test_superseded_cancel.Superseded.test_each_job_is_judged_by_its_own_campaigns_record": TWO,
+    "test_raced_twins.Reuse.test_a1_job_rerun_moved_to_campaign_only_commit_reruns": ONLY,
+    "test_raced_twins.Reuse.test_a1_the_same_shape_at_its_builds_code_reruns_too": ONLY,
+    "test_slot_commit.Stamp.test_a2_a_campaign_only_commit_is_the_same_code": ONLY,
+    "test_evidence.Evidence.test_campaign_metadata_commits_keep_the_evidence": ONLY,
 }
 
 

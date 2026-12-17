@@ -32,17 +32,17 @@ from .todo import SHOWN, repeat_seconds, todo, todo_lines
 
 
 def branch_heads(c: Campaign) -> dict[tuple[str, str], str]:
-    """(name, branch) -> head, for every branch of the quests in flight: its code's, and its journal's
-    in the home when the code is elsewhere (another repository, or records moved off the code's main)."""
+    """(name, branch) -> head, for every branch of the quests in flight: its code's, then (`+`) its
+    journal's in the home when the code is elsewhere (another repository, or records moved off main)."""
     heads: dict[tuple[str, str], str] = {}
     for pid, p in c.quests.items():
         if p["status"] in FLIGHT:
             repo = c.repo(p)
-            journal = [] if same_repo(repo, c.home) else [(c.home, " journal")]
+            where = [repo] if same_repo(repo, c.home) else [repo, c.home]
             for name, branch, _, _ in branches(c, pid):
-                for where, suffix in [(repo, ""), *journal]:
-                    if has_ref(where, branch):
-                        heads[(name + suffix, branch)] = rev(where, branch)
+                found = [rev(r, branch) for r in where if has_ref(r, branch)]
+                if found:
+                    heads[(name, branch)] = "+".join(found)
     return heads
 
 
