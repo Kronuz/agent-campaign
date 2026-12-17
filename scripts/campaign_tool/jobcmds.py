@@ -37,6 +37,7 @@ from .evidence import (
     criteria_for,
     evidence_hold,
     holders_of,
+    job_ok_or_pending,
     outside_roots,
     own_quest,
     rerun_aim,
@@ -583,6 +584,21 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
             builds(b["id"], found, specs, c, at)
 
 
+def unpassed(jid: str, found: dict[str, Json], specs: dict[str, Json]) -> None:
+    """Adds to FOUND and SPECS the predecessors of JID that ended unpassed (failed, voided, skipped,
+    cancelled), and theirs in turn: its rerun runs them again and stays after the passed ones as they are."""
+    for x in specs[jid].get("after", []):
+        if x in found or job_ok_or_pending(x):
+            continue
+        try:
+            found[x] = resolve_job(x)
+        except CampaignError:
+            continue  # pruned: `rerun_aim` drops it from the chain
+        specs[x] = dict(found[x]["spec"])
+        print(f"rerunning {x} too, which {jid} runs after: it ended {found[x]['state'].get('state')}")
+        unpassed(x, found, specs)
+
+
 def rerun_jobs(
     jobs: list[str], at: str | None = None, minutes: int | None = None, c: Campaign | None = None, *, hold: bool = True
 ) -> list[str]:
@@ -592,6 +608,8 @@ def rerun_jobs(
     LANDING_PRIORITY; every other job keeps its priority."""
     found = {j["id"]: j for j in map(resolve_job, jobs)}
     specs = {jid: dict(j["spec"]) for jid, j in found.items()}
+    for jid in list(specs):  # a skipped job reruns what did not pass before it, never what passed
+        unpassed(jid, found, specs)
     if c is None:
         with contextlib.suppress(CampaignError):
             c = find_campaign(Path.cwd())
