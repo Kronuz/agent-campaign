@@ -110,7 +110,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     return 0
 
 
-CONFIG = ("ci", "ci_later", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
+CONFIG = ("ci", "ci_later", "code", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
 BUDGETS = ("round_budget", "evidence_budget")
 READABLE = (*CONFIG, *BUDGETS, "prs", "release")  # prs and release show in the listing only while set
 
@@ -135,7 +135,7 @@ def cmd_config(a: argparse.Namespace) -> int:
                     c.state["ci_later"] = csv(value)
                 elif key == "peers" and sep and all(re.fullmatch(r"[\w.-]+=\S+", x) for x in csv(value)):
                     c.state["peers"] = csv(value)
-                elif key in ("outbox", "suite", "pin_check") and sep:
+                elif key in ("outbox", "suite", "pin_check", "code") and sep:
                     c.state[key] = value
                 elif key.startswith("suite.") and NAME_RE.fullmatch(key[6:]) and sep:
                     c.state.setdefault("suites", {})[key[6:]] = value
@@ -197,6 +197,7 @@ def cmd_new(a: argparse.Namespace) -> int:
             die(f"{a.id} exists")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.id) or "--" in a.id:
             die(f"quest id {a.id!r}: use lowercase letters, digits and single dashes")
+        a.repo = a.repo or c.state.get("code") or "."
         repo = (c.home / a.repo).resolve()
         if not git_ok(repo, "rev-parse", "--git-dir"):
             die(f"{repo} is not a git repository")

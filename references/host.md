@@ -442,6 +442,34 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   use `exclusive`.
 - **Remote hosts** run their own `quiet` and their own job queue; a remote job takes no local hold.
 
+## Where the records live
+
+A campaign's records (state.json, PLAN, quests, journals, reviews, hunt list) live in their own
+repository beside the code, `<Repo>-campaign`, never on the code's main. `campaign config
+code=../<Repo>` makes the code repository `new`'s default `--repo`. Commands find the records from
+the code's checkouts through a `campaign-home` pointer in its common git directory; they write from
+the records home's main checkout. A home without `origin` lands without pushing its records and says so.
+
+`campaign migrate [--to DIR] [--dry-run]`, in the code's main checkout under the campaign's lock,
+moves a campaign whose records are on the code's main. It copies main's history of `.campaign/NAME/`
+(`fast-export --no-data` of that path, the code's objects borrowed until `repack -a -d`), checks the
+copy's tree and commit count against main, and commits the marker in the copy: state.json gains
+`ident` (the old directory, so jobs, tags and waits keep naming it), `code`, `migrated: {from, main,
+tree}`, each `"."` repository becomes `../<Repo>`, `suite` and `pin_check` become the code's
+`suites`/`pin_checks` entry; `migrated-commits.txt` maps each old commit to its copy. The copy is
+built at `DIR.migrating` and renamed to DIR only with the marker, so a DIR without it is never the
+command's. It never pushes, and refuses while a quest is in flight.
+
+| State | On disk | A lookup finds | `migrate` | After a crash |
+|---|---|---|---|---|
+| M0 on main | main tracks `.campaign/NAME/`; no DIR | the code checkout | preflight, copy, verify, marker: M1 | a `DIR.migrating` is discarded and copied again |
+| M1 copied | DIR has the marker; the registry names the code | the code checkout | copies again if main's `.campaign/NAME` tree is not the marker's, else registry and pointer to DIR: M2 | the rerun continues |
+| M2 switched | registry and pointer name DIR; main still tracks the tree, unread | DIR | one commit on main deletes `.campaign/NAME/`: M3 | the rerun continues |
+| M3 done | main's last commit on `.campaign/NAME` is the removal | DIR | prints "migrated at SHA", writes nothing | - |
+
+`campaign migrate` in a home whose quests are all elsewhere, or that names its `code`, answers
+"records already apart". `CAMPAIGN_MIGRATE_STOP=copy|switch` ends a run after that step (tests).
+
 ## Several campaigns
 
 Each campaign registers its name and home in `~/.scratch/campaign/campaigns/` on every write; names

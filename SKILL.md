@@ -87,8 +87,10 @@ shrink a review or check, or trim a criterion to save quota.
 
 ## Start a campaign
 
-1. In the home repository's main checkout: `campaign init --name NAME [--ci github]`. The owner
-   writes Goals, Non-goals, Constraints and Reserved decisions in `.campaign/<campaign>/PLAN.md`.
+1. In the home repository's main checkout: `campaign init --name NAME [--ci github]`. The home is a
+   records repository beside the code, `<Repo>-campaign`, with `campaign config code=../<Repo>`; a
+   campaign whose records are on the code's main moves there once with `campaign migrate`
+   (`references/host.md`, "Where the records live"). The owner writes Goals, Non-goals, Constraints and Reserved decisions in `.campaign/<campaign>/PLAN.md`.
 2. Split the goals into quests, each ID naming the feature it builds (`group-heal`, never `p3-step2`
    or `t7`): `campaign new ID --title T --risk R --files GLOBS [--needs IDS]
    [--after IDS] [--provides C] [--consumes C] [--milestone M]`; its gate is its repository's suite

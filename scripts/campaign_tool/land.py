@@ -531,7 +531,9 @@ def cmd_land(a: argparse.Namespace) -> int:
         for m in filed:
             (mailbox(c, a.id) / f"{m['id']}.json").unlink(missing_ok=True)
         notify(f"Landed {a.id}" if final else f"Landed part of {a.id}", f"{p['title']} at {landed[:12]}")
-        if a.push and (refused := push_main(c.home)):
+        if a.push and not git_ok(c.home, "remote", "get-url", "origin"):
+            print(f"campaign: records not pushed: {c.home} has no remote", file=sys.stderr)
+        elif a.push and (refused := push_main(c.home)):
             die(
                 f"{a.id} landed and origin has it, but the push of its record from {c.home} failed: {refused}"
                 f"\n  push {main_branch(c.home)} from {c.home} once origin's changes are merged"

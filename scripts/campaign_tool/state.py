@@ -43,11 +43,19 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
         return Path(env).resolve(), "", True
     name = os.environ.get("CAMPAIGN", "")
     if git_ok(cwd, "rev-parse", "--git-dir"):
-        pointer = Path(git(cwd, "rev-parse", "--path-format=absolute", "--git-dir")) / "campaign-home"
-        if pointer.exists():
+        gitdir, shared = (
+            Path(git(cwd, "rev-parse", "--path-format=absolute", x)) for x in ("--git-dir", "--git-common-dir")
+        )
+        pointer = gitdir / "campaign-home"
+        if gitdir != shared and pointer.exists():  # a quest's or a journal's worktree
             home, _, pinned = pointer.read_text().strip().partition("\n")
             return Path(home), pinned.strip(), False
         home = main_checkout(cwd)
+        moved = shared / "campaign-home"  # left by `campaign migrate` for the campaign it moved
+        if moved.exists():
+            there, _, pinned = moved.read_text().strip().partition("\n")
+            if name == pinned.strip() or (not name and set(campaigns_in(home)) <= {pinned.strip()}):
+                return Path(there), pinned.strip(), False
         if not name or name in campaigns_in(home):
             return home, "", False
     other = campaigns().get(name) if name else None
@@ -127,6 +135,11 @@ def validate(data: Json) -> list[str]:
         errors.append("tested_docs must be a list of path globs")
     if not isinstance(data.get("release", []), list):
         errors.append("release must be a list of milestone names")
+    for key in ("ident", "code"):
+        if not isinstance(data.get(key, ""), str):
+            errors.append(f"{key} must be a path")
+    if not isinstance(data.get("migrated", {}), dict):
+        errors.append("migrated must be the migration's record: from, main, tree")
     if not isinstance(data.get("release_size", 0), int):
         errors.append("release_size must be the number of quests in the release when it was set")
     quests = data.get("quests")

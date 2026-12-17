@@ -21,6 +21,7 @@ from .core import (
     CI_CHECK,
     CI_CITE,
     FAILED,
+    META,
     TERMINAL,
     CampaignError,
     Json,
@@ -71,7 +72,7 @@ from .reuse import (
     shape,
     tested_docs,
 )
-from .state import branches, gates
+from .state import branches, campaigns, gates
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -184,16 +185,20 @@ def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
         return c
     if not ident:
         return None
+    where = Path(ident)
+    if not (where / "state.json").exists():  # a campaign that moved keeps its old directory as its ident
+        moved = [e for e in campaigns().values() if e["state"].get("ident") == ident]
+        where = Path(moved[0]["home"]) / META / moved[0]["state"]["campaign"] if moved else where
     now = (0, 0, 0)
     with contextlib.suppress(OSError):
-        st = (Path(ident) / "state.json").stat()
+        st = (where / "state.json").stat()
         now = (st.st_mtime_ns, st.st_size, st.st_ino)
     if ident not in _campaigns or _campaigns[ident][0] != now:
         from .campaign import Campaign  # noqa: PLC0415  # campaign.py is below this module (docs/source-layout.md)
 
         found = None
         with contextlib.suppress(CampaignError, OSError, IndexError):
-            found = Campaign(Path(ident).parents[1], Path(ident).name)
+            found = Campaign(where.parents[1], where.name)
         _campaigns[ident] = (now, found)
     return _campaigns[ident][1]
 

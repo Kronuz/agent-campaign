@@ -77,8 +77,8 @@ class Campaign:
 
     @functools.cached_property
     def ident(self) -> str:
-        """How jobs and wait records name this campaign: its directory."""
-        return str(self.home / self.meta)
+        """How jobs and wait records name this campaign: its directory, or where it was before it moved."""
+        return self.state.get("ident") or str(self.home / self.meta)
 
     @property
     def quests(self) -> dict[str, Json]:
