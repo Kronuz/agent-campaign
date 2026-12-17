@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib.util
 import itertools
 import json
@@ -290,6 +291,28 @@ class CampaignCase(unittest.TestCase):
         top = repo / rel.split("/", 1)[0]
         return top.resolve().parent if top.is_symlink() else repo
 
+    def records_too(self, repo: Path, args: tuple[str, ...]) -> tuple[str, ...]:
+        """Apart, a test's `git add|rm|commit` in a code checkout acts on the records' checkout for the record
+        paths it names (or, for commit, the records it changed); returns what is left for REPO, () for nothing."""
+        records = (repo / ".campaign").resolve().parent
+        run = functools.partial(subprocess.run, capture_output=True, text=True, env=self.env)
+        if args[0] != "commit":
+            held = [a for a in args[1:] if a.startswith(".campaign")]
+            if held:
+                flags = [a for a in args[1:] if a.startswith("-")]
+                self.assertEqual(run(["git", "-C", str(records), args[0], *flags, *held]).returncode, 0, args)
+            rest = [a for a in args[1:] if a not in held]
+            if not held:
+                return args
+            return (args[0], *rest) if [a for a in rest if not a.startswith("-")] else ()
+        every = any(a.startswith("-") and not a.startswith("--") and "a" in a for a in args[1:])
+        dirty = ["HEAD"] if every else ["--cached"]  # what the commit would take: tracked changes with -a
+        if run(["git", "-C", str(records), "diff", "--quiet", *dirty]).returncode:
+            run(["git", "-C", str(records), *args])
+            if not run(["git", "-C", str(repo), "diff", "--quiet", *dirty]).returncode:
+                return ()
+        return args
+
     # -- repositories
 
     def repo(self, name: str, files: dict[str, str]) -> Path:
@@ -304,6 +327,10 @@ class CampaignCase(unittest.TestCase):
         return path
 
     def git(self, repo: Path, *args: str) -> str:
+        if APART and args[:1] in (("add",), ("rm",), ("commit",)) and (repo / ".campaign").is_symlink():
+            args = self.records_too(repo, args)
+            if not args:
+                return ""
         p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=self.env)
         if p.returncode != 0:
             raise AssertionError(f"git {' '.join(args)}: {p.stderr}")
