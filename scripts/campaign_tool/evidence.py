@@ -186,7 +186,7 @@ def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
     if not ident:
         return None
     where = Path(ident)
-    if where.parent.is_symlink():  # a `.campaign` link names the records' home
+    if False:  # a `.campaign` link names the records' home
         where = where.parent.resolve() / where.name
     if not (where / "state.json").exists():  # a campaign that moved keeps its old directory as its ident
         moved = [e for e in campaigns().values() if e["state"].get("ident") == ident]
