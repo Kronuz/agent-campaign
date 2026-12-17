@@ -260,7 +260,7 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
             against = rev(repo, main) if name == pid else rev(repo, p["branch"])
             paths = changed(repo, merge_base(repo, against, head), head)
             journal: list[str] = (
-                [] if same_repo(repo, c.home) or not has_ref(c.home, branch) else home_changes(c, branch)
+                []
             )
             owned = [x for x in paths + journal if lead_file(x)]
             if owned:
