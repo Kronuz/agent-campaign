@@ -100,11 +100,14 @@ class Campaign:
         """The default repository: `new`'s --repo, and the one the unsuffixed suite and pin_check name."""
         return resolved(self.home / (self.state.get("code") or "."))
 
+    def lead_places(self) -> list[Path]:
+        """Where the lead works, resolved: the home, and the code's main checkout once `campaign
+        migrate` moved the records off it (both write)."""
+        return [p.resolve() for p in (self.home, *([self.code()] if self.state.get("migrated") else []))]
+
     def lead_place(self, path: Path) -> bool:
-        """Whether PATH is where the lead works: in the home, or in the code's main checkout once
-        `campaign migrate` moved the records off it (both write)."""
-        places = [self.home, *([self.code()] if self.state.get("migrated") else [])]
-        return any(path.resolve().is_relative_to(p.resolve()) for p in places)
+        """Whether PATH is in one of the lead's places."""
+        return any(path.resolve().is_relative_to(p) for p in self.lead_places())
 
     def met(self, dep: str) -> bool:
         """The dependency holds nothing back: its quest (through drops) landed, or was dropped with

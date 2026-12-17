@@ -128,7 +128,7 @@ class TodoMail(CampaignCase):
         later = [m for m in self.todo_mail() if m["id"] != again[0]["id"]]
         self.assertFalse([m for m in later if "campaign start top" in m["text"]], later)
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = self.tool.Campaign(self.home, "demo")
+            c = self.tool.Campaign(self.records, "demo")
             self.assertFalse([m for m in self.tool.inbox(c, "") if "campaign start top" in m["text"]])
         self.ok(self.home, "config", "suite=python3 app.py")  # a save records the settled ones
         kept = [m for m in self.state().get("messages", []) if m["by"] == "campaign" and m["id"] != first]
@@ -152,7 +152,7 @@ class TodoMail(CampaignCase):
         last = self.todo_mail()[-1]
         self.assertEqual(len([x for x in last["text"].splitlines() if x.startswith("todo: start ")]), 4)
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = self.tool.Campaign(self.home, "demo")
+            c = self.tool.Campaign(self.records, "demo")
             self.assertEqual([x["id"] for x in self.tool.inbox(c, "")], [last["id"]], "the newer list replaces it")
 
     def test_the_worker_looks_at_a_campaign_at_most_every_five_minutes(self) -> None:
@@ -177,7 +177,7 @@ class TodoMail(CampaignCase):
         self.assertNotIn("campaign start a", mails[-1]["text"])
         self.assertIn("`campaign start b`", mails[-1]["text"])
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = self.tool.Campaign(self.home, "demo")
+            c = self.tool.Campaign(self.records, "demo")
             self.assertEqual([x["id"] for x in self.tool.inbox(c, "")], [mails[-1]["id"]])
         self.look(600)
         self.assertEqual(len(self.todo_mail()), 2, "an unchanged list sends nothing")

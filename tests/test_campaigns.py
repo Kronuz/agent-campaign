@@ -326,8 +326,8 @@ class Campaigns(CampaignCase):
         job = self.submit(api, "--quest", "api", "--", "true")
         self.ok(api, "wait", job)
         self.assertIn(job, self.ok(api, "job", "list").out)
-        journal = self.root / "app-wt" / "demo" / "api"  # a library quest keeps its journal in the home
-        self.assertEqual(self.ok(self.home, "get", "api", "journal").out, "../app-wt/demo/api\n")
+        journal = self.journal_of("api").parents[3]  # a library quest keeps its journal in the home
+        self.assertEqual(self.ok(self.home, "get", "api", "journal").out, f"{os.path.relpath(journal, self.records)}\n")
         self.assertEqual(sorted(x.name for x in journal.iterdir() if x.name != ".git"), [".campaign"])
         self.assertIn(job, self.ok(journal, "job", "list").out)  # the journal's worktree finds the campaign too
         self.commit(api, {"lib.py": "X = 2\n", ".campaign/demo/journal/api.md": "in the library\n"})
@@ -340,7 +340,7 @@ class Campaigns(CampaignCase):
         self.landed_from(self.home, "api")
         self.assertEqual([m["id"] for m in self.quest("api")["messages"]], ["msg-1", "msg-2"])
         self.assertEqual(self.git(self.lib, "ls-tree", "-r", "--name-only", "main", "--", ".campaign"), "")
-        self.assertIn("both pass now", self.git(self.home, "show", "main:.campaign/demo/journal/api.md"))
+        self.assertIn("both pass now", self.git(self.records, "show", "main:.campaign/demo/journal/api.md"))
         self.assertFalse(journal.exists(), "the journal's worktree outlived the landing")
         self.assertEqual(self.git(self.home, "branch", "--list", "quest/demo/api"), "")
 

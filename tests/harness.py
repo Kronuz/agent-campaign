@@ -46,6 +46,8 @@ ON_MAIN = {  # tests of the records-on-main shape itself, skipped apart: test id
     "test_raced_twins.Reuse.test_a1_the_same_shape_at_its_builds_code_reruns_too": ONLY,
     "test_slot_commit.Stamp.test_a2_a_campaign_only_commit_is_the_same_code": ONLY,
     "test_evidence.Evidence.test_campaign_metadata_commits_keep_the_evidence": ONLY,
+    "test_quest_prs.QuestPRs.test_land_refuses_without_landed_when_the_push_fails": "main carries records ahead of"
+    " origin: apart the code's main has nothing to push, so its refused push never happens",
 }
 
 
@@ -307,6 +309,14 @@ class CampaignCase(unittest.TestCase):
         link = home / ".campaign"
         return (link.resolve().parent if link.is_symlink() else home) / ".git"
 
+    def records_origin(self, url: Path) -> None:
+        """Points the records' origin at URL: the home's, or apart the records home's (it has one already)."""
+        self.git(self.records, "remote", "set-url" if self.records != self.home else "add", "origin", str(url))
+
+    def code_head(self, repo: Path, ref: str = "main") -> str:
+        """REF's newest commit changing code, past the records' commits on it (on main) or none (apart)."""
+        return self.git(repo, "log", "-1", "--first-parent", "--format=%H", ref, "--", ".", ":(exclude).campaign")
+
     def journal_of(self, pid: str, campaign: str = "demo") -> Path:
         """Quest PID's journal in its journal's worktree: the home's (on main), the records' (apart)."""
         wt = self.root / "app-campaign-wt" / campaign / pid if APART else self.wt(pid)
@@ -498,6 +508,8 @@ class CampaignCase(unittest.TestCase):
     def round_ended(self, wt: Path, pid: str) -> None:
         """Commits State `ready for review at <code head>` in the quest's journal unless it says so."""
         rel = f".campaign/demo/journal/{pid}.md"
+        if not (wt / rel).exists():
+            wt = self.journal_of(pid).parents[3]  # a library quest's journal: apart, in the records' worktrees
         if not (wt / rel).exists():
             return
         code = self.git(wt, "log", "-1", "--first-parent", "--format=%h", "--", ".", ":(exclude).campaign")

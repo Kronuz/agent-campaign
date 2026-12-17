@@ -61,6 +61,12 @@ def landing_journals(c: Campaign, pid: str) -> dict[str, str]:
     return found
 
 
+def home_changes(c: Campaign, branch: str, main_head: str = "") -> list[str]:
+    """The paths journal branch BRANCH changes in the home since it forked from the home's main."""
+    tip = rev(c.home, branch)
+    return changed(c.home, merge_base(c.home, main_head or rev(c.home, main_branch(c.home)), tip), tip)
+
+
 def journal_gaps(c: Campaign, pid: str) -> list[str]:
     """What keeps the home journal branches of a quest in another repository from merging cleanly: a
     branch changing more than its quest's journals, or the home's main changing them meanwhile."""
@@ -73,15 +79,14 @@ def journal_gaps(c: Campaign, pid: str) -> list[str]:
         if not has_ref(c.home, branch):
             gaps.append(f"{name}'s journal branch {branch} is missing in the home")
             continue
-        tip = rev(c.home, branch)
-        base = merge_base(c.home, main_head, tip)
-        extra = [x for x in changed(c.home, base, tip) if x not in own]
+        extra = [x for x in home_changes(c, branch, main_head) if x not in own]
         owned = [x for x in extra if lead_file(x)]
         if owned:
             gaps.append(f"{branch} in the home edits the lead's files: {', '.join(owned[:8])}")
         extra = [x for x in extra if x not in owned]
         if extra:
             gaps.append(f"{branch} in the home changes more than its journals: {', '.join(extra[:8])}")
+        base = merge_base(c.home, main_head, rev(c.home, branch))
         both = [x for x in changed(c.home, base, main_head) if x in own]
         if both:
             gaps.append(f"the home's {main} changed {', '.join(both)} since {branch} branched: merge {main} into it")

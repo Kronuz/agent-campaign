@@ -454,7 +454,7 @@ def sync_prs(cwd: Path, only: list[str] | None = None) -> list[str]:
             opening.append(pid)
         elif write_body(c, pid, slug, pr["number"], quest_body(c, pid)):
             done.append(f"{pid}: PR #{pr['number']} updated")
-    home = git_ok(cwd, "rev-parse", "--git-dir") and toplevel(cwd) == c.home
+    home = git_ok(cwd, "rev-parse", "--git-dir") and toplevel(cwd).resolve() in c.lead_places()
     if opening and home:  # opening records the PR: the writer's checkout does it
         with writing() as w:
             for pid in opening:

@@ -196,7 +196,7 @@ class LeadBroadcasts(CampaignCase):
     def test_landed_commits_reach_the_senders_peers_through_its_outbox_once(self) -> None:
         bare = self.root / "demo-outbox.git"
         self.git(self.root, "init", "-q", "--bare", str(bare))
-        self.git(self.home, "remote", "add", "origin", str(bare))
+        self.records_origin(bare)
         self.ok(self.home, "config", "peers=far=/nowhere,one=/nowhere")  # one is on this machine: told here
         self.ok(self.home, "status")
         self.land("A change")
@@ -216,7 +216,7 @@ class Broadcast(CampaignCase):
             self.ok(home, "init", "--name", name)
         bare = self.root / "demo-outbox.git"
         self.git(self.root, "init", "-q", "--bare", str(bare))
-        self.git(self.home, "remote", "add", "origin", str(bare))
+        self.records_origin(bare)
         self.ok(self.home, "config", "peers=far=/nowhere,one=/nowhere")  # one twice: here and as a peer
         sent = self.ok(self.home, "message", "--all", "rule: never hand-list receivers", "--from", "lead").out
         self.assertIn("msg-1 for one's lead", sent)

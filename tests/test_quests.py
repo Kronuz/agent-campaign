@@ -80,7 +80,7 @@ class Quests(CampaignCase):
         out = io.StringIO()
         env = {**self.env, "CAMPAIGN_WAIT_TICK": "3600"}  # a missed event would sleep the whole tick
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tool.wait, "todo", todo):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
 
             def wait() -> None:
                 with contextlib.redirect_stdout(out):
