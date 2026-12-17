@@ -38,7 +38,7 @@ def branch_heads(c: Campaign) -> dict[tuple[str, str], str]:
     for pid, p in c.quests.items():
         if p["status"] in FLIGHT:
             repo = c.repo(p)
-            where = [repo] if same_repo(repo, c.home) else [repo, c.home]
+            where = [repo]
             for name, branch, _, _ in branches(c, pid):
                 found = [rev(r, branch) for r in where if has_ref(r, branch)]
                 if found:
