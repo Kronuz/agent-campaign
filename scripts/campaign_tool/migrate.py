@@ -359,7 +359,7 @@ def undo(code: Path, home: Path, name: str) -> int:
         there = worktree_path(home, name, jname)
         if there.exists():
             git(home, "worktree", "remove", "--force", str(there))
-    state["migrated"] = {**mark, "undone": git(code, "rev-parse", main)}  # a rerun now refuses HOME, never discards it
+    state["migrated"] = mark  # a rerun now refuses HOME, never discards it
     write_json(home / meta / "state.json", state)
     git(home, "commit", "-q", "-m", f"campaign: {name}'s records return to ../{code.name}", "--", f"{meta}/state.json")
     print(f"{name}: records back on {main} of {code}; {home} keeps their history since the move")
