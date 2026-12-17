@@ -209,7 +209,7 @@ def cmd_new(a: argparse.Namespace) -> int:
         moved = [x["name"] for x in checks if x.get("later")]
         checks += [parse_check(x, later=True) for x in a.later]
         if not gates({"checks": checks}):
-            own = same_repo(repo, c.code())
+            own = same_repo(repo, c.home)
             suite = c.state.get("suite") if own else c.state.get("suites", {}).get(repo.name)
             if not suite:
                 key = "suite" if own else f"suite.{repo.name}"
