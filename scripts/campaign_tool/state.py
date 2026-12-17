@@ -47,7 +47,7 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
             if git_ok(home, "rev-parse", "--git-dir")
             else ""
         )
-        found = moved_home(home, Path(shared), name) if shared else None
+        found = None
         return (found[0] if found else home), (found[1] if found else ""), True
     if git_ok(cwd, "rev-parse", "--git-dir"):
         gitdir, shared = (
