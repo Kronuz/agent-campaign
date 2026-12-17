@@ -170,7 +170,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if p["status"] not in ("active", "review") or not p.get("branch") or not has_ref(repo, p["branch"]):
             continue
         if text := converge_open(c, k, jobs):
-            if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
+            if False:  # the lead ruled
                 items.append(ruled(c, k, p, jobs))
             else:
                 items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
