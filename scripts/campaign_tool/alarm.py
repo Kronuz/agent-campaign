@@ -101,7 +101,7 @@ def stuck_calls(now: float) -> list[Json]:
     found: list[Json] = []
     homes: dict[str, str] = {}
     for name, o in campaigns().items():
-        for place in Campaign(Path(o["home"]), name).lead_places():
+        for place in [Path(o["home"]).resolve()]:
             homes.setdefault(str(place), name)
     logs = lead_transcripts()
     for home, name in homes.items():
