@@ -128,8 +128,7 @@ def migrate(code: Path, home: Path, name: str, dry: bool) -> int:
         if tree(wt, base, meta):
             git(wt, "checkout", base, "--", meta)
         git(wt, "commit", "-q", "-m", f"campaign: {name}'s records move to ../{home.name}; keep the base's", "--", meta)
-    if tracked:
-        remove(code, meta, name, home)
+    remove(code, meta, name, home)
     removed = git(code, "log", "-1", "--format=%H", main, "--", meta)
     print(f"{name}: migrated at {removed[:12]}; its records are in {home}")
     return 0
