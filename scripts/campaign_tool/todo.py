@@ -4,7 +4,6 @@ mails it to the lead until each item is done (`lead_todo`)."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -232,7 +231,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
-    shut = closed(c, jobs, {x["key"]: said(x) for x in items})
+    shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
     order = critical_path(c)
@@ -243,23 +242,45 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
 
 
 def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
-    """Where quest PID stands: its status, its branches' heads (its own and its tasks', in its
-    repository and in the home, where its journal is) and a digest of what became of its waiters
-    (`waiter_outcomes`); "" before it starts. A closed item stays closed while it holds: until the
-    quest moves or a waiter ends."""
+    """Where quest PID stands: its status and its branches' heads (its own and its tasks', in its
+    repository and in the home, where its journal is), then a tab before each of its waiters' failures
+    (`failures`); "" before it starts. A closed item stays closed while the status and heads hold and
+    no new failure shows (`closed`)."""
     p = c.quests.get(pid)
     if p is None or not branches(c, pid):  # a quest not started has no branch to move: nothing stays closed
         return ""
     heads = [p["status"]]
     for _, branch, _, _ in branches(c, pid):
         heads += [rev(r, branch) if has_ref(r, branch) else "-" for r in (c.repo(p), c.home)]
-    waiters = hashlib.sha1("\n".join(waiter_outcomes(c, pid, jobs)).encode()).hexdigest()[:12]
-    return " ".join([*heads, waiters])
+    return "\t".join([" ".join(heads), *(x for x in waiter_outcomes(c, pid, jobs) if failure(x))])
+
+
+JOB_FAILED = ("failed", "timeout", "interrupted", "corrupt")
+RUN_PASSED = ("completed: success", "completed: skipped", "completed: neutral")
+
+
+def failure(outcome: str) -> bool:
+    """Whether a waiter's OUTCOME (`waiter_outcomes`: "WHAT SAID", SAID "live" while it runs) is a
+    failure: a job ended failed, a run completed without passing, the head's CI with a gate not passed."""
+    if outcome.endswith(" live"):
+        return False
+    if outcome.startswith("job "):
+        return outcome.split(" ", 2)[-1] in JOB_FAILED
+    if outcome.startswith("CI run "):
+        said = outcome.split(" ", 3)[-1]
+        return said.startswith("completed: ") and not said.startswith(RUN_PASSED)
+    said = outcome[len("CI at its head ") :] if outcome.startswith("CI at its head ") else ""
+    return any(not x.startswith("success") for x in said.split("; ") if x)
 
 
 def place(stamp: str) -> str:
-    """A `stamp` without its waiter digest: the quest's status and heads."""
-    return stamp.rpartition(" ")[0]
+    """A `stamp`'s status and heads."""
+    return stamp.partition("\t")[0]
+
+
+def failures(stamp: str) -> set[str]:
+    """A `stamp`'s waiter failures, each with its run's attempt or job's id: a rerun failing is new."""
+    return set(stamp.split("\t")[1:])
 
 
 def closed_mail(c: Campaign) -> set[str]:
@@ -272,11 +293,10 @@ def closed_mail(c: Campaign) -> set[str]:
     }
 
 
-def closed(c: Campaign, jobs: list[Json], asks: dict[str, str] | None = None) -> set[str]:
+def closed(c: Campaign, jobs: list[Json]) -> set[str]:
     """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
-    while their quest stands where it stood then (`stamp`), or stands at the same status and heads
-    (`place`) and the item asks what it asked then (ASKS, by key: `said`): a waiter ending under an
-    unchanged ask does not post it again, a head move does."""
+    while their quest stands at the status and heads it stood at then (`place`) and no waiter failed
+    since (`failures`): an evidence job passing keeps a close, a rerun failing reopens it."""
     tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
     stamps: dict[str, str] = {}
@@ -286,8 +306,8 @@ def closed(c: Campaign, jobs: list[Json], asks: dict[str, str] | None = None) ->
             pid = str(v.get("quest"))
             if pid not in stamps:
                 stamps[pid] = stamp(c, pid, jobs)
-            same = v.get("said") is not None and v["said"] == (asks or {}).get(str(k))
-            if v["stamp"] == stamps[pid] or (same and place(v["stamp"]) == place(stamps[pid])):
+            now = stamps[pid]
+            if place(v["stamp"]) == place(now) and failures(now) <= failures(v["stamp"]):
                 out.add(str(k))
     return out
 
@@ -455,7 +475,7 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
         if items and (due or asks != rec.get("sent")):
             for x in items:  # what the lead closes, with the message, is the quest as it stood when sent
                 seen.setdefault(x["key"], {"first": now}).update(sent=now, token=token, quest=x["quest"])
-                seen[x["key"]].update(stamp=stamp(c, x["quest"], jobs), said=asks[x["key"]])
+                seen[x["key"]]["stamp"] = stamp(c, x["quest"], jobs)
             lines = [mail_line(c, x, jobs, now - float(seen[x["key"]]["first"]), now) for x in items]
             text = "to do, critical path first:\n" + "\n".join(lines)
     if text or not items:  # recorded before the message: its own token must not settle it

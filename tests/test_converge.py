@@ -826,3 +826,32 @@ class Converge(CampaignCase):
         again = [m["text"] for m in self.todo_mails() if m["id"] != first["id"]]
         self.assertEqual(len(again), 1, again)
         self.assertIn("feat (its ruling waits for a design-lens APPROVE reviewed after it", again[0])
+
+    def test_f2_a_close_reopens_on_a_new_failure_only(self) -> None:
+        """A close survives a waiter's change unless it is a new failure: each waiter kind's outcome,
+        and a stamp whose failures grew (a rerun's attempt failing) or shrank (an evidence job passing)."""
+        todo = campaign_module().todo
+        failed = [
+            "job 261216-1 failed",
+            "job 261216-1 timeout",
+            "CI run 4 completed: failure (attempt 2)",
+            "CI at its head failed: CI (failure) (4#2)",
+            "CI at its head success (4#1); failed: unit (5#1)",
+        ]
+        kept = [
+            "job 261216-1 done",
+            "job 261216-1 cancelled",
+            "job 261216-1 live",
+            "CI run 4 completed: success (attempt 1)",
+            "CI run 4 gone",
+            "CI at its head success (4#1)",
+            "CI at its head live",
+            "CI at its head ",
+        ]
+        self.assertEqual([x for x in failed if not todo.failure(x)], [])
+        self.assertEqual([x for x in kept if todo.failure(x)], [])
+        at = "active abc def\tCI run 4 completed: failure (attempt 1)"
+        self.assertEqual(todo.place(at), "active abc def")
+        self.assertTrue(todo.failures("active abc def") <= todo.failures(at), "a pass keeps the close")
+        again = "active abc def\tCI run 4 completed: failure (attempt 2)"
+        self.assertFalse(todo.failures(again) <= todo.failures(at), "a rerun's failure keeps the close")
