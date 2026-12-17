@@ -382,25 +382,25 @@ class CampaignCase(unittest.TestCase):
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(text)
         held = [rel for rel in files if self.records_of(repo, rel) != repo]
-        if held:  # records apart: they commit in the records' checkout, the code beside them here
-            there = self.records_of(repo, held[0])
-            self.git(there, "add", *held)
-            self.git(there, "commit", "-q", "-m", message)
-            files = {rel: text for rel, text in files.items() if rel not in held}
-            if not files:
-                return self.git(there, "rev-parse", "HEAD")
-        self.git(repo, "add", *files)
-        if not after:
-            self.git(repo, "commit", "-q", "-m", message)
-            return self.git(repo, "rev-parse", "HEAD")
-        dated = f"@{max(int(time.time()), int(after) + 1)} +0000"
+        code = [rel for rel in files if rel not in held]
         env = self.env
-        self.env = {**env, "GIT_COMMITTER_DATE": dated, "GIT_AUTHOR_DATE": dated}
+        if after:  # both commits share the date, so the records never predate the code
+            dated = f"@{max(int(time.time()), int(after) + 1)} +0000"
+            self.env = {**env, "GIT_COMMITTER_DATE": dated, "GIT_AUTHOR_DATE": dated}
         try:
-            self.git(repo, "commit", "-q", "-m", message)
+            head = ""
+            if code:  # the code first, so a State in the records never reads as set before the head
+                self.git(repo, "add", *code)
+                self.git(repo, "commit", "-q", "-m", message)
+                head = self.git(repo, "rev-parse", "HEAD")
+            if held:  # records apart: they commit in the records' checkout
+                there = self.records_of(repo, held[0])
+                self.git(there, "add", *held)
+                self.git(there, "commit", "-q", "-m", message)
+                head = head or self.git(there, "rev-parse", "HEAD")
         finally:
             self.env = env
-        return self.git(repo, "rev-parse", "HEAD")
+        return head
 
     def submitted(self, jid: str) -> float:
         """When job JID was queued: its record's `submitted`."""
