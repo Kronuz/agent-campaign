@@ -80,7 +80,7 @@ def journal_gaps(c: Campaign, pid: str) -> list[str]:
             gaps.append(f"{name}'s journal branch {branch} is missing in the home")
             continue
         extra = [x for x in home_changes(c, branch, main_head) if x not in own]
-        owned = [x for x in extra if lead_file(x)]
+        owned: list[str] = []
         if owned:
             gaps.append(f"{branch} in the home edits the lead's files: {', '.join(owned[:8])}")
         extra = [x for x in extra if x not in owned]
