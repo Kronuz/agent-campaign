@@ -98,7 +98,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
     """Records a version-pin bump the lead committed on main: only version strings changed, and the
     repository's own pin check (`pin_check`, or `pin_check.REPO`) passed at it. CI gates it after the push."""
     c = find_campaign(Path.cwd())
-    repo = (c.home / a.repo).resolve() if a.repo else c.code()
+    repo = (c.home / a.repo).resolve() if a.repo else c.home
     main = main_branch(repo)
     if a.commit:
         commit = rev(repo, a.commit)
