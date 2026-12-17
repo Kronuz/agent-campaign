@@ -29,6 +29,13 @@ sys.path.insert(0, str(SKILL / "scripts"))  # the tools import report, so loadin
 FAILS = "echo 'FAIL: the test'; exit 1"  # a --fails-without command whose test ran and failed
 
 
+APART = os.environ.get("CAMPAIGN_TEST_RECORDS") == "apart"  # A1: every test with the records off the code's main
+ON_MAIN = {  # tests of the records-on-main shape itself, skipped apart: test id prefix -> why
+    "test_meta_off_main.Migrate": "moves records from main: its own setup",
+    "test_meta_off_main.RecordsApart": "moves records from main: its own setup",
+}
+
+
 def failing(test: str) -> str:
     """TEST, a shell check, printing the FAIL line a --fails-without job counts when it fails."""
     return f"{test} || {{ echo {shlex.quote('FAIL: ' + test)}; exit 1; }}"
@@ -160,8 +167,12 @@ class CampaignCase(unittest.TestCase):
     home: Path
     env: dict[str, str]
     keep_criteria = False  # a test of criteria keeps the quest template's
+    records: Path  # the records' checkout: the code's (self.home) on main, ../app-campaign apart
 
     def setUp(self) -> None:
+        why = next((w for t, w in ON_MAIN.items() if self.id().startswith(t)), "") if APART else ""
+        if why:
+            self.skipTest(f"records on main: {why}")
         self.root = Path(tempfile.mkdtemp(dir=scratch())).resolve()
         self.env = dict(os.environ)
         for key in (
@@ -222,6 +233,9 @@ class CampaignCase(unittest.TestCase):
         self.home = self.repo("app", {"app.py": "print(1)\n", "lib/util.py": "X = 1\n", "README.md": "app\n"})
         self.ok(self.home, "init", "--name", "demo")
         self.ok(self.home, "config", "suite=python3 app.py")
+        self.records = self.home
+        if APART:
+            self.apart()
 
     def tearDown(self) -> None:
         refused = self.root / "cmux-refused"
@@ -252,6 +266,30 @@ class CampaignCase(unittest.TestCase):
                 time.sleep(0.2)
         shutil.rmtree(self.root)
 
+    def apart(self) -> None:
+        """Moves the records to ../app-campaign with `campaign migrate`. `.campaign` in the code's main checkout
+        and in each quest's worktree is then a link to the records' checkout, so a test's paths read the same."""
+        self.ok(self.home, "migrate")
+        self.records = self.root / "app-campaign"
+        exclude = (
+            Path(self.git(self.home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
+        )
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("a") as f:
+            f.write("/.campaign\n")
+        self.link(self.home, self.records)
+
+    def link(self, checkout: Path, records: Path) -> None:
+        if (checkout / ".campaign").is_dir() and not (checkout / ".campaign").is_symlink():
+            shutil.rmtree(checkout / ".campaign")
+        if not (checkout / ".campaign").exists():
+            (checkout / ".campaign").symlink_to(records / ".campaign")
+
+    def records_of(self, repo: Path, rel: str) -> Path:
+        """The checkout that holds REL: through a `.campaign` link, the records' (apart), else REPO."""
+        top = repo / rel.split("/", 1)[0]
+        return top.resolve().parent if top.is_symlink() else repo
+
     # -- repositories
 
     def repo(self, name: str, files: dict[str, str]) -> Path:
@@ -277,6 +315,14 @@ class CampaignCase(unittest.TestCase):
         for rel, text in files.items():
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(text)
+        held = [rel for rel in files if self.records_of(repo, rel) != repo]
+        if held:  # records apart: they commit in the records' checkout, the code beside them here
+            there = self.records_of(repo, held[0])
+            self.git(there, "add", *held)
+            self.git(there, "commit", "-q", "-m", message)
+            files = {rel: text for rel, text in files.items() if rel not in held}
+            if not files:
+                return self.git(there, "rev-parse", "HEAD")
         self.git(repo, "add", *files)
         if not after:
             self.git(repo, "commit", "-q", "-m", message)
@@ -317,7 +363,13 @@ class CampaignCase(unittest.TestCase):
             timeout=timeout,
         )
         if args and args[0] == "new" and p.returncode == 0 and not self.keep_criteria:
-            self.no_criteria(Path(cwd), args[1])
+            for where in {Path(cwd), self.records}:  # the records home, when a test moved them itself
+                self.no_criteria(where, args[1])
+        if APART and args[:1] == ("start",) and p.returncode == 0:  # the quest's records through a link too
+            for jwt in (self.root / "app-campaign-wt" / "demo").glob("*"):
+                wt = self.wt(jwt.name)
+                if wt.is_dir():
+                    self.link(wt, jwt)
         return Result(p)
 
     def ok(self, cwd: Path, *args: str, timeout: float = 120) -> Result:
@@ -368,15 +420,15 @@ class CampaignCase(unittest.TestCase):
                 text=True,
             )
             commit = branch.stdout.strip()
-        folder = self.home / ".campaign/demo/reviews"
+        folder = self.records / ".campaign/demo/reviews"
         folder.mkdir(parents=True, exist_ok=True)
         table = "| ID | Blocking | Kind | Finding | Evidence | Fix |\n|---|---|---|---|---|---|\n"
         table += "".join(f"| {f} | {b} | {k} | finding {f} | probe | fix it |\n" for f, b, k in findings)
         (folder / f"{pid}-{lens}.md").write_text(
             f"# {pid} review: {lens}\n\nCommit: {commit}\nVerdict: {verdict}\n\n## Findings\n\n{table}"
         )
-        self.git(self.home, "add", ".campaign/demo/reviews")
-        self.git(self.home, "commit", "-q", "-m", f"review {pid} {lens}")
+        self.git(self.records, "add", ".campaign/demo/reviews")
+        self.git(self.records, "commit", "-q", "-m", f"review {pid} {lens}")
         return commit
 
     def ready_for_review(self, wt: Path, pid: str) -> str:
@@ -430,14 +482,15 @@ class CampaignCase(unittest.TestCase):
     def no_criteria(self, home: Path, pid: str) -> None:
         """Clears the template's criteria from a new quest file, as a lead filling it in would:
         most tests prove only their checks, and the criteria a landing needs have their own tests."""
-        for brief in home.glob(f".campaign/*/quests/{pid}.md"):
+        for found in home.glob(f".campaign/*/quests/{pid}.md"):
+            brief = found.resolve()  # apart, through the link into the records' checkout
             text = brief.read_text()
             start = text.index("## Acceptance criteria")
             end = text.index("\n## ", start + 1)
             cleared = text[:start] + "## Acceptance criteria\n\nNone in this test.\n" + text[end:]
             if cleared == text:
                 continue
-            committed = not self.git(home, "status", "--porcelain", "--", str(brief))
+            committed = not self.git(brief.parent, "status", "--porcelain", "--", brief.name)
             brief.write_text(cleared)
             if committed:
-                self.git(home, "commit", "-q", "-m", f"{pid}: no criteria", "--", str(brief))
+                self.git(brief.parent, "commit", "-q", "-m", f"{pid}: no criteria", "--", brief.name)

@@ -35,3 +35,13 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ninja
       - run: python3 tests/run.py -j 4
+  test-apart:  # A1: the suite with the records in a sibling repository, as `campaign migrate` leaves them
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: { CAMPAIGN_TEST_RECORDS: apart }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - run: sudo apt-get install -y ninja-build
+      - run: python3 tests/run.py -j 4

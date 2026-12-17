@@ -51,11 +51,11 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
             home, _, pinned = pointer.read_text().strip().partition("\n")
             return Path(home), pinned.strip(), False
         home = main_checkout(cwd)
-        moved = shared / "campaign-home"  # left by `campaign migrate` for the campaign it moved
-        if moved.exists():
-            there, _, pinned = moved.read_text().strip().partition("\n")
-            if name == pinned.strip() or (not name and set(campaigns_in(home)) <= {pinned.strip()}):
-                return Path(there), pinned.strip(), False
+        moved = moved_homes(shared)  # left by `campaign migrate` for the campaigns it moved
+        if not name and len(moved) == 1 and set(campaigns_in(home)) <= set(moved):
+            name = next(iter(moved))
+        if name in moved:  # the code's main checkout writes as `-C HOME` would; its other checkouts read
+            return moved[name], name, gitdir == shared
         if not name or name in campaigns_in(home):
             return home, "", False
     other = campaigns().get(name) if name else None
@@ -64,6 +64,14 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
     if name:
         die(f"no campaign {name} here or on this machine (`campaign status --all` lists them)")
     die("not in a git repository: pass -C DIR, --campaign NAME, or set CAMPAIGN_HOME")
+
+
+def moved_homes(shared: Path) -> dict[str, Path]:
+    """The records homes `campaign migrate` left in a code repository's common git directory: name -> home.
+    The file holds a home line, then its campaign's name, per moved campaign."""
+    f = shared / "campaign-home"
+    lines = [x.strip() for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
+    return {lines[i + 1]: Path(lines[i]) for i in range(0, len(lines) - 1, 2)}
 
 
 def campaigns_in(home: Path) -> dict[str, str]:

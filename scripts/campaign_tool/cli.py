@@ -103,10 +103,12 @@ def parser() -> argparse.ArgumentParser:
         "Run in the code repository's main checkout. Copies the history of .campaign/NAME/ on main into a sibling "
         "records repository (default ../REPO-campaign), points the campaign there, then commits the removal of "
         ".campaign/NAME/ on main: one commit. Rerun, it resumes where it stopped, or does nothing once done. It never "
-        "pushes. Refuses while quests are in flight. See references/host.md, Where the records live.",
+        "pushes. In-flight quests keep working: their journals move to ../REPO-campaign-wt/. --undo puts the records back on main. "
+        "See references/host.md, Where the records live.",
     )
     p.add_argument("--to", metavar="DIR", help="the records repository, beside the code (default ../REPO-campaign)")
     p.add_argument("--dry-run", action="store_true", help="print the next step, or what refuses it, and change nothing")
+    p.add_argument("--undo", action="store_true", help="put the records back on main and point the campaign there")
     p.set_defaults(fn=cmd_migrate)
 
     p = command(
