@@ -148,7 +148,7 @@ class Converge(CampaignCase):
             self.git(self.home, "add", str(path))
             with self.dated(when) if when else contextlib.nullcontext():
                 self.git(self.home, "commit", "-qm", "architecture review")
-        return self.git(self.home, "rev-parse", "HEAD")
+        return self.git(self.records, "rev-parse", "HEAD")
 
     def undecidable(self) -> None:
         """Each of the three converge choices is refused for the missing architecture review."""
@@ -318,7 +318,7 @@ class Converge(CampaignCase):
         self.assertEqual(path.read_text().count("Commit:"), 1)  # the file holds the last round alone
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
             said = tool.reviews.review_history(c, "feat", "correctness")
         self.assertEqual(said, ["CHANGES"] * 6 + ["APPROVE"])
 
@@ -517,7 +517,7 @@ class Converge(CampaignCase):
         self.assertIn("feat-architecture.md", item)
         self.undecidable()
         review = ".campaign/demo/reviews/feat-correctness.md"
-        opened = int(self.git(self.home, "log", "-1", "--format=%ct", "--", review))
+        opened = int(self.git(self.records, "log", "-1", "--format=%ct", "--", review))
         self.architecture("# Architecture\n\nVerdict: split the mode\n", when=opened - 100)
         self.undecidable()  # committed before the item opened
         self.architecture("# Architecture\n\nNo verdict yet.\n")
@@ -727,7 +727,7 @@ class Converge(CampaignCase):
         return wt, go, self.submit(wt, "--quest", "feat", "--for", "A1", "--", "python3 gate.py")
 
     def todo_mails(self) -> list[dict[str, str]]:
-        found = (self.home / ".git" / "campaign-mail").rglob("msg-*.json")
+        found = (self.records_git(self.home) / "campaign-mail").rglob("msg-*.json")
         return sorted((json.loads(f.read_text()) for f in found), key=lambda m: int(m["id"].partition("-")[2]))
 
     def mail_todo(self, now: float) -> bool:

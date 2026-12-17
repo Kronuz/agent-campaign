@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .campaign import Campaign
 from .core import Json, jobs_dir, read_json, write_json
 from .mail import notify
 from .state import campaigns
@@ -100,10 +101,11 @@ def stuck_calls(now: float) -> list[Json]:
     found: list[Json] = []
     homes: dict[str, str] = {}
     for name, o in campaigns().items():
-        homes.setdefault(str(o["home"]), name)
+        for place in Campaign(Path(o["home"]), name).lead_places():
+            homes.setdefault(str(place), name)
     logs = lead_transcripts()
     for home, name in homes.items():
-        log = logs.get(str(Path(home).resolve()))
+        log = logs.get(home)
         found += [{**x, "campaign": name, "log": str(log)} for x in unanswered(log, now)] if log else []
     return found
 

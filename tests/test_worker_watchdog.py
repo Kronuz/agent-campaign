@@ -336,7 +336,7 @@ class WorkerWatchdog(CampaignCase):
     def test_a_commits_wait_returns_by_its_timeout_while_a_writer_holds_the_state_lock(self) -> None:
         self.env["CAMPAIGN_WAIT_GRACE"] = "1"
         self.started("one")
-        lock = self.home / ".git" / "campaign.lock"
+        lock = self.records_git(self.home) / "campaign.lock"
         with open(lock, "a") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)  # a command writing the state, for as long as it takes
             began = time.time()

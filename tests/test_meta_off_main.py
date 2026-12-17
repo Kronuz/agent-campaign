@@ -1,0 +1,236 @@
+"""meta-off-main: `campaign migrate` moves a campaign's records off the code's main into a sibling records
+repository with their history, and every command works with the records there."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+from harness import CampaignCase
+
+META = ".campaign/demo"
+
+
+class Migrate(CampaignCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.records = self.root / "app-campaign"
+
+    def history(self) -> None:
+        """Records written the usual ways on the code's main, and code beside them."""
+        self.ok(self.home, "new", "done", "--title", "done", "--risk", "low", "--check", "unit=true")
+        self.ok(self.home, "config", "ci_later=nightly")
+        self.commit(self.home, {f"{META}/PLAN.md": "# plan\n\nGoals.\n"}, "campaign: plan")
+        self.commit(self.home, {"app.py": "print(2)\n"}, "code: two")
+
+    def log(self, repo: Path, path: str = META) -> list[str]:
+        return sorted(self.git(repo, "log", "--format=%an %at %s", "main", "--", path).splitlines())
+
+    def code_entries(self, rev: str = "main") -> list[str]:
+        return [x for x in self.git(self.home, "ls-tree", rev).splitlines() if not x.endswith("\t.campaign")]
+
+    def registered(self) -> str:
+        return (self.root / "campaigns" / "demo").read_text().strip()
+
+    def test_moves_records_with_history_and_main_gains_one_commit(self) -> None:
+        self.history()
+        before, files = self.log(self.home), self.git(self.home, "ls-files", META).splitlines()
+        counts = {f: len(self.git(self.home, "log", "--format=%H", "main", "--", f).splitlines()) for f in files}
+        records_tree, entries = self.git(self.home, "rev-parse", f"main:{META}"), self.code_entries()
+        old_main, commits = self.git(self.home, "rev-parse", "main"), self.git(self.home, "rev-list", "--count", "main")
+        out = self.ok(self.home, "migrate").out
+        self.assertIn("demo: migrated at", out)
+        moved = f"Test {self.git(self.records, 'log', '-1', '--format=%at')} campaign: demo's records move here from app at {old_main[:12]}"
+        self.assertEqual(self.log(self.records), sorted([*before, moved]))
+        for f in files:
+            self.assertEqual(len(self.log(self.records, f)), counts[f] + (f == f"{META}/state.json"), f)
+        self.assertEqual(self.git(self.records, "rev-parse", f"main~1:{META}"), records_tree)
+        self.assertEqual(self.git(self.home, "rev-list", "--count", "main"), str(int(commits) + 1))
+        self.assertEqual(self.git(self.home, "rev-parse", "main~1"), old_main)
+        touched = self.git(self.home, "diff", "--name-only", "main~1", "main").splitlines()
+        self.assertTrue(touched and all(x.startswith(f"{META}/") for x in touched), touched)
+        self.assertEqual(self.code_entries(), entries)  # the code's tree is the same
+        self.assertFalse((self.home / META).exists())
+        self.assertEqual(self.registered(), str(self.records))
+        state = json.loads((self.records / META / "state.json").read_text())
+        self.assertEqual(state["ident"], str(self.home / META))
+        self.assertEqual(state["code"], "../app")
+        self.assertEqual(state["quests"]["done"]["repo"], "../app")
+        self.assertEqual(state["suite"], "python3 app.py")  # the unsuffixed keys name `code`'s repository
+        self.assertNotIn("suites", state)
+        mapped = (self.records / META / "migrated-commits.txt").read_text().split()
+        self.assertEqual(len(mapped), 2 * len(before))
+        self.assertEqual(self.git(self.records, "status", "--porcelain"), "")
+        self.assertFalse((self.records / ".git" / "objects" / "info" / "alternates").exists())
+
+    def test_rerun_does_nothing(self) -> None:
+        self.history()
+        self.ok(self.home, "migrate")
+        heads = (self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main"))
+        state = (self.records / META / "state.json").read_bytes()
+        out = self.ok(self.home, "migrate").out
+        self.assertIn("demo: migrated at", out)
+        self.assertEqual((self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main")), heads)
+        self.assertEqual((self.records / META / "state.json").read_bytes(), state)
+        self.assertEqual(self.registered(), str(self.records))
+        self.assertIn("already apart", self.ok(self.records, "migrate").out)  # the records home itself
+
+    def test_resumes_after_the_copy_and_after_the_switch(self) -> None:
+        self.history()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.registered(), str(self.home))  # M1: copied, not switched
+        self.assertIn("would point demo at", self.ok(self.home, "migrate", "--dry-run").out)
+        self.ok(self.home, "config", "ci_later=weekly")  # a record written between the copy and the rerun
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.registered(), str(self.records))  # M2: switched, main still tracks the records
+        self.assertTrue((self.home / META / "state.json").exists())
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.ok(self.home, "migrate")
+        self.assertEqual(
+            self.git(self.records, "rev-parse", f"main~1:{META}"), self.git(self.home, "rev-parse", f"main~1:{META}")
+        )
+        self.assertFalse((self.home / META).exists())
+
+    def test_refusals_change_nothing(self) -> None:
+        self.history()
+        (self.home / "app.py").write_text("print(3)\n")
+        self.fails(self.home, "migrate", match="uncommitted changes: app.py")
+        self.git(self.home, "checkout", "--", "app.py")
+        self.fails(self.home, "migrate", "--to", str(self.root / "elsewhere" / "records"), match="is not a sibling")
+        self.records.mkdir()
+        self.fails(self.home, "migrate", match="holds no copy of")
+        self.records.rmdir()
+        wt = self.started("fix")
+        (wt / META / "journal" / "fix.md").write_text("State: working\n")
+        self.fails(self.home, "migrate", match="fix's journal has uncommitted changes")
+        self.assertFalse(self.records.exists())
+        self.assertEqual(self.registered(), str(self.home))
+
+    def in_flight(self) -> tuple[Path, Path]:
+        """A quest of the code (fix) and one of a third repository (lib), started, each journal committed."""
+        flag = self.root / "go"
+        wt = self.started("fix", files="app.py", check=f"unit=while [ ! -f {flag} ]; do sleep 0.2; done")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: fixing it\n\n## Next\n\n1. Fix it.\n"}, "fix journal")
+        self.commit(wt, {"app.py": "print('fixed')\n"}, "fix it")
+        self.repo("strata", {"lib.py": "X = 1\n"})
+        self.ok(
+            self.home, "new", "lib", "--title", "lib", "--risk", "low", "--repo", "../strata", "--check", "unit=true"
+        )
+        self.ok(self.home, "start", "lib")
+        old = self.root / "app-wt" / "demo" / "lib"
+        self.commit(old, {f"{META}/journal/lib.md": "State: working on lib\n"}, "lib journal")
+        return wt, old
+
+    def test_in_flight_quests_move_and_land(self) -> None:
+        wt, old = self.in_flight()
+        self.ok(self.home, "verify", "fix")  # its check runs (or waits) across the move
+        self.ok(self.home, "migrate")
+        jwt = self.root / "app-campaign-wt" / "demo"
+        self.assertEqual(
+            (jwt / "fix" / META / "journal" / "fix.md").read_text(), "State: fixing it\n\n## Next\n\n1. Fix it.\n"
+        )
+        self.assertEqual((jwt / "lib" / META / "journal" / "lib.md").read_text(), "State: working on lib\n")
+        forked = self.git(self.home, "merge-base", "main", "quest/demo/fix")  # the branch brings no record to main
+        self.assertEqual(self.git(self.home, "diff", "--name-only", forked, "quest/demo/fix", "--", ".campaign"), "")
+        self.assertFalse(old.exists())
+        self.assertFalse(self.git(self.home, "branch", "--list", "quest/demo/lib"))
+        self.git(self.home, "rev-parse", "--verify", "refs/campaign/migrated/heads/quest/demo/lib")
+        state = json.loads((self.records / META / "state.json").read_text())
+        self.assertEqual(state["quests"]["fix"]["journal"], "../app-campaign-wt/demo/fix")
+        self.assertEqual(state["quests"]["lib"]["journal"], "../app-campaign-wt/demo/lib")
+        self.assertIn("app-campaign-wt/demo/fix", self.ok(wt, "get", "fix", "journal").out)  # read from its worktree
+        self.assertIn("journal: fixing it", self.ok(wt, "status").out)  # the journal, from the records home
+        self.assertIn("lib", self.ok(self.root / "strata-wt" / "demo" / "lib", "brief").out)
+        (self.root / "go").touch()
+        self.ok(self.records, "wait", "--quest", "fix", "--timeout", "90", timeout=120)
+        self.ok(self.records, "land", "fix")  # the job queued before the move counts
+        self.assertEqual(self.git(self.home, "show", "main:app.py"), "print('fixed')")
+        self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")
+        self.assertIn("Fix it.", self.git(self.records, "show", f"main:{META}/journal/fix.md"))
+        self.assertEqual(
+            json.loads((self.records / META / "state.json").read_text())["quests"]["fix"]["status"], "landed"
+        )
+
+    def test_undo_after_the_move(self) -> None:
+        for stop in ("switch", ""):
+            with self.subTest(stop=stop):
+                if stop:
+                    wt = self.started("fix")
+                    self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+                    self.env["CAMPAIGN_MIGRATE_STOP"] = stop
+                self.ok(self.home, "migrate")
+                self.env.pop("CAMPAIGN_MIGRATE_STOP", None)
+                self.ok(self.records, "config", "ci_later=weekly")  # written in the records home after the move
+                jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+                self.commit(jwt, {f"{META}/journal/fix.md": f"State: moved {stop}\n"}, "journal in HOME")
+                self.assertIn("records back on main", self.ok(self.home, "migrate", "--undo").out)
+                self.assertEqual(self.registered(), str(self.home))
+                state = json.loads(self.git(self.home, "show", f"main:{META}/state.json"))
+                self.assertEqual(state["ci_later"], ["weekly"])
+                self.assertEqual(state["quests"]["fix"]["repo"], ".")
+                self.assertNotIn("journal", state["quests"]["fix"])
+                self.assertEqual(state["suite"], "python3 app.py")
+                for key in ("code", "migrated", "ident"):
+                    self.assertNotIn(key, state)
+                self.assertEqual(
+                    self.git(self.home, "show", f"quest/demo/fix:{META}/journal/fix.md"), f"State: moved {stop}".strip()
+                )
+                self.assertIn("demo", self.ok(self.wt("fix"), "status").out)
+                self.assertFalse(jwt.exists())
+                self.fails(self.home, "migrate", match="holds no copy of")  # HOME keeps its history: never discarded
+                shutil.rmtree(self.records)
+                self.git(self.home, "worktree", "prune")
+
+    def test_two_campaigns_in_one_code_repository(self) -> None:
+        self.ok(self.home, "init", "--name", "other")
+        self.env["CAMPAIGN"] = "demo"
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.git(self.home, "ls-tree", "--name-only", "main", ".campaign/"), ".campaign/other")
+        self.assertEqual((self.root / "campaigns" / "other").read_text().strip(), str(self.home))
+        self.env["CAMPAIGN"] = "other"
+        self.ok(self.home, "migrate", "--to", str(self.root / "app-other"))
+        self.assertEqual(self.git(self.home, "ls-tree", "--name-only", "main", ".campaign/"), "")
+        pointer = (self.home / ".git" / "campaign-home").read_text().split()
+        self.assertEqual(pointer, [str(self.records), "demo", str(self.root / "app-other"), "other"])
+        for name, home in (("demo", self.records), ("other", self.root / "app-other")):
+            self.env["CAMPAIGN"] = name
+            self.assertEqual((self.root / "campaigns" / name).read_text().strip(), str(home))
+            self.assertIn(name, self.ok(self.home, "status").out)
+            self.assertIn("migrated at", self.ok(self.home, "migrate").out)  # each rerun finds its own home
+
+
+class RecordsApart(CampaignCase):
+    """A1: after the move, the commands find the records from the code's checkouts and run from the
+    records home; a quest of the code lands with no `.campaign` path on the code's main."""
+
+    def test_commands_work_with_the_records_apart(self) -> None:
+        jid = self.submit(self.home, "--level", "light", "--minutes", "1", "--", "true")
+        self.ok(self.home, "wait", jid, "--timeout", "60", timeout=90)
+        self.ok(self.home, "migrate")
+        records = self.records = self.root / "app-campaign"
+        slot = self.root / "slot"
+        self.git(self.home, "worktree", "add", "-q", "--detach", str(slot))
+        for where in (self.home, slot, records):
+            self.assertIn("demo", self.ok(where, "status").out, where)
+        self.assertIn(jid, self.ok(records, "job", "list").out)  # the job keeps its campaign
+        self.fails(slot, "new", "fix", "--title", "fix", match="written from the campaign's main checkout")
+        self.ok(self.home, "new", "fix", "--title", "fix", "--risk", "low", "--files", "app.py", "--check", "unit=true")
+        self.assertEqual(json.loads((records / META / "state.json").read_text())["quests"]["fix"]["repo"], "../app")
+        self.ok(records, "start", "fix")
+        wt = self.wt("fix")
+        self.assertIn("fix", self.ok(wt, "brief").out)
+        self.commit(wt, {"app.py": "print('fixed')\n"}, "fix it")
+        self.ok(records, "verify", "fix")
+        self.ok(records, "wait", "--quest", "fix", "--timeout", "90", timeout=120)
+        self.ok(records, "land", "fix")
+        self.assertEqual(self.git(self.home, "show", "main:app.py"), "print('fixed')")
+        self.assertEqual(
+            self.git(self.home, "log", "-1", "--format=%H", "main", "--", ".campaign"),
+            self.git(self.home, "log", "-1", "--format=%H", "--grep", "records move to", "main"),
+        )
+        self.assertEqual(json.loads((records / META / "state.json").read_text())["quests"]["fix"]["status"], "landed")
+        self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")

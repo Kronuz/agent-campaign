@@ -21,7 +21,17 @@ from .ci import ci_covers, main_ci_problems, warm_views
 from .core import CI_CHECK, FAILED, FLIGHT, STATUSES, Json, git, jobs_dir, plural
 from .evidence import criteria, criteria_evidence, evidence_table, replaced_citations, stray_rows
 from .jobs import all_jobs, job_summary, load_job, quest_jobs
-from .journals import JOURNAL_CAP, checkouts, id_ranges, journal_place, journal_text, live_lines, next_step, state_of
+from .journals import (
+    JOURNAL_CAP,
+    checkouts,
+    home_changes,
+    id_ranges,
+    journal_place,
+    journal_text,
+    live_lines,
+    next_step,
+    state_of,
+)
 from .mail import answered, inbox
 from .map import STAGES, acceptance
 from .repo import (
@@ -240,7 +250,7 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
                 if jp is None or jp == wt or not jp.exists():
                     out.append(("warning", f"{name}: its journal's worktree in the home is missing"))
             head = rev(repo, branch)
-            if name == pid and ancestor(repo, head, main) and head != rev(repo, p["base"]):
+            if name == pid and ancestor(repo, head, main) and head != p["base"]:  # base: a full commit id
                 out.append(
                     (
                         "warning",
@@ -249,7 +259,10 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
                 )
             against = rev(repo, main) if name == pid else rev(repo, p["branch"])
             paths = changed(repo, merge_base(repo, against, head), head)
-            owned = [x for x in paths if lead_file(x)]
+            journal: list[str] = (
+                [] if same_repo(repo, c.home) or not has_ref(c.home, branch) else home_changes(c, branch)
+            )
+            owned = [x for x in paths + journal if lead_file(x)]
             if owned:
                 out.append(("warning", f"{name}: edits the lead's files {', '.join(owned[:5])}"))
             code = [x for x in paths if not is_meta(x)]
