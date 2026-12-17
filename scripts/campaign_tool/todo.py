@@ -4,7 +4,6 @@ mails it to the lead until each item is done (`lead_todo`)."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -38,7 +37,15 @@ from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
 from .repo import ancestor, frozen, has_ref, rev, same_repo
-from .reviews import converge_open, landing_gaps, required_probes, task_gaps
+from .reviews import (
+    RULING_WAITS,
+    converge_item,
+    converge_open,
+    landing_gaps,
+    required_probes,
+    ruling_waits,
+    task_gaps,
+)
 from .state import branches, registry
 from .worker import drains, light_slots, light_weight
 
@@ -105,6 +112,24 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
 STALE_DAYS = 7  # an owner park older than this is listed first, as waiting on the owner
 
 
+def ruled(c: Campaign, k: str, p: Json, jobs: list[Json]) -> Json:
+    """Quest K's converge item once the lead ruled: what is left is a design review of the ruling's
+    round. A status (it mails no one) while that review is under way (status review), while K's jobs
+    run or before a round is at K's head; a review to-do once K is active with a round at its head."""
+    wait = f"campaign status {k}"
+    live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
+    if p["status"] != "active":
+        return item("converge", k, f"converge {k}: {RULING_WAITS}; its design review is under way", wait, mail=False)
+    if live:
+        text = f"converge {k}: {RULING_WAITS}; its design review waits on {plural(len(live), 'job')}: {' '.join(live)}"
+        return item("converge", k, text, f"campaign wait {' '.join(live)}", mail=False)
+    if not round_at_head(c, k, p, jobs):
+        text = f"converge {k}: {RULING_WAITS}; its design review waits on a round at its head"
+        return item("converge", k, text, wait, mail=False)
+    text = f"review {k}: {RULING_WAITS}; its jobs ended: launch its design review"
+    return item("review", k, text, f"campaign set {k} status=review")
+
+
 def owner_parks(c: Campaign, now: float | None = None) -> list[Json]:
     """The quests parked until owner, oldest first: quest, question, age in days, `answered` (the
     decisions citing its question id: the park is over) and `maybe` (for a quoted question, the
@@ -145,7 +170,10 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if p["status"] not in ("active", "review") or not p.get("branch") or not has_ref(repo, p["branch"]):
             continue
         if text := converge_open(c, k, jobs):
-            items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
+            if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
+                items.append(ruled(c, k, p, jobs))
+            else:
+                items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
             continue
         for task, t in sorted(p.get("tasks", {}).items()):
             name = f"{k}--{task}"
@@ -214,18 +242,47 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
 
 
 def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
-    """Where quest PID stands: its status, its branches' heads (its own and its tasks', in its
-    repository and in the home, where its journal is) and a digest of what became of its waiters
-    (`waiter_outcomes`); "" before it starts. A closed item stays closed while it holds: until the
-    quest moves or a waiter ends."""
+    """Where quest PID stands: its status and its branches' heads (its own and its tasks', in its
+    repository and in the home, where its journal is), then a tab before each of its waiters' failures
+    (`failures`); "" before it starts. A closed item stays closed while the status and heads hold and
+    no new failure shows (`closed`)."""
     p = c.quests.get(pid)
     if p is None or not branches(c, pid):  # a quest not started has no branch to move: nothing stays closed
         return ""
     heads = [p["status"]]
     for _, branch, _, _ in branches(c, pid):
         heads += [rev(r, branch) if has_ref(r, branch) else "-" for r in (c.repo(p), c.home)]
-    waiters = hashlib.sha1("\n".join(waiter_outcomes(c, pid, jobs)).encode()).hexdigest()[:12]
-    return " ".join([*heads, waiters])
+    return "\t".join([" ".join(heads), *(x for x in waiter_outcomes(c, pid, jobs) if failure(x))])
+
+
+JOB_FAILED = ("failed", "timeout", "interrupted", "skipped", "corrupt")  # ended without passing, not by choice
+RUN_PASSED = ("completed: success", "completed: skipped", "completed: neutral")
+
+
+def failure(outcome: str) -> bool:
+    """Whether a waiter's OUTCOME (`waiter_outcomes`: "WHAT SAID", SAID "live" while it runs) is a
+    failure: a job ended failed or skipped (a job it runs after did not succeed), a run completed
+    without passing, the head's CI with a gate not passed. A cancelled job is the lead's or its
+    contributor's choice, not a failure."""
+    if outcome.endswith(" live"):
+        return False
+    if outcome.startswith("job "):
+        return outcome.split(" ", 2)[-1] in JOB_FAILED
+    if outcome.startswith("CI run "):
+        said = outcome.split(" ", 3)[-1]
+        return said.startswith("completed: ") and not said.startswith(RUN_PASSED)
+    said = outcome[len("CI at its head ") :] if outcome.startswith("CI at its head ") else ""
+    return any(not x.startswith("success") for x in said.split("; ") if x)
+
+
+def place(stamp: str) -> str:
+    """A `stamp`'s status and heads."""
+    return stamp.partition("\t")[0]
+
+
+def failures(stamp: str) -> set[str]:
+    """A `stamp`'s waiter failures, each with its run's attempt or job's id: a rerun failing is new."""
+    return set(stamp.split("\t")[1:])
 
 
 def closed_mail(c: Campaign) -> set[str]:
@@ -240,7 +297,8 @@ def closed_mail(c: Campaign) -> set[str]:
 
 def closed(c: Campaign, jobs: list[Json]) -> set[str]:
     """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
-    while their quest stands where it stood then (`stamp`)."""
+    while their quest stands at the status and heads it stood at then (`place`) and no waiter failed
+    since (`failures`): an evidence job passing keeps a close, a rerun failing reopens it."""
     tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
     stamps: dict[str, str] = {}
@@ -250,7 +308,8 @@ def closed(c: Campaign, jobs: list[Json]) -> set[str]:
             pid = str(v.get("quest"))
             if pid not in stamps:
                 stamps[pid] = stamp(c, pid, jobs)
-            if v["stamp"] == stamps[pid]:
+            now = stamps[pid]
+            if place(v["stamp"]) == place(now) and failures(now) <= failures(v["stamp"]):
                 out.add(str(k))
     return out
 
