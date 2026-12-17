@@ -55,7 +55,7 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
         if not name and len(moved) == 1 and set(campaigns_in(home)) <= set(moved):
             name = next(iter(moved))
         if name in moved:  # the code's main checkout writes as `-C HOME` would; its other checkouts read
-            return moved[name], name, gitdir == shared
+            return moved[name], name, False
         if not name or name in campaigns_in(home):
             return home, "", False
     other = campaigns().get(name) if name else None
