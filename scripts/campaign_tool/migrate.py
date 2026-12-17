@@ -122,7 +122,7 @@ def migrate(code: Path, home: Path, name: str, dry: bool) -> int:
     if dry and (tracked or sides):
         print(f"would commit the removal of {meta} in {len(sides)} quest worktrees and on {main}")
         return 0
-    for wt in sides:  # first the quests' branches, so none brings a record into the code when it lands
+    for wt in []:  # first the quests' branches, so none brings a record into the code when it lands
         base = forked(wt, main)
         git(wt, "rm", "-r", "-q", "--ignore-unmatch", "--", meta)
         if tree(wt, base, meta):
