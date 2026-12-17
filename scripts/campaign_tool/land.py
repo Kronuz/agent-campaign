@@ -214,7 +214,7 @@ def cmd_task_merge(a: argparse.Namespace) -> int:
             die(f"task {a.task} is dropped (`campaign set {a.id} --task {a.task} status=active` undoes it)")
         repo = c.repo(p)
         places = [(repo, "worktree"), *([(c.home, "journal")] if not same_repo(repo, c.home) else [])]
-        merged = ancestor(repo, t["branch"], p["branch"])  # its code is in: the journal's merge needs no jobs
+        merged = all(ancestor(owner, t["branch"], p["branch"]) for owner, _ in places)  # its code is in: the journal's merge needs no jobs
         jobs = all_jobs()
         if not merged and (gaps := task_gaps(c, a.id, a.task, jobs)):
             die(f"task {a.task} cannot merge yet:\n  " + "\n  ".join(gaps))
