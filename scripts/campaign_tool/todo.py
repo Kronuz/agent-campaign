@@ -275,7 +275,7 @@ def failure(outcome: str) -> bool:
 
 def place(stamp: str) -> str:
     """A `stamp`'s status and heads."""
-    return stamp.partition("\t")[0]
+    return stamp.partition("\t")[0].split(" ")[0]
 
 
 def failures(stamp: str) -> set[str]:
