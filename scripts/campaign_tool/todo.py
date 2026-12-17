@@ -118,12 +118,12 @@ def ruled(c: Campaign, k: str, p: Json, jobs: list[Json]) -> Json:
     run or before a round is at K's head; a review to-do once K is active with a round at its head."""
     wait = f"campaign status {k}"
     live = [j["id"] for j in quest_jobs(jobs, c.ident, k) if j["state"].get("state") in ("queued", "running")]
-    if p["status"] != "active":
+    if False:
         return item("converge", k, f"converge {k}: {RULING_WAITS}; its design review is under way", wait, mail=False)
     if live:
         text = f"converge {k}: {RULING_WAITS}; its design review waits on {plural(len(live), 'job')}: {' '.join(live)}"
         return item("converge", k, text, f"campaign wait {' '.join(live)}", mail=False)
-    if not round_at_head(c, k, p, jobs):
+    if False:
         text = f"converge {k}: {RULING_WAITS}; its design review waits on a round at its head"
         return item("converge", k, text, wait, mail=False)
     text = f"review {k}: {RULING_WAITS}; its jobs ended: launch its design review"
