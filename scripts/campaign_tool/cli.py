@@ -86,7 +86,7 @@ def parser() -> argparse.ArgumentParser:
         "With no argument, prints the settings as key=value lines; with KEYs, their values; with KEY=VALUE, sets "
         "them (in the home's main checkout). ci=github makes landing wait for green GitHub CI but its "
         "ci_later=WORKFLOW,... workflows. prs=github gives each quest in a repository with a GitHub origin one "
-        "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
+        "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the default repository's: code=, else the home) and suite.REPO=CMD (another repository's, by "
         "directory name), its build plus tests, gate a quest `new` gives no check; code=PATH (a records home's code repository) is `new`'s default --repo; pin_check=CMD and pin_check.REPO=CMD are the pin checks `campaign pin` runs (empty clears). peers=NAME=URL,... names "
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
@@ -467,7 +467,7 @@ def parser() -> argparse.ArgumentParser:
         "record a version-pin bump the lead committed on main",
         "Records a commit on main that changes only version strings (tags, release numbers, commit ids) in "
         "existing lines: the lead's lane for dependency pins, outside any quest. It runs the repository's own "
-        "pin check at the commit (`config pin_check` for the home, `pin_check.REPO` for another; it must build "
+        "pin check at the commit (`config pin_check` for the default repository, `pin_check.REPO` for another; it must build "
         'and test what consumes the pin) and refuses on a failure. A repository with none records "no pin check '
         'for REPO", and --push refuses there. CI gates it after --push.',
     )

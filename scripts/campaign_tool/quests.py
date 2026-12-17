@@ -209,10 +209,10 @@ def cmd_new(a: argparse.Namespace) -> int:
         moved = [x["name"] for x in checks if x.get("later")]
         checks += [parse_check(x, later=True) for x in a.later]
         if not gates({"checks": checks}):
-            home = same_repo(repo, c.home)
-            suite = c.state.get("suite") if home else c.state.get("suites", {}).get(repo.name)
+            own = same_repo(repo, c.code())
+            suite = c.state.get("suite") if own else c.state.get("suites", {}).get(repo.name)
             if not suite:
-                key = "suite" if home else f"suite.{repo.name}"
+                key = "suite" if own else f"suite.{repo.name}"
                 die(f"no gate: --check NAME=CMD, or `campaign config {key}=CMD` (the native build plus tests)")
             checks.insert(0, parse_check(f"suite={suite}"))
         if local := ci_owned(checks, repo):

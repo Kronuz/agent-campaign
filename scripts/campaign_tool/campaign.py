@@ -96,6 +96,10 @@ class Campaign:
     def repo(self, p: Json) -> Path:
         return resolved(self.home / p["repo"])
 
+    def code(self) -> Path:
+        """The default repository: `new`'s --repo, and the one the unsuffixed suite and pin_check name."""
+        return resolved(self.home / (self.state.get("code") or "."))
+
     def met(self, dep: str) -> bool:
         """The dependency holds nothing back: its quest (through drops) landed, or was dropped with
         no successor."""

@@ -34,6 +34,7 @@ APART = os.environ.get("CAMPAIGN_TEST_RECORDS") == "apart"  # A1: every test wit
 ON_MAIN = {  # tests of the records-on-main shape itself, skipped apart: test id prefix -> why
     "test_meta_off_main.Migrate": "moves records from main: its own setup",
     "test_meta_off_main.RecordsApart": "moves records from main: its own setup",
+    "test_landing.Integration.test_push_records_only_a_landing_origin_took": "merges campaign-only commits on main",
 }
 
 
@@ -272,6 +273,10 @@ class CampaignCase(unittest.TestCase):
         and in each quest's worktree is then a link to the records' checkout, so a test's paths read the same."""
         self.ok(self.home, "migrate")
         self.records = self.root / "app-campaign"
+        origin = self.root / "app-campaign.git"  # a moved campaign's records home has its own origin
+        self.git(self.root, "init", "-q", "--bare", "-b", "main", str(origin))
+        self.git(self.records, "remote", "add", "origin", str(origin))
+        self.git(self.records, "push", "-q", "origin", "main")
         exclude = (
             Path(self.git(self.home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
         )

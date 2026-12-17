@@ -57,8 +57,8 @@ class Migrate(CampaignCase):
         self.assertEqual(state["ident"], str(self.home / META))
         self.assertEqual(state["code"], "../app")
         self.assertEqual(state["quests"]["done"]["repo"], "../app")
-        self.assertEqual(state["suites"], {"app": "python3 app.py"})
-        self.assertNotIn("suite", state)
+        self.assertEqual(state["suite"], "python3 app.py")  # the unsuffixed keys name `code`'s repository
+        self.assertNotIn("suites", state)
         mapped = (self.records / META / "migrated-commits.txt").read_text().split()
         self.assertEqual(len(mapped), 2 * len(before))
         self.assertEqual(self.git(self.records, "status", "--porcelain"), "")

@@ -94,7 +94,7 @@ shrink a review or check, or trim a criterion to save quota.
 2. Split the goals into quests, each ID naming the feature it builds (`group-heal`, never `p3-step2`
    or `t7`): `campaign new ID --title T --risk R --files GLOBS [--needs IDS]
    [--after IDS] [--provides C] [--consumes C] [--milestone M]`; its gate is its repository's suite
-   (`campaign config suite=CMD` for the home, `suite.REPO=CMD` for another), unless `--check
+   (`campaign config suite=CMD` for the default repository, `suite.REPO=CMD` for another), unless `--check
    NAME[:LEVEL[:MIN]]=CMD` names others. Fill in each quest file
    (`.campaign/<campaign>/quests/ID.md`): outcome, three to five criteria at outcome level, each
    naming its test (Evidence, below), contracts, decisions, tasks.
@@ -109,7 +109,7 @@ shrink a review or check, or trim a criterion to save quota.
   areas, and a test failing without it. The lead or one economical agent commits fix and test to
   `main`, pushes, and fixes forward on red CI; the commit message is the record. A design choice
   or growth makes it a quest. A pin bump is the lead's: `campaign pin --push` checks that only
-  version strings changed, runs the repository's own pin check (`config pin_check` for the home, `pin_check.REPO` for another; it must build and test what consumes the pin, not only read declarations) and records it, noting "no pin check for REPO" and refusing `--push` where there is none; quests merge `main`, never
+  version strings changed, runs the repository's own pin check (`config pin_check` for the default repository, `pin_check.REPO` for another; it must build and test what consumes the pin, not only read declarations) and records it, noting "no pin check for REPO" and refusing `--push` where there is none; quests merge `main`, never
   claiming the build file.
 - **`needs`** must land before a quest starts; **`after`** before it lands, which a quest may
   start against only because that quest file fixes the contract. Any other wait is a park (`set ID

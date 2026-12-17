@@ -98,7 +98,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
     """Records a version-pin bump the lead committed on main: only version strings changed, and the
     repository's own pin check (`pin_check`, or `pin_check.REPO`) passed at it. CI gates it after the push."""
     c = find_campaign(Path.cwd())
-    repo = (c.home / a.repo).resolve() if a.repo else c.home
+    repo = (c.home / a.repo).resolve() if a.repo else c.code()
     main = main_branch(repo)
     if a.commit:
         commit = rev(repo, a.commit)
@@ -112,7 +112,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
     if problems:
         die(f"{commit[:12]} is not a pin bump ({'; '.join(problems)}): land it as a quick fix or a quest")
     jid = ""
-    home = same_repo(repo, c.home)
+    home = same_repo(repo, c.code())
     check = c.state.get("pin_check") if home else c.state.get("pin_checks", {}).get(repo.name)
     note = "" if check else f"no pin check for {repo.name}"
     if check:
@@ -214,7 +214,7 @@ def cmd_task_merge(a: argparse.Namespace) -> int:
             die(f"task {a.task} is dropped (`campaign set {a.id} --task {a.task} status=active` undoes it)")
         repo = c.repo(p)
         places = [(repo, "worktree"), *([(c.home, "journal")] if not same_repo(repo, c.home) else [])]
-        merged = all(ancestor(owner, t["branch"], p["branch"]) for owner, _ in places)  # nothing left to merge
+        merged = ancestor(repo, t["branch"], p["branch"])  # its code is in: the journal's merge needs no jobs
         jobs = all_jobs()
         if not merged and (gaps := task_gaps(c, a.id, a.task, jobs)):
             die(f"task {a.task} cannot merge yet:\n  " + "\n  ".join(gaps))

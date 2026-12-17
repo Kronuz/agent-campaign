@@ -269,9 +269,6 @@ def copy(code: Path, home: Path, name: str, main: str, state: Json) -> Json:
             p["repo"] = state["code"]
     for jname in flown:  # every in-flight journal now lives in a worktree of the records home
         record(state, jname)["journal"] = os.path.relpath(worktree_path(home, name, jname), home)
-    for key, per in (("suite", "suites"), ("pin_check", "pin_checks")):
-        if state.get(key):
-            state.setdefault(per, {}).setdefault(code.name, state.pop(key))
     mark = {"from": str(code), "main": head, "tree": want, **({"flying": flown} if flown else {})}
     state["migrated"] = mark
     write_json(work / meta / "state.json", state)
@@ -383,11 +380,6 @@ def restored(state: Json, code: Path, flown: dict[str, Json]) -> Json:
             r["journal"] = f["journal"]
         else:
             r.pop("journal", None)
-    for key, per in (("suite", "suites"), ("pin_check", "pin_checks")):
-        if code.name in out.get(per, {}) and not out.get(key):
-            out[key] = out[per].pop(code.name)
-            if not out[per]:
-                del out[per]
     return out
 
 

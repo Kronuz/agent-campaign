@@ -456,8 +456,8 @@ main and on each in-flight quest's and task's branch
 (`fast-export --no-data` of that path, the code's objects borrowed until `repack -a -d`), checks the
 copy's tree and commit count against main, and commits the marker in the copy: state.json gains
 `ident` (the old directory, so jobs, tags and waits keep naming it), `code`, `migrated: {from, main,
-tree}`, each `"."` repository becomes `../<Repo>`, `suite` and `pin_check` become the code's
-`suites`/`pin_checks` entry, each in-flight journal's `journal` names `../DIR-wt/NAME/ID`;
+tree}`, each `"."` repository becomes `../<Repo>` (the unsuffixed `suite` and `pin_check` keep naming
+it, as they name `code`'s repository), each in-flight journal's `journal` names `../DIR-wt/NAME/ID`;
 `migrated-commits.txt` maps each old commit to its copy. The copy is built at `DIR.migrating` and
 renamed to DIR only with the marker, so a DIR without it is never the command's. It never pushes. It
 refuses an uncommitted journal. In-flight quests keep working: at the switch each journal gets its
