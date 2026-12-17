@@ -48,7 +48,7 @@ class LeadBroadcasts(CampaignCase):
             self.ok(home, "init", "--name", name)
 
     def lead_mail(self, home: Path, name: str) -> list[dict[str, Any]]:
-        folder = home / ".git" / "campaign-mail" / name / "@"
+        folder = self.records_git(home) / "campaign-mail" / name / "@"
         return [json.loads(f.read_text()) for f in sorted(folder.glob("msg-*.json"))]
 
     def all_mail(self) -> dict[str, list[str]]:
@@ -225,12 +225,15 @@ class Broadcast(CampaignCase):
         again = self.ok(self.home, "message", "--all", "rule: never hand-list receivers").out
         self.assertIn("one's lead holds this message open already", again)
         for name, home in others.items():
-            mail = [json.loads(f.read_text()) for f in (home / ".git/campaign-mail" / name / "@").glob("*.json")]
+            mail = [
+                json.loads(f.read_text())
+                for f in (self.records_git(home) / "campaign-mail" / name / "@").glob("*.json")
+            ]
             self.assertEqual(
                 [(m["text"], m["by"], m["origin"]) for m in mail],
                 [("rule: never hand-list receivers", "demo: lead", "demo")],
             )
-        self.assertFalse((self.home / ".git/campaign-mail/demo/@").exists())  # never the sender
+        self.assertFalse((self.records_git(self.home) / "campaign-mail/demo/@").exists())  # never the sender
         files = self.git(self.root, "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "refs/campaign/outbox/demo")
         self.assertEqual([f.partition("/")[0] for f in files.split()], ["far"])  # nor to a peer
         self.fails(self.home, "message", "--all", "one:", "text", match="--all takes only the message's TEXT")

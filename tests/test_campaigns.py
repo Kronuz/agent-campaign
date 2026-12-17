@@ -259,13 +259,13 @@ class Campaigns(CampaignCase):
         self.fails(self.home, "set", "hello", "status=dropped", "reason=r", match="other:transport wait on hello")
         dropped = self.ok(self.home, "set", "hello", "status=dropped", "reason=folded into lane", "into=lane").out
         self.assertIn("told other's lead: transport wait on hello", dropped)
-        mail = (self.other / ".git" / "campaign-mail" / "other" / "@" / "msg-1.json").read_text()
+        mail = (self.records_git(self.other) / "campaign-mail" / "other" / "@" / "msg-1.json").read_text()
         self.assertIn("demo:hello was dropped (folded into lane): your transport wait on it; it folds into lane", mail)
         status = self.ok(self.other, "status").out
         self.assertIn("launchable now: none\n  most waited on: demo:lane (1 waiting)\n", status)
         self.fails(self.home, "set", "lane", "status=dropped", "reason=gone", match="other:transport wait on lane")
         self.ok(self.home, "set", "lane", "status=dropped", "reason=gone", "into=none")
-        mail = (self.other / ".git" / "campaign-mail" / "other" / "@" / "msg-2.json").read_text()
+        mail = (self.records_git(self.other) / "campaign-mail" / "other" / "@" / "msg-2.json").read_text()
         self.assertIn("it has no successor, so they no longer wait on it", mail)
         self.assertNotIn("transport", self.ok(self.home, "check").out)
         self.assertIn("launchable now: transport\n", self.ok(self.other, "status").out, "released, not blocked")
@@ -580,7 +580,7 @@ class LeadClaim(CampaignCase):
         )
 
     def announced(self, nid: str) -> Any:
-        return json.loads((self.home / ".git" / "campaign-mail" / "demo" / "@" / f"{nid}.json").read_text())
+        return json.loads((self.records_git(self.home) / "campaign-mail" / "demo" / "@" / f"{nid}.json").read_text())
 
     def test_a_session_looking_in_leaves_a_live_lead_and_its_title(self) -> None:
         self.live("lead", "site-core")

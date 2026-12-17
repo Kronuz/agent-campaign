@@ -35,6 +35,11 @@ ON_MAIN = {  # tests of the records-on-main shape itself, skipped apart: test id
     "test_meta_off_main.Migrate": "moves records from main: its own setup",
     "test_meta_off_main.RecordsApart": "moves records from main: its own setup",
     "test_landing.Integration.test_push_records_only_a_landing_origin_took": "merges campaign-only commits on main",
+    "test_messages.SharedHome.": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
+    "test_messages.SharedHomeMessages.": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
+    "test_evidence.Askers.test_another_campaign_s_job_is_held_by_its_named_round": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
+    "test_evidence.Askers.test_a_long_lived_reader_sees_another_campaign_s_quest_land": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
+    "test_superseded_cancel.Superseded.test_each_job_is_judged_by_its_own_campaigns_record": "a second campaign `init` in the code's main checkout: two campaigns in its `.campaign`",
 }
 
 
@@ -291,6 +296,16 @@ class CampaignCase(unittest.TestCase):
         if not (checkout / ".campaign").exists():
             (checkout / ".campaign").symlink_to(records / ".campaign")
 
+    def records_git(self, home: Path) -> Path:
+        """The git directory holding the machine files (mail, locks, caches) of HOME's campaign: its records'."""
+        link = home / ".campaign"
+        return (link.resolve().parent if link.is_symlink() else home) / ".git"
+
+    def journal_of(self, pid: str, campaign: str = "demo") -> Path:
+        """Quest PID's journal in its journal's worktree: the home's (on main), the records' (apart)."""
+        wt = self.root / "app-campaign-wt" / campaign / pid if APART else self.wt(pid)
+        return wt / ".campaign" / campaign / "journal" / f"{pid}.md"
+
     def records_of(self, repo: Path, rel: str) -> Path:
         """The checkout that holds REL: through a `.campaign` link, the records' (apart), else REPO."""
         top = repo / rel.split("/", 1)[0]
@@ -302,11 +317,14 @@ class CampaignCase(unittest.TestCase):
         records = (repo / ".campaign").resolve().parent
         run = functools.partial(subprocess.run, capture_output=True, text=True, env=self.env)
         if args[0] != "commit":
-            held = [a for a in args[1:] if a.startswith(".campaign")]
+            inside = {a: Path(repo, a).resolve() for a in args[1:] if not a.startswith("-")}  # a path, or through it
+            held = [str(t.relative_to(records)) for a, t in inside.items() if t.is_relative_to(records)]
+            if args[0] == "add" and {".", "-A", "--all"} & set(args[1:]):  # every change: the records' too
+                self.assertEqual(run(["git", "-C", str(records), "add", "-A", ".campaign"]).returncode, 0, args)
             if held:
                 flags = [a for a in args[1:] if a.startswith("-")]
                 self.assertEqual(run(["git", "-C", str(records), args[0], *flags, *held]).returncode, 0, args)
-            rest = [a for a in args[1:] if a not in held]
+            rest = [a for a in args[1:] if a not in inside or not inside[a].is_relative_to(records)]
             if not held:
                 return args
             return (args[0], *rest) if [a for a in rest if not a.startswith("-")] else ()
@@ -464,10 +482,12 @@ class CampaignCase(unittest.TestCase):
         return commit
 
     def ready_for_review(self, wt: Path, pid: str) -> str:
-        """Commits State `ready for review` in the quest's journal: the round's end, where verify runs slow checks."""
+        """Commits State `ready for review` in the quest's journal: the round's end, where verify runs slow checks.
+        Returns the quest branch's head, where its CI runs (apart, the journal commits beside it)."""
         rel = f".campaign/demo/journal/{pid}.md"
         text = re.sub(r"^State:.*\n", "", (wt / rel).read_text(), flags=re.M)
-        return self.commit(wt, {rel: f"State: ready for review\n{text}"})
+        self.commit(wt, {rel: f"State: ready for review\n{text}"})
+        return self.git(wt, "rev-parse", "HEAD")
 
     def round_ended(self, wt: Path, pid: str) -> None:
         """Commits State `ready for review at <code head>` in the quest's journal unless it says so."""

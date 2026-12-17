@@ -39,9 +39,16 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
     explicitly ($CAMPAIGN_HOME, or a $CAMPAIGN/--campaign this repository does not hold, found in the
     machine's registry) rather than found from the current directory."""
     env = os.environ.get("CAMPAIGN_HOME")
-    if env:
-        return Path(env).resolve(), "", True
     name = os.environ.get("CAMPAIGN", "")
+    if env:  # a code checkout whose campaign moved names its records home
+        home = Path(env).resolve()
+        shared = (
+            git(home, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            if git_ok(home, "rev-parse", "--git-dir")
+            else ""
+        )
+        found = moved_home(home, Path(shared), name) if shared else None
+        return (found[0] if found else home), (found[1] if found else ""), True
     if git_ok(cwd, "rev-parse", "--git-dir"):
         gitdir, shared = (
             Path(git(cwd, "rev-parse", "--path-format=absolute", x)) for x in ("--git-dir", "--git-common-dir")
@@ -51,11 +58,9 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
             home, _, pinned = pointer.read_text().strip().partition("\n")
             return Path(home), pinned.strip(), False
         home = main_checkout(cwd)
-        moved = moved_homes(shared)  # left by `campaign migrate` for the campaigns it moved
-        if not name and len(moved) == 1 and set(campaigns_in(home)) <= set(moved):
-            name = next(iter(moved))
-        if name in moved:  # the code's main checkout writes as `-C HOME` would; its other checkouts read
-            return moved[name], name, gitdir == shared
+        found = moved_home(home, shared, name)
+        if found:  # the code's main checkout writes as `-C HOME` would; its other checkouts read
+            return found[0], found[1], gitdir == shared
         if not name or name in campaigns_in(home):
             return home, "", False
     other = campaigns().get(name) if name else None
@@ -64,6 +69,15 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
     if name:
         die(f"no campaign {name} here or on this machine (`campaign status --all` lists them)")
     die("not in a git repository: pass -C DIR, --campaign NAME, or set CAMPAIGN_HOME")
+
+
+def moved_home(home: Path, shared: Path, name: str) -> tuple[Path, str] | None:
+    """The records home and name of campaign NAME (or of the only campaign, with none named) that
+    `campaign migrate` moved off the code checkout HOME, whose common git directory is SHARED."""
+    moved = moved_homes(shared)  # left by `campaign migrate` for the campaigns it moved
+    if not name and len(moved) == 1 and set(campaigns_in(home)) <= set(moved):
+        name = next(iter(moved))
+    return (moved[name], name) if name in moved else None
 
 
 def moved_homes(shared: Path) -> dict[str, Path]:

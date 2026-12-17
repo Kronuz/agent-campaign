@@ -47,7 +47,7 @@ class TodoMail(CampaignCase):
 
     def mail(self) -> list[dict[str, Any]]:
         """Every message the lead's mailbox holds, closed ones included, oldest first."""
-        folder = self.home / ".git" / "campaign-mail" / "demo" / "@"
+        folder = self.records_git(self.home) / "campaign-mail" / "demo" / "@"
         found = [json.loads(f.read_text()) for f in folder.glob("msg-*.json")] if folder.is_dir() else []
         return sorted(found, key=lambda m: int(m["id"].partition("-")[2]))
 

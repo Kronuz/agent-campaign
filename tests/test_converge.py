@@ -727,7 +727,7 @@ class Converge(CampaignCase):
         return wt, go, self.submit(wt, "--quest", "feat", "--for", "A1", "--", "python3 gate.py")
 
     def todo_mails(self) -> list[dict[str, str]]:
-        found = (self.home / ".git" / "campaign-mail").rglob("msg-*.json")
+        found = (self.records_git(self.home) / "campaign-mail").rglob("msg-*.json")
         return sorted((json.loads(f.read_text()) for f in found), key=lambda m: int(m["id"].partition("-")[2]))
 
     def mail_todo(self, now: float) -> bool:

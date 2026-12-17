@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .core import Json, git, section, shared, table_cells
-from .repo import ancestor, changed, file_at, has_ref, main_branch, merge_base, names_at, rev
+from .repo import ancestor, changed, file_at, has_ref, lead_file, main_branch, merge_base, names_at, rev
 from .state import branches, worktree_path
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
@@ -76,6 +76,10 @@ def journal_gaps(c: Campaign, pid: str) -> list[str]:
         tip = rev(c.home, branch)
         base = merge_base(c.home, main_head, tip)
         extra = [x for x in changed(c.home, base, tip) if x not in own]
+        owned = [x for x in extra if lead_file(x)]
+        if owned:
+            gaps.append(f"{branch} in the home edits the lead's files: {', '.join(owned[:8])}")
+        extra = [x for x in extra if x not in owned]
         if extra:
             gaps.append(f"{branch} in the home changes more than its journals: {', '.join(extra[:8])}")
         both = [x for x in changed(c.home, base, main_head) if x in own]

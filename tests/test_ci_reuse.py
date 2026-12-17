@@ -340,12 +340,13 @@ class LandingCompletes(CampaignCase):
         self.ok(self.home, "new", "pin", "--title", "pin", "--risk", "low", "--repo", "../lib", "--check", "unit=true")
         self.ok(self.home, "start", "pin")
         self.commit(self.root / "lib-wt/demo/pin", {"lib.py": "X = 2\n"})
-        place = self.root / "app-wt/demo/pin"
+        place = self.journal_of("pin").parents[3]
         journal = ".campaign/demo/journal/pin.md"
         self.commit(place, {journal: (place / journal).read_text() + "\nA NOTE\n"})
         self.verified("pin")
         hook = (
-            Path(self.git(self.home, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-merge-commit"
+            Path(self.git(self.records, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+            / "pre-merge-commit"
         )
         hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text("#!/bin/sh\nexit 1\n")  # the journal merge fails after main moved
@@ -354,11 +355,11 @@ class LandingCompletes(CampaignCase):
         self.assertIn("merging its journal failed", landed.text)
         self.assertIn("`campaign clean pin` retries it", landed.text)
         self.assertEqual(self.quest("pin")["status"], "landed")
-        self.assertEqual(self.git(self.home, "ls-tree", "main", journal), "")  # not merged
+        self.assertEqual(self.git(self.records, "ls-tree", "main", journal), "")  # not merged
         self.fails(self.home, "clean", "pin")  # the hook still refuses: clean leaves no merge half done
-        merging = Path(self.git(self.home, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
+        merging = Path(self.git(self.records, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
         self.assertFalse(merging.exists())
         hook.unlink()
         self.ok(self.home, "clean", "pin")
-        self.assertIn("A NOTE", self.git(self.home, "show", f"main:{journal}"))
-        self.assertEqual(self.git(self.home, "branch", "--list", "quest/demo/pin"), "")
+        self.assertIn("A NOTE", self.git(self.records, "show", f"main:{journal}"))
+        self.assertEqual(self.git(self.records, "branch", "--list", "quest/demo/pin"), "")

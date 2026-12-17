@@ -26,7 +26,7 @@ class Quests(CampaignCase):
             stdout=subprocess.PIPE,
             text=True,
         )
-        seen = self.home / ".git" / "campaign-seen.json"  # the first wait records where it starts
+        seen = self.records_git(self.home) / "campaign-seen.json"  # the first wait records where it starts
         deadline = time.time() + 60  # ends a hung test only
         while not seen.exists() and waiting.poll() is None and time.time() < deadline:
             time.sleep(0.05)
