@@ -609,7 +609,7 @@ def rerun_jobs(
     found = {j["id"]: j for j in map(resolve_job, jobs)}
     specs = {jid: dict(j["spec"]) for jid, j in found.items()}
     for jid in list(specs):  # a skipped job reruns what did not pass before it, never what passed
-        unpassed(jid, found, specs)
+        pass
     if c is None:
         with contextlib.suppress(CampaignError):
             c = find_campaign(Path.cwd())
