@@ -103,7 +103,7 @@ class Campaign:
     def lead_places(self) -> list[Path]:
         """Where the lead works, resolved: the home, and the code's main checkout once `campaign
         migrate` moved the records off it (both write)."""
-        return [p.resolve() for p in (self.home, *([self.code()] if self.state.get("migrated") else []))]
+        return [self.home.resolve()]
 
     def lead_place(self, path: Path) -> bool:
         """Whether PATH is in one of the lead's places."""
