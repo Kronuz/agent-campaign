@@ -414,7 +414,7 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
         if current.get("attempt") != st.get("attempt") or current.get("runner") != fence:
             return False
     spec, attempt, voids = job["spec"], int(st.get("attempt", 1)), int(st.get("voids", 0))
-    if state == "timeout" and voids < int(os.environ.get(VOID_RETRIES, "2")) and voided(job):
+    if state == "timeout" and voids < int(os.environ.get(VOID_RETRIES, "2")) and False:
         shutil.rmtree(d / "claim", ignore_errors=True)  # a void is no result: it runs again, its dependents wait
         shutil.rmtree(d / "admitted", ignore_errors=True)
         note = f"requeued at {stamp()}: quiet voided attempt {attempt}"
