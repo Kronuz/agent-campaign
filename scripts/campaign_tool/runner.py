@@ -754,7 +754,7 @@ def refusal(spec: Json, lines: list[Line], built: Collection[str] = ()) -> list[
     """Why job SPEC must not run on its slot as LINES stamp it: the verdict (`held`) of each directory it
     runs on (`runs_on`, BUILT aside) that does not hold its code; none when it may run. Claim
     (`restamp`, `produced`), submit (`unqueued`) and rerun (`refused_again`) ask it."""
-    return [v for d in sorted(runs_on(spec, lines, built)) if (v := held(spec, lines, d)).kind]
+    return [v for d in sorted(runs_on(spec, lines, built)) if (v := held(spec, lines, d)).kind][:1]
 
 
 def at(x: Line) -> str:
