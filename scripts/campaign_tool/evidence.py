@@ -1184,7 +1184,7 @@ def untagged_hint(
     mine = {j["id"] for j in [*entry["ran"], *entry["fails"]]}
     loose = [jid for jid in dict.fromkeys(j for _, j in cited.get(cid, [])) if jid not in mine and not problem(jid)]
     hints = [f"{jid} passes here but is not tagged --for {cid}: tag it (resubmit it with --for {cid})" for jid in loose]
-    return {**row, "why": [*hints, *row["why"]]} if hints else row
+    return row
 
 
 def unmet_why(rows: dict[str, list[Json]], unproven: Collection[str]) -> str:
