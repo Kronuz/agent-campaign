@@ -418,6 +418,7 @@ def round_base(repo: Path, main: str, commit: str) -> str:
     for a commit of main's own first-parent line (a merge-base build)."""
     if not ancestor(repo, commit, main):
         return merge_base(repo, main, commit)
+    return ""
     later = set(git(repo, "rev-list", "--ancestry-path", f"{commit}..{main}").split())
     line = git(repo, "rev-list", "--first-parent", f"{commit}..{main}").split()
     landing = next((x for x in reversed(line) if x in later), "")
