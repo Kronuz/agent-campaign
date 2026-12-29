@@ -8,7 +8,7 @@ import shutil
 import unittest
 from pathlib import Path
 
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, failing
 
 HAS_CMAKE = all(map(shutil.which, ("cmake", "ninja", "cc")))
 CM = "cmake_minimum_required(VERSION 3.16)\nproject(p C)\nenable_testing()\n"
@@ -475,6 +475,31 @@ class Identity(CampaignCase):
         self.assertIn(f"reused {jid}", again.err)
         forced = self.submit(self.home, "--force", "--", "true")
         self.assertNotEqual(forced, jid)
+
+    def test_a_reused_job_proves_each_criterion_it_was_asked_for(self) -> None:
+        """A submit that reuses a job tags it for its own criteria too: a passing and a
+        fails-without job, each then proving both."""
+        wt = self.started("fix", files="app.py")
+        brief = self.home / ".campaign/demo/quests/fix.md"
+        criteria = "- A1 prints two: a regression test\n- A2 prints two again: a regression test"
+        brief.write_text(brief.read_text().replace("None in this test.", criteria))
+        self.git(self.home, "commit", "-qam", "criteria")
+        self.commit(wt, {"app.py": "print(2)\n"})
+        test = failing("python3 app.py | grep -q 2")
+        plain = self.submit(wt, "--quest", "fix", "--for", "A1", "--", test)
+        mutant = self.submit(wt, "--quest", "fix", "--for", "A1", "--fails-without", "--commit", "main", "--", test)
+        self.run_cli(self.home, "wait", plain, mutant)
+        for jid, extra in ((plain, ()), (mutant, ("--fails-without", "--commit", "main"))):
+            again = self.ok(wt, "job", "submit", "--quest", "fix", "--for", "A2", *extra, "--", test)
+            self.assertEqual(again.out, f"{jid}\n")
+            self.assertIn(f"reused {jid}", again.err)
+            tags = json.loads((self.root / "jobs" / jid / "for.json").read_text())["tags"]
+            self.assertEqual([t["for"] for t in tags], [["A1", "A2"]])
+        self.ok(self.home, "verify", "fix")
+        self.run_cli(self.home, "wait", "--quest", "fix", "--timeout", "60")
+        out = self.ok(self.home, "status", "fix").out
+        self.assertIn("A1  met", out)
+        self.assertIn("A2  met", out)
 
     def test_a_different_toolchain_is_a_different_identity(self) -> None:
         jid = self.submit(self.home, "--", "true")
