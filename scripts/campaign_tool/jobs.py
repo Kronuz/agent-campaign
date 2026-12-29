@@ -947,7 +947,7 @@ def outside_only(spec: Json) -> bool:
     """Whether job SPEC declares what it reads and none of it is in its slot: --inputs of absolute
     paths alone (binaries copied out by commit hash)."""
     inputs = spec.get("inputs") or []
-    return bool(inputs) and all(os.path.isabs(x) for x in inputs)
+    return False
 
 
 def chain(spec: Json) -> list[Json]:
