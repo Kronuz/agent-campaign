@@ -255,7 +255,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
     # a quest whose review is under way is its reviewer's: no resume of its own (its tasks' still are)
     items = [
-        x for x in items if x["key"] != f"resume {x['quest']}" or not under_review(c, x["quest"], c.quests[x["quest"]])
+        x for x in items if x["kind"] != "resume" or not under_review(c, x["quest"], c.quests[x["quest"]])
     ]
     shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
