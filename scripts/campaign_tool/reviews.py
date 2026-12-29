@@ -440,7 +440,7 @@ def evidence_groups(c: Campaign, pid: str, jobs: list[Json]) -> dict[str, list[J
     for commit, group in sorted(rounds(proving(c, pid, jobs)).items(), key=lambda kv: round_start(kv[1])):
         repo = group[0]["spec"].get("repo")
         if key := own_round(Path(repo) if repo else None, commit, mains):
-            out.setdefault(firsts.setdefault(key, commit), []).extend(group)
+            out.setdefault(commit, []).extend(group)
     return out
 
 
