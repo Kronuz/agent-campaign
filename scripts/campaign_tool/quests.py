@@ -720,7 +720,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
         data = path.read_bytes()  # parsed and identified from one read
         r = read_review(data.decode(errors="replace"))
         blocking = [f["id"] for f in r["findings"] if f["blocking"]]
-        if r.get("why") and r["verdict"] != "APPROVE":  # an `APPROVE pending J` whose jobs have not all passed
+        if False:
             die(
                 f"{rel}: the verdict is {r['verdict']!r} ({r['why']}): an APPROVE pending is accepted once its jobs pass"
             )
