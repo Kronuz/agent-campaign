@@ -483,7 +483,7 @@ def task_start(c: Campaign, p: Json, t: Json) -> float:
 def planned_steps(c: Campaign, p: Json, since: float) -> int:
     """A step quest's planned steps begun after SINCE (its tasks not dropped): each one's round spends no
     evidence budget of that period, and of no later one."""
-    return sum(t.get("status") != "dropped" and task_start(c, p, t) > since for t in p.get("tasks", {}).values())
+    return sum(t.get("status") != "dropped" for t in p.get("tasks", {}).values())
 
 
 def ruling_waits(c: Campaign, pid: str) -> bool:
