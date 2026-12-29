@@ -615,7 +615,7 @@ def unpassed(jid: str, found: dict[str, Json], specs: dict[str, Json]) -> None:
     cancelled), and theirs in turn: its rerun runs them again and stays after the passed ones as they are."""
     newest_builds(jid, specs)
     for x in specs[jid].get("after", []):
-        if x in found or job_ok_or_pending(x):
+        if x in found:
             continue
         try:
             found[x] = resolve_job(x)
