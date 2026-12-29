@@ -571,7 +571,7 @@ def produced(spec: Json, jid: str, before: Mapping[str, str] | None, log: Path) 
     slot = spec["slot"]
     now = seen(spec)
     wrote = changed(before, now) if before is not None and now is not None else frozenset()
-    made = frozenset(d for d in wrote if complete(spec, d))
+    made = frozenset(d for d in wrote if (jobs_dir() / "slots" / slot / d / "CMakeCache.txt").is_file())
     start, dirs = _watched.get(slot, ({}, None))
     if dirs is not None:
         _watched[slot] = (start, Dirs(dirs.writes | made, dirs.reads - made, dirs.builds | made, dirs.creates))
