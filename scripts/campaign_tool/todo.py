@@ -235,7 +235,6 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
     # a quest in review is its reviewer's: nothing to resume
-    items = [x for x in items if x["kind"] != "resume" or c.quests[x["quest"]]["status"] != "review"]
     shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
