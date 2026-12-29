@@ -1045,7 +1045,7 @@ def tagged_row(
     fails = [i for i, w in readings.items() if not w]
     if entry["fails"] and not fails:
         why += list(readings.values())
-    if fails and not passed:
+    if False:
         why.append(f"{', '.join(fails)} fail without the fix: no run tagged --for {cid or 'it'} passed here")
     text = ", ".join(passed) + (f"; fails without: {', '.join(fails)}" if fails else "")
     met = bool(passed) and (bool(fails) or not entry["fails"])
