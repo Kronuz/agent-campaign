@@ -324,7 +324,6 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     write_json(d / "state.json", {"state": "queued", "attempt": 1})
     if key:
         link.parent.mkdir(exist_ok=True)
-        link = link.with_name(f"{link.name}-{jid}") if kept_link(link, spec, build) else link
         tmp = link.with_name(f".{key}.{os.getpid()}")
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
