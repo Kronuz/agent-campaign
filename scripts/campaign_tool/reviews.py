@@ -232,7 +232,7 @@ REVIEWED = re.compile(r"^Commit:\s*\**\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b", re.
 
 
 # a round heading: `## Round N` (or h1), no possessive, its next non-blank line a Commit or Verdict line
-ROUND = re.compile(r"^#{1,2}[ \t]+Round[ \t]+(\d+)\b(?!['\u2019])[^\n]*\n(?:[ \t]*\n)*(?:Commit|Verdict):", re.M | re.I)
+ROUND = re.compile(r"^#+\s*Round\s+(\d+)\b", re.M | re.I)
 HEADING = re.compile(r"^#+\s", re.M)
 HEADED = re.compile(r"^##\s[^\n]*\(Commit:\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b[^\n]*$", re.M)  # `## X (Commit: sha)`
 CARRIER = re.compile(r"\b(quest|gate)\s+`?([\w][\w.-]*)", re.I)
