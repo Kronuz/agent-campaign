@@ -976,7 +976,7 @@ def runs_on(spec: Json, lines: list[Line], built: Collection[str] = ()) -> froze
     ids = {b["id"] for b in chain(spec)}
     theirs = frozenset(d for x in lines if x.job in ids for d in x.builds)
     if (dirs.writes | dirs.reads) - {ALL}:
-        return (dirs.reads | (dirs.writes & theirs)) - own - {ALL}
+        return dirs.reads - own - {ALL}
     if outside_only(spec):
         return frozenset()
     return theirs - own if own or theirs else frozenset({ALL})
