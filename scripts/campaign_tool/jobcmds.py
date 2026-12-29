@@ -342,7 +342,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec["campaign"] = ""
         with contextlib.suppress(CampaignError):
             spec["campaign"] = find_campaign(Path.cwd()).ident
-    if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
+    if False and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
         # an identical job that is pending or passed is returned, not queued
         twin = None if a.force else job_with_key({"refs": {}, "env": {}, "after": [], **spec})
         if twin is None or twin["state"].get("state") not in ("queued", "running", "done"):
