@@ -48,7 +48,6 @@ from .evidence import (
 from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
-    ancestry,
     attempt_dir,
     claim,
     finish,
@@ -59,7 +58,6 @@ from .jobs import (
     load_job,
     matches_inputs,
     outsider,
-    read_stamp,
     resolve_job,
     slot_code,
     slot_of,
@@ -298,9 +296,10 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         print(f"warning: this job {warning}", file=sys.stderr)
     if spec.get("slot") and a.build and not job_dirs(spec).builds:
         print(
-            "note: this --build vouches for no build directory by its text, so it stamps only those it changes when "
-            "it runs: `cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands joined "
-            "by && alone, vouch for D whatever they change",
+            "note: this --build vouches for no build directory by its text, so the job runs on none as its own build "
+            "unless its text is a script that leaves it complete (`ninja -C D -n` reports no work, `make -q -C D` "
+            "exits 0): `cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands "
+            "joined by && alone, vouch for D",
             file=sys.stderr,
         )
     light_work = [x for x, light in ((command, a.level == "light"), (a.build or "", bool(a.build))) if light]
@@ -581,14 +580,12 @@ def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
 def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
     """Adds to FOUND and SPECS the passed slot builds JID runs on (`guards`) that its rerun must build
     again, and theirs in turn: all of them when the rerun moves it to new code, else those whose outputs
-    the slot no longer holds for it (`outsider`, the backstop's rule). Reuse then builds each afresh."""
+    the slot no longer holds (`outsider`: the stamp's one predicate). Reuse then builds each afresh."""
     spec = specs[jid]
     moving = slot_code(rerun_aim(c, spec, at, found)[0]) != slot_code(spec)
-    lines = read_stamp(slot_of(spec), {"id": jid, "spec": spec}) if slot_of(spec) else []
-    mine = ancestry(spec)
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
-        why = "it moves to new code" if moving else outsider(b, lines, mine)
+        why = "it moves to new code" if moving else outsider(b)
         if why:
             found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
             print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")

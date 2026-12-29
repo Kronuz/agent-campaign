@@ -1,6 +1,7 @@
-"""The slot's one rule (`jobs.runs_on`, `runner.refusal`, `jobs.bearing`): a stamp per build directory,
-written from what a job's own steps changed; a dependent runs when each directory it runs on holds its
-code. One test per criterion of the slot-truth quest, each from a lead's report (the stamp model is in
+"""The slot's one rule (`jobs.runs_on`, `jobs.held`): a stamp per build directory, measured at each
+writer's end (the slot's source tree, and whether the build tool has work left); a job runs when each
+directory it runs on is stamped complete at its code. One test per criterion of the slot-truth quest,
+each from a lead's report, and one per blocking finding of its first review (the stamp model is in
 the slot-truth journal)."""
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from harness import CampaignCase, Result, campaign_module
 from test_slot_stamp import CHECK, NINJA, build, read
 
 # a build the grammar cannot read: it makes the directory it is given, as a CMake build would
-SCRIPT = '#!/bin/sh\nninja -C "$1" && : > "$1/CMakeCache.txt"\n'
+SCRIPT = '#!/bin/sh\nninja -C "$@" && : > "$1/CMakeCache.txt"\n'
 # reaches build/check through a variable: its text names no build directory
 HIDDEN = 'd=bui; "${d}ld/check"'
 
@@ -159,7 +160,85 @@ class Truth(CampaignCase):
         self.assertEqual((claimed["state"], claimed["exit"]), ("failed", 125))
         self.assertIn(f"build directory build in slot s is stamped at {self.c[:12]} by {b}", claimed["note"])
         self.assertIn(claimed["note"], r.text)
+        elsewhere = self.try_in(self.c2, f"ninja -C build-y && {read('build-y')}")
+        self.assertEqual(elsewhere.code, 0, elsewhere.text)
+        still = self.try_in(self.c2, f"{read()}; true still")  # a pending job at its code that writes another directory
+        self.assertIn("not queued", still.text)
         inline = self.try_in(self.c2, f"ninja -C build && {read()}")
         self.assertEqual(inline.code, 0, inline.text)
         pending = self.try_in(self.c2, read())  # the inline build at its code is queued: it may build `build`
         self.assertEqual(pending.code, 0, pending.text)
+
+
+    def test_f1_a_same_code_job_that_rewrote_the_directory_moves_it(self) -> None:
+        """Record 261221-175400-371a8a: a probe at B's own commit patches a source, rebuilds `build` and
+        restores the source. The directory's stamp is the probe's, incomplete, so B's dependent does not
+        run on the probe's binaries; a probe that leaves the patch stamps a patched tree, no job's code."""
+        b = self.built(self.c)
+        patch = "echo '# probe' >> tools/build.sh && ninja -C build"
+        probe = self.passed(self.run_in(self.c, f"{patch} && git checkout tools/build.sh"))
+        r = self.try_in(self.c, f"{HIDDEN}; true after the probe", "--after", b)
+        at = self.c[:12]
+        self.assertIn(f"slot moved: built at {at} by {b}; {probe} at {at} ran since", r.text)
+        self.assertIn(f"build directory build in slot s is stamped at {at} by {probe}, incomplete", r.text)
+        b2 = self.built(self.c)
+        self.passed(self.run_in(self.c, f"{HIDDEN}; true on the rebuild", "--after", b2))
+        left = self.passed(self.run_in(self.c, patch))
+        r = self.try_in(self.c, f"{HIDDEN}; true after the patch", "--after", b2)
+        self.assertIn(f"is stamped at {at} (patched) by {left}, complete", r.text)
+
+    def test_f2_a_one_target_build_of_a_chains_directory_still_runs_on_it(self) -> None:
+        """B built `build` at C and a job at C2 rebuilt it. J at C --after B, which rebuilds one target
+        and runs the rest, runs on `build`: refused. With no chain for the directory, a one-target
+        build runs on what it built (record 261221-221502-f2c54c) and leaves the stamp incomplete."""
+        b = self.built(self.c)
+        other = self.built(self.c2)
+        r = self.try_in(self.c, f"ninja -C build one_target && {read()}", "--after", b)
+        self.assertIn(f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c2[:12]} ran since", r.text)
+        own = self.passed(self.run_in(self.c, f"ninja -C build-asan one_target && {read('build-asan')}"))
+        r = self.try_in(self.c, f"{read('build-asan')}; true a later reader")
+        self.assertIn(f"build directory build-asan in slot s is stamped at {self.c[:12]} by {own}, incomplete", r.text)
+
+    def test_f3_a_script_build_that_left_work_is_a_write(self) -> None:
+        """`build` is whole at C2. A script --build at C that builds one target leaves work: the
+        directory is not the job's own build, so its reader is refused, and so is a later one."""
+        self.built(self.c2)
+        jid = self.run_in(self.c, read(), "--build", "sh tools/build.sh build one_target")
+        j = self.job(jid)
+        self.assertEqual((j["state"], j["exit"]), ("failed", 125), self.log(jid))
+        stamp = f"build directory build in slot s is stamped at {self.c[:12]} by {jid}, incomplete"
+        self.assertIn(stamp, j["note"])
+        r = self.try_in(self.c, f"{read()}; true a later reader")
+        self.assertIn(stamp, r.text)
+
+    def test_f4_declared_outside_inputs_remove_no_named_directory(self) -> None:
+        """The A/B shape of 261224-065711-10eeff: --inputs names the base binary outside the slot, and
+        the command also names `build`, rebuilt at other code since its chain's build: refused."""
+        tool = self.root / "bins" / self.c[:12] / "measure"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        b = self.built(self.c)
+        other = self.built(self.c3)
+        r = self.try_in(self.c, f"{tool} 3 runs {read()}", "--inputs", str(tool), "--after", b)
+        self.assertIn(f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c3[:12]} ran since", r.text)
+
+    def test_d1_claim_and_the_race_reading_agree_on_a_docs_apart_writer(self) -> None:
+        """A job at code a doc apart rebuilds `build` whole between B and its dependent J: claim runs J
+        (the same code), and the race reading, the same predicate in hindsight, does not void it."""
+        docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
+        b = self.built(self.c3)
+        self.built(docs)
+        j = self.passed(self.run_in(self.c3, "true the reader", "--after", b))
+        self.assertEqual(self.raced(j), "")
+
+    def test_d2_one_refusal_gives_each_directorys_verdict_and_remedy(self) -> None:
+        """J reads `build`, moved since its chain built it, and build-x, never built: one refusal names
+        both, each with the remedy of its kind."""
+        b = self.built(self.c)
+        other = self.built(self.c2)
+        r = self.try_in(self.c, f"{read()} && {read('build-x')}", "--after", b)
+        self.assertIn(f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c2[:12]} ran since", r.text)
+        self.assertIn("build directory build-x in slot s was never built there", r.text)
+        self.assertIn("run that build again and submit this job --after the new one", r.text)
+        self.assertIn("submit it again with a --build", r.text)

@@ -53,19 +53,29 @@ from .core import (
 )
 from .jobs import (
     ALL,
+    DIRTY,
+    FAILED,
     FAILS_WITHOUT,
+    GONE,
+    LOST,
+    MOVED,
+    NEVER,
+    UNSTAMPED,
+    UNSTAMPED_WHY,
     Dirs,
     Line,
+    Verdict,
     all_jobs,
     attempt_dir,
     awaited,
     build_dir,
     campaign_env,
-    chain,
     claim,
+    docs_apart,
     fails_without_miss,
     fails_without_shown,
     finish,
+    held,
     job_of,
     load_job,
     runs_on,
@@ -80,8 +90,8 @@ from .jobs import (
     write_stamp,
 )
 from .mirrors import mirror_env, mirror_pins
-from .repo import _listed, is_meta, rev
-from .reuse import STRACE_ARGS, doc_path, record_reads, save_reads, tested_docs, tracer
+from .repo import _listed, rev
+from .reuse import STRACE_ARGS, record_reads, save_reads, tracer
 
 # the FetchContent cache entries that detach a dependency from its pin when set: its source taken from a
 # path, an installed package instead (TRY_FIND_), no update (FULLY_), or before CMake 3.27 none on a pin
@@ -485,12 +495,14 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
 
 def restamp(spec: Json, jid: str, log: Path) -> str:
     """Logs the stamp a slot job finds at its start and adds its own line, ALL until its end (`observe`),
-    under the slot's lock; a job that must not run on the slot as stamped (`refusal`) leaves the stamp
-    and gets the cause. One whose own build is a script is checked after it (`produced`)."""
+    under the slot's lock; a job that must not run on the slot as stamped (`refusal`; its own earlier
+    lines aside) leaves the stamp and gets the cause. One whose own build is a script is checked after
+    it (`produced`)."""
     slot = spec["slot"]
     lines = stamp_lines(slot)
     dirs = slot_dirs(spec)
-    why = "" if deferred(spec) else refusal(spec, lines)
+    found = [] if deferred(spec) else refusal(spec, [x for x in lines if x.job != jid])
+    why = said(spec, found)
     with open(log, "a") as note:
         last = (
             f"stamped at {shown(lines[-1].job, lines[-1].code)} by {lines[-1].job} ({len(lines)} kept)"
@@ -499,7 +511,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
         )
         print(f"campaign: slot {slot} {last}", file=note)
         if why:
-            print(f"campaign: {why}. The command did not run: {remedy(why, jid)}", file=note)
+            print(f"campaign: {why}. The command did not run: {remedy(found, jid)}", file=note)
     if not why:  # a runner that dies leaves it ALL
         write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
         _watched[slot] = (_watched[slot][0], dirs)
@@ -514,37 +526,87 @@ def seen(spec: Json) -> dict[str, str] | None:
         return None
 
 
+DRY_RUN = 60  # seconds a build tool's dry run may take
+
+
+def complete(spec: Json, d: str) -> bool:
+    """Whether build directory D of job SPEC's slot is complete now: its build tool reports nothing left
+    to do, `ninja -C D -n` printing "no work to do" or `make -q -C D` exiting 0, on the slot's sources
+    as they are. A directory with neither a build.ninja nor a Makefile is never complete."""
+    root = jobs_dir() / "slots" / spec["slot"]
+    if (root / d / "build.ninja").is_file():
+        argv = ["ninja", "-C", str(root / d), "-n"]
+    elif (root / d / "Makefile").is_file():
+        argv = ["make", "-q", "-C", str(root / d)]
+    else:
+        return False
+    env = {**os.environ, "PATH": str(spec.get("path") or os.environ.get("PATH", ""))}
+    try:
+        p = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=DRY_RUN, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return p.returncode == 0 and (argv[0] == "make" or "ninja: no work to do." in p.stdout)
+
+
+def tree_code(spec: Json, jid: str) -> str:
+    """The code job JID's slot holds now: SPEC's (`slot_code`) while its checkouts are as committed, else
+    that and a digest of their uncommitted changes to tracked files (DIRTY): a patched tree, which is no
+    job's code."""
+    slot = jobs_dir() / "slots" / spec["slot"]
+    h, dirty = hashlib.sha256(), False
+    for tree in (slot, *(ref_path(spec, jobs_dir() / jid, name) for name in sorted(spec.get("refs", {})))):
+        p = subprocess.run(
+            ["git", "-C", str(tree), "diff", "--no-ext-diff", "HEAD"], capture_output=True, env=git_env(), check=False
+        )
+        dirty = dirty or bool(p.stdout)
+        h.update(p.stdout)
+    return slot_code(spec) + (f"{DIRTY}{h.hexdigest()[:12]}" if dirty else "")
+
+
 def produced(spec: Json, jid: str, before: Mapping[str, str] | None, log: Path) -> str:
     """After the --build of job JID passed, one whose check waited for it (`deferred`), under its slot's
-    lock: each build directory the step changed since BEFORE (None: not seen) that holds a
-    CMakeCache.txt is built at its code, on its line at its end (`observe`); then the job's check
-    (`refusal`): the cause when it must not run."""
+    lock: each build directory the step changed since BEFORE (None: not seen) and left complete
+    (`complete`) is the job's own build; then the job's check (`refusal`), on the stamp with what the
+    step wrote as its line: the cause when it must not run."""
     slot = spec["slot"]
-    root = jobs_dir() / "slots" / slot
     now = seen(spec)
     wrote = changed(before, now) if before is not None and now is not None else frozenset()
-    made = frozenset(d for d in wrote if (root / d / "CMakeCache.txt").is_file())
+    made = frozenset(d for d in wrote if complete(spec, d))
     start, dirs = _watched.get(slot, ({}, None))
     if dirs is not None:
         _watched[slot] = (start, Dirs(dirs.writes | made, dirs.reads - made, dirs.builds | made, dirs.creates))
-    why = refusal(spec, stamp_lines(slot), made | (dirs.builds if dirs else frozenset()))  # those it created too
+    mine = Line(jid, slot_code(spec), wrote, frozenset(), made)
+    lines = [*(x for x in stamp_lines(slot) if x.job != jid), mine]
+    found = refusal(spec, lines, made | (dirs.builds if dirs else frozenset()))  # those it created too
+    why = said(spec, found)
     if why:
         with open(log, "a") as note:
-            print(f"campaign: {why}. The command did not run: {remedy(why, jid)}", file=note)
+            print(f"campaign: {why}. The command did not run: {remedy(found, jid)}", file=note)
     return why
 
 
-def remedy(why: str, jid: str) -> str:
-    """What runs job JID after refusal WHY: `job rerun` takes a moved slot's stale builds with it, each
-    built afresh; a directory not built at its code needs a build of its own (a rerun finds the same stamp)."""
-    return f"`campaign job rerun {jid}`" if why.startswith(MOVED) else UNBUILT_REMEDY
+def remedy(found: list[Verdict], jid: str) -> str:
+    """What runs job JID after the verdicts FOUND, by kind: `job rerun` builds a moved chain's builds
+    again; a directory whose stamp is not complete at its code needs a build of its own (a rerun finds
+    the same stamp)."""
+    moved = {v.kind in (MOVED, UNSTAMPED) for v in found}
+    rerun = f"`campaign job rerun {jid}`"
+    if moved == {True}:
+        return rerun
+    return (
+        UNBUILT_REMEDY
+        if moved == {False}
+        else f"{rerun}, and for each directory it does not build again, {UNBUILT_REMEDY}"
+    )
 
 
 UNBUILT_REMEDY = (
     "submit it again with a --build that builds each such directory, ending `&& cmake --build D` (or `ninja -C D`, "
-    "`make -C D`; simple commands joined by && alone vouch), in the slot, or --after a new such build at its code: "
-    "no build already stamped makes the stamp hold it"
+    "`make -C D`; simple commands joined by && alone vouch), in the slot, or begin its command with that build, or "
+    "submit it --after a new such build at its code: only a build that leaves the directory complete (`ninja -C D "
+    "-n` reports no work, `make -q -C D` exits 0) makes the stamp hold it"
 )
+RULE = "a job runs on a build directory only when its stamp is complete at the job's own code"
 
 
 OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: every reader's other code
@@ -647,7 +709,8 @@ def outside(slot: str, jid: str, dirs: frozenset[str]) -> None:
 
 def observe(spec: Json, jid: str) -> None:
     """At job JID's end (any exit), under its slot's lock: walks the slot's build directories again and
-    rewrites JID's ALL line (`restamp`) with those it changed and those its --build vouches for; a
+    rewrites JID's ALL line (`restamp`) at the code the slot holds (`tree_code`) with those it changed, complete or
+    not (`complete`); a
     directory the walk cannot see into (`fingerprints`) keeps the prediction, and one predicted ALL keeps
     REST.
     A job without a line that changed one (its prepare remade the slot) gets a line at no code. Stores
@@ -661,12 +724,13 @@ def observe(spec: Json, jid: str) -> None:
     if dirs is not None:  # the observed line first, then the ALL one goes: never a moment without either
         hidden = blind if ALL in dirs.writes else dirs.writes & blind
         writes = wrote | dirs.builds | hidden | ({REST} if ALL in dirs.writes else set())
+        built = frozenset(d for d in writes - {REST} if complete(spec, d))
         write_stamp(
             slot,
             jid,
-            slot_code(spec),
+            tree_code(spec, jid),
             awaited(slot, all_jobs()),
-            Dirs(writes, dirs.reads - writes, dirs.builds, dirs.creates),
+            Dirs(writes, dirs.reads - writes, built, dirs.creates),
         )
         lines = stamp_file(slot).read_text().splitlines(keepends=True)
         mine = [i for i, x in enumerate(lines) if x.split(" ", 1)[0] == jid]
@@ -677,7 +741,7 @@ def observe(spec: Json, jid: str) -> None:
     atomic_write(digests_file(slot), json.dumps(now, sort_keys=True))
 
 
-MOVED = "slot moved: "  # how the refusal of a job that runs on the whole slot begins (`moved`)
+SLOT_MOVED = "slot moved: "  # how the refusal of a job whose chain's build no longer holds begins
 
 
 def deferred(spec: Json) -> bool:
@@ -686,99 +750,79 @@ def deferred(spec: Json) -> bool:
     return bool(spec.get("build")) and shell_dirs(str(spec["build"])).unknown
 
 
-def refusal(spec: Json, lines: list[Line], built: Collection[str] = ()) -> str:
-    """Why job SPEC must not run on its slot as LINES stamp it: a directory it runs on (`runs_on`) does
-    not hold its code (`unbuilt`) or, when it runs on the whole slot, the slot moved since its chain
-    built (`moved`). "" when it may run. Claim (`restamp`, `produced`) and submit (`unqueued`) ask it."""
-    return moved(spec, lines) if ALL in runs_on(spec, lines, built) else unbuilt(spec, lines, built)
+def refusal(spec: Json, lines: list[Line], built: Collection[str] = ()) -> list[Verdict]:
+    """Why job SPEC must not run on its slot as LINES stamp it: the verdict (`held`) of each directory it
+    runs on (`runs_on`, BUILT aside) that does not hold its code; none when it may run. Claim
+    (`restamp`, `produced`), submit (`unqueued`) and rerun (`refused_again`) ask it."""
+    return [v for d in sorted(runs_on(spec, lines, built)) if (v := held(spec, lines, d)).kind]
 
 
-def moved(spec: Json, lines: list[Line]) -> str:
-    """Why a job that runs on the whole slot must not run: a build of its chain has no line in the
-    stamp LINES, or a job at other code wrote in the slot since that build. "" when the slot holds."""
-    for b in chain(spec):
-        at = f"{MOVED}built at {shown(b['id'], slot_code(b['spec']))} by {b['id']}"
-        mine = [i for i, x in enumerate(lines) if x.job == b["id"]]
-        if not mine:
-            return f"{at}; the slot holds no stamp of it (it never stamped there, or the slot was removed, made again or trimmed)"
-        x = next((x for x in lines[mine[-1] + 1 :] if x.writes and not same_code(spec, x)), None)
-        if x is not None:
-            return f"{at}; {x.job} at {shown(x.job, x.code)} ran since"
-    return ""
+def at(x: Line) -> str:
+    """Stamp line X's commits as a refusal shows them, a patched tree named as one."""
+    return shown(x.job, x.code) + (" (patched)" if DIRTY in x.code else "")
+
+
+def said(spec: Json, found: list[Verdict]) -> str:
+    """The exit-125 text of the verdicts FOUND for job SPEC: each directory, its stamp (the code, by
+    which job, complete or not) and why it does not hold SPEC's code, those a rerun builds again first.
+    "" for none."""
+    moved: list[str] = []
+    other: list[str] = []
+    for v in found:
+        x, b, m = v.line, v.build, v.mover
+        named = f"build directory {v.d} in slot {spec['slot']}"
+        stamp = f"stamped at {at(x)} by {x.job}, {'complete' if v.d in x.builds else 'incomplete'}" if x else ""
+        if v.kind == UNSTAMPED and b is not None:
+            moved.append(f"{SLOT_MOVED}built at {at(b)} by {b.job}; {UNSTAMPED_WHY}")
+        elif v.kind == MOVED and b is not None and m is not None:
+            now = f" ({named} is {stamp})" if v.d != ALL else ""
+            moved.append(f"{SLOT_MOVED}built at {at(b)} by {b.job}; {m.job} at {at(m)} ran since{now}")
+        elif v.kind == NEVER or x is None:
+            other.append(f"{named} was never built there (no stamp line writes it)")
+        elif v.kind == LOST:
+            other.append(f"{named} was last built at {at(x)} by {x.job}, which is gone from the store")
+        elif v.kind == FAILED:
+            other.append(f"{named} was last built at {at(x)} by {x.job}, which did not pass")
+        elif v.kind == GONE:
+            other.append(f"{named} is gone (last built at {at(x)} by {x.job})")
+        else:
+            other.append(f"{named} is {stamp}")
+    text = "; ".join(moved + other)
+    return f"{text}: {RULE}" if other else text
 
 
 def unqueued(spec: Json) -> str:
     """Why `job submit` must not queue job SPEC: claim would refuse it on its slot's stamp as it stands
     (`refusal`), with what runs it. "" when it would run, when its check waits for its own build
-    (`deferred`), or while a job at its code is queued or running in the slot: that one may yet build
-    what it runs on."""
+    (`deferred`), or while a job at its code that may write a directory it runs on is queued or running
+    in the slot: that one may yet build it. A pending job's own line, a prediction, is not read."""
     slot = slot_of(spec)
     if not slot or deferred(spec):
         return ""
-    code = slot_code(spec)
-    pending = (j["spec"] for j in all_jobs() if j["state"].get("state") in ("queued", "running"))
-    if any(slot_of(x) == slot and slot_code(x) == code for x in pending):
+    pending = [j for j in all_jobs() if j["state"].get("state") in ("queued", "running") and slot_of(j["spec"]) == slot]
+    ids = {j["id"] for j in pending}
+    lines = [x for x in stamp_lines(slot) if x.job not in ids]
+    code, dirs = slot_code(spec), runs_on(spec, lines)
+    if any(slot_code(j["spec"]) == code and touches(slot_dirs(j["spec"]).writes, dirs) for j in pending):
         return ""
-    why = refusal(spec, stamp_lines(slot))
-    fix = "run that build again and submit this job --after the new one" if why.startswith(MOVED) else UNBUILT_REMEDY
-    return f"{why}. Claim would refuse it, so it is not queued: {fix}" if why else ""
-
-
-def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
-    """Why job SPEC must not read the build directories it runs on in its slot (`runs_on`), REBUILT aside,
-    from the slot's stamp LINES: no line builds the directory by name, or its last build is gone from
-    the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or the directory is
-    gone, or a later line that may write it (ALL) ran at other code; every refused one in one message. ""
-    when each was built at its code."""
-    slot = spec["slot"]
-    refused: list[str] = []
-    mine = {b["id"] for b in chain(spec)}
-    for d in sorted(runs_on(spec, lines, rebuilt) - {ALL}):
-        own = next((n for n in reversed(range(len(lines))) if lines[n].job in mine and d in lines[n].builds), None)
-        later = lines[own + 1 :] if own is not None else []
-        if (x := next((x for x in later if touches(x.writes, {d}) and not same_code(spec, x)), None)) is not None:
-            b = lines[own if own is not None else 0]  # its chain's build: `job rerun` builds it again
-            return f"{MOVED}built at {shown(b.job, b.code)} by {b.job}; {x.job} at {shown(x.job, x.code)} ran since"
-        i = next((i for i in reversed(range(len(lines))) if d in lines[i].builds), None)
-        since = [x for x in lines[i + 1 if i is not None else 0 :] if touches(x.writes, {d})]
-        if i is None:
-            why = "was never built there (no stamp line builds it by name"
-            why += (
-                f"; {since[-1].job} at {shown(since[-1].job, since[-1].code)} names no build of it)" if since else ")"
-            )
-        else:
-            last, writer = lines[i], job_of(lines[i].job)
-            at = f"{shown(last.job, last.code)} by {last.job}"
-            if writer is None:
-                why = f"was last built at {at}, which is gone from the store"
-            elif not same_code(spec, last):
-                why = f"is stamped at {at}"
-            elif not built_ok(writer):
-                why = f"was last built at {at}, which did not pass"
-            elif not (jobs_dir() / "slots" / slot / d).is_dir():
-                why = f"is gone (last built at {at})"
-            elif (moved := next((x for x in since if not same_code(spec, x)), None)) is not None:
-                why = f"was built at {at}, then {moved.job} at {shown(moved.job, moved.code)} may have written it"
-            else:
-                continue
-        refused.append(f"build directory {d} in slot {slot} {why}")
-    runs = "a job without a build step runs only on a directory built at its code"
-    return f"{'; '.join(refused)}: {runs}" if refused else ""
-
-
-def same_code(spec: Json, line: Line) -> bool:
-    """Whether stamp LINE's job ran at SPEC's code, or at code differing only in docs (`docs_apart`)."""
-    if line.code == slot_code(spec):
-        return True
-    job = job_of(line.job)
-    return job is not None and docs_apart(spec, job["spec"])
+    found = refusal(spec, lines)
+    again = "run that build again and submit this job --after the new one"
+    moved = {v.kind in (MOVED, UNSTAMPED) for v in found}
+    fix = (
+        again
+        if moved == {True}
+        else UNBUILT_REMEDY
+        if moved == {False}
+        else f"{again}; for the others, {UNBUILT_REMEDY}"
+    )
+    return f"{said(spec, found)}. Claim would refuse it, so it is not queued: {fix}" if found else ""
 
 
 def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
     """Why `job rerun` of JOB, a slot job that ended 125 without running, at SPEC (`rerun_aim`) would
-    end 125 again: SPEC reads a build directory the slot's stamp does not hold at its code (`unbuilt`)
-    that no build it runs after builds by name at its code, rerun with it (RERUN, by id: its aim) or
-    queued or running."""
+    end 125 again: SPEC reads a build directory whose stamp does not hold its code (`refusal`) that no
+    build it runs after builds by name at its code, rerun with it (RERUN, by id: its aim) or queued or
+    running."""
     st, slot = job["state"], slot_of(spec)
     if not slot or (st.get("state"), st.get("exit")) != ("failed", 125) or deferred(spec):
         return ""
@@ -789,39 +833,8 @@ def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
             b = j["spec"]
         if b is not None and slot_of(b) == slot and (slot_code(b) == slot_code(spec) or docs_apart(spec, b)):
             rebuilt |= slot_dirs(b).builds
-    why = unbuilt(spec, stamp_lines(slot), rebuilt)
+    why = said(spec, [v for v in refusal(spec, stamp_lines(slot), rebuilt) if v.d != ALL])
     return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
-
-
-def built_ok(job: Json) -> bool:
-    """Whether JOB's build passed: its --build's exit 0, else the job itself passed."""
-    st = job["state"]
-    return (st.get("build") or {}).get("exit") == 0 if job["spec"].get("build") else st.get("state") == "done"
-
-
-def docs_apart(spec: Json, other: Json) -> bool:
-    """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC's command
-    neither names nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
-    if set(spec.get("refs", {})) != set(other.get("refs", {})) or not other.get("commit"):
-        return False
-    pairs = [(str(spec["repo"]), str(spec["commit"]), str(other["commit"]))]
-    pairs += [(r["repo"], r["commit"], other["refs"][k]["commit"]) for k, r in spec.get("refs", {}).items()]
-    tested = tested_docs(spec)
-    for repo, mine, theirs in pairs:
-        if mine == theirs:
-            continue
-        p = subprocess.run(
-            ["git", "-C", repo, "diff", "--name-only", "--no-renames", mine, theirs, "--"],
-            capture_output=True,
-            text=True,
-            env=git_env(),
-        )
-        if p.returncode:
-            return False
-        paths = p.stdout.splitlines()
-        if not all(is_meta(x) or doc_path(x, spec["cmd"], tested, spec.get("cwd") or "") for x in paths):
-            return False
-    return True
 
 
 def checkout_refs(spec: Json, d: Path) -> None:

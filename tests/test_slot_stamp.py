@@ -15,13 +15,18 @@ from unittest import mock
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 from harness import CampaignCase, campaign_module
 
-# A build: a --build whose stub ninja writes the checkout's commit into DIR/out.txt, the only kind
-# of build that vouches, and DIR/check. A read: a test-only job running DIR/check, which records the
-# job and checks DIR holds its own commit's outputs.
+# A build: a --build whose stub ninja writes the checkout's commit into DIR/out.txt, and DIR/check.
+# Without a target it builds DIR whole: `ninja -C DIR -n` then reports no work while the checkout's
+# commit and uncommitted changes are those it built. A read: a test-only job running DIR/check, which
+# records the job and checks DIR holds its own commit's outputs.
 CHECK = '#!/bin/sh\necho "$JOB_ID" >> ran.txt && test "$(cat "${0%/check}/out.txt")" = "$JOB_COMMIT"\n'
 NINJA = (
-    '#!/bin/sh\nif [ "$1" = -C ]; then mkdir -p "$2" && git rev-parse HEAD > "$2/out.txt" '
-    '&& cp "${0%/ninja}/check" "$2/check"; fi\n'
+    '#!/bin/sh\n[ "$1" = -C ] || exit 0\nd=$2\nshift 2\nnow="$(git rev-parse HEAD) $(git diff HEAD | cksum)"\n'
+    'if [ "$1" = -n ]; then\n  [ "$(cat "$d/built.txt" 2>/dev/null)" = "$now" ] && echo "ninja: no work to do."\n'
+    '  exit 0\nfi\n'
+    'mkdir -p "$d" && : >> "$d/build.ninja" && git rev-parse HEAD > "$d/out.txt" '
+    '&& cp "${0%/ninja}/check" "$d/check" || exit 1\n'
+    'case "$1" in "" | -*) echo "$now" > "$d/built.txt" ;; esac\n'
 )
 
 
