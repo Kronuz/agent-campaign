@@ -258,7 +258,7 @@ def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
     heads, repo = [p["status"]], c.repo(p)
     for name, branch, _, _ in branches(c, pid):
         heads.append(committed_state(c, pid, name.partition("--")[2]).replace("\t", " "))
-        heads.append(code_tree(repo, rev(repo, branch)) if has_ref(repo, branch) else "-")
+        heads += [rev(r, branch) if has_ref(r, branch) else "-" for r in (repo, c.home)]
     return "\t".join([" ".join(heads), *(x for x in waiter_outcomes(c, pid, jobs) if failure(x))])
 
 
