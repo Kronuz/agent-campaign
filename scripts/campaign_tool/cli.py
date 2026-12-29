@@ -314,7 +314,13 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("id", metavar="ID", help="the quest")
     p.add_argument("--commit", metavar="REF", help="verify this commit instead of the head")
-    p.add_argument("--for", dest="criteria", metavar="A1,A2", help="the criteria the gate jobs prove")
+    p.add_argument(
+        "--for",
+        dest="criteria",
+        action="append",
+        metavar="A1,A2",
+        help="the criteria the gate jobs prove; a repeated --for appends (--for A1 --for A3)",
+    )
     p.add_argument("--force", action="store_true", help="rerun even if an identical job succeeded")
     p.add_argument("--fresh", action="store_true", help="a fresh checkout instead of the quest's build slot")
     p.add_argument("--all", action="store_true", help="the deferred checks too")
@@ -591,7 +597,13 @@ def parser() -> argparse.ArgumentParser:
         "names). A --quest job cancels the quest's queued jobs it replaces.",
     )
     p.add_argument("--quest", metavar="ID", help="the quest it is evidence for")
-    p.add_argument("--for", dest="criteria", metavar="A1,A2", help="the criteria it proves by passing")
+    p.add_argument(
+        "--for",
+        dest="criteria",
+        action="append",
+        metavar="A1,A2",
+        help="the criteria it proves by passing; a repeated --for appends (--for A1 --for A3)",
+    )
     p.add_argument(
         "--fails-without",
         action="store_true",
