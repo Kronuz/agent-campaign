@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -413,19 +412,41 @@ def round_start(group: list[Json]) -> float:
     return min(float(j["spec"].get("submitted") or 0) for j in group)
 
 
+def round_base(repo: Path, main: str, commit: str) -> str:
+    """Where COMMIT's own changes start: its merge base with main, or, once main holds it, its merge base
+    with main just before the first-parent commit that brought it in, so landing keeps a round's key; ""
+    for a commit of main's own first-parent line (a merge-base build)."""
+    if not ancestor(repo, commit, main):
+        return merge_base(repo, main, commit)
+    later = set(git(repo, "rev-list", "--ancestry-path", f"{commit}..{main}").split())
+    line = git(repo, "rev-list", "--first-parent", f"{commit}..{main}").split()
+    landing = next((x for x in reversed(line) if x in later), "")
+    up = rev(repo, f"{landing}^1") if landing else commit
+    return "" if up == commit else merge_base(repo, up, commit)
+
+
+def own_text(repo: Path, main: str, commit: str) -> str:
+    """A hash of the full text of the quest's own diff at COMMIT, line positions included (from
+    `round_base`, .campaign/ excluded; an empty diff is main's code); "" for main's own commit."""
+    base = round_base(repo, main, commit)
+    if not base:
+        return ""
+    paths = [x for x in changed(repo, base, commit) if not is_meta(x)]
+    text = git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", base, commit, "--", *paths) if paths else ""
+    body = [x for x in text.splitlines() if not x.startswith("index ")]  # blob ids name main's lines too
+    return hashlib.sha256("\n".join(body).encode()).hexdigest()
+
+
 def own_round(repo: Path | None, commit: str, mains: dict[str, str]) -> str:
-    """What makes COMMIT's jobs a round of their own: the quest's own changes there (`own_diffs`, so
-    .campaign/ and main's merged lines aside); "" for a commit on main (a merge-base build)."""
+    """What makes COMMIT's jobs a round of their own: the text of the quest's own diff there (`own_text`);
+    "" for main's own commit, which is no round and, landed or not, no quest head becomes."""
     if commit == "unversioned" or repo is None:
         return commit
     try:
         main = mains.get(str(repo)) or mains.setdefault(str(repo), rev(repo, main_branch(repo)))
-        own = on_commits(("own_diffs", str(repo), main, commit), lambda: own_diffs(repo, main, commit))
+        return on_commits(("own_text", str(repo), main, commit), lambda: own_text(repo, main, commit))
     except CampaignError:  # the commit or main is gone: the head alone names the round
         return commit
-    if not own:  # main's code: a merge-base build on main, else a quest head that matches main
-        return "" if ancestor(repo, commit, main) else "main's code"
-    return hashlib.sha256(json.dumps(sorted(own.items())).encode()).hexdigest()
 
 
 def evidence_groups(c: Campaign, pid: str, jobs: list[Json]) -> dict[str, list[Json]]:
@@ -448,9 +469,21 @@ def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
     return len(evidence_groups(c, pid, jobs))
 
 
-def planned_steps(p: Json) -> int:
-    """A step quest's planned steps (its tasks not dropped): each one's round spends no evidence budget."""
-    return sum(t.get("status") != "dropped" for t in p.get("tasks", {}).values())
+def task_start(c: Campaign, p: Json, t: Json) -> float:
+    """When task T began: its branch's first commit past its base (in the code repository, and its
+    journal's branch in the home), else now (a step not begun yet)."""
+    times = [time.time()]
+    for repo, base in [(c.repo(p), t.get("base", "")), *([(c.home, main_branch(c.home))] if t.get("journal") else [])]:
+        if base and t.get("branch"):
+            out = git(repo, "log", "--format=%ct", f"{base}..{t['branch']}", "--", check=False)
+            times += [float(x) for x in out.split()]
+    return min(times)
+
+
+def planned_steps(c: Campaign, p: Json, since: float) -> int:
+    """A step quest's planned steps begun after SINCE (its tasks not dropped): each one's round spends no
+    evidence budget of that period, and of no later one."""
+    return sum(t.get("status") != "dropped" and task_start(c, p, t) > since for t in p.get("tasks", {}).values())
 
 
 def ruling_waits(c: Campaign, pid: str) -> bool:
@@ -498,7 +531,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
         groups = evidence_groups(c, pid, jobs).values()
         n = sum(round_start(g) > since for g in groups)  # rounds the quest made since its last decision
         recent = [j for j in jobs if float(j["spec"].get("submitted") or 0) > since]
-        if n >= ebudget + planned_steps(p):
+        if n >= ebudget + planned_steps(c, p, since):
             why = f"{n} evidence rounds since its last decision"
         elif treadmill(c, pid, recent, time.time()):
             why = "its evidence rounds are barren (status shows the counts)"

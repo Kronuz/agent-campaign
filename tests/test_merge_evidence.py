@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -81,3 +82,47 @@ class EvidenceRounds(CampaignCase):
         self.commit(wt, {"app.py": "print(9)\n"})
         self.ok(wt, *self.proof(wt, "9"))
         self.assertIn("4 evidence rounds", self.open_item())
+
+    def test_f1_the_same_line_at_another_site_is_a_new_round(self) -> None:
+        wt = self.feat_quest()
+        self.commit(self.home, {"app.py": "f()\ng()\n"})
+        self.git(wt, "merge", "-q", "--no-edit", "main")
+        self.commit(wt, {"app.py": "f()\nlock()\ng()\n"})  # lock in f
+        self.ok(wt, *self.proof(wt, "a"))
+        self.commit(wt, {"app.py": "f()\nlock()\ng()\nh()\n"})
+        self.ok(wt, *self.proof(wt, "b"))
+        self.assertIn("2 evidence rounds", self.open_item())
+        self.commit(wt, {"app.py": "f()\ng()\nlock()\n"})  # the same line moved into g: new code
+        self.fails(wt, *self.proof(wt, "c"), match="2 evidence rounds")
+
+    def test_f2_steps_begun_before_a_decision_widen_no_later_budget(self) -> None:
+        wt = self.feat_quest()
+        head = self.commit(wt, {"app.py": "print(40)\n"}).strip()
+        state = self.state()
+        state["quests"]["feat"]["tasks"] = {}
+        for t in ("T1", "T2"):
+            self.git(wt, "branch", f"quest/demo/feat--{t}", head)
+            state["quests"]["feat"]["tasks"][t] = {
+                "files": ["app.py"],
+                "branch": f"quest/demo/feat--{t}",
+                "base": f"{head}^",
+            }
+        state.setdefault("converge", {})["feat"] = {"at": time.time() + 1}  # a decision after both steps began
+        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.home, "commit", "-q", "-am", "two steps, then a decision")
+        time.sleep(1.1)
+        for n in range(2):
+            self.commit(wt, {"app.py": f"print({n + 41})\n"})
+            self.ok(wt, *self.proof(wt, str(n)))
+        self.assertIn("2 evidence rounds", self.open_item(), "steps begun before the decision widen nothing after it")
+
+    def test_f3_a_round_that_reached_main_keeps_its_count(self) -> None:
+        wt = self.feat_quest()
+        first = self.commit(wt, {"app.py": "print(31)\n"}).strip()
+        self.ok(wt, *self.proof(wt, "a"))
+        self.commit(wt, {"app.py": "print(32)\n"})
+        self.ok(wt, *self.proof(wt, "b"))
+        self.assertIn("2 evidence rounds", self.open_item())
+        self.git(self.home, "merge", "-q", "--no-ff", "--no-edit", first)  # `land --upto` the first round
+        self.assertEqual(self.rounds_now(), 2, "a landed round still counts")
+        self.assertIn("2 evidence rounds", self.open_item())
