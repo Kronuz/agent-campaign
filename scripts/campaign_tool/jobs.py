@@ -971,6 +971,8 @@ def runs_on(spec: Json, lines: list[Line], built: Collection[str] = ()) -> froze
     chain built in the stamp LINES, or ALL, the whole slot, when they built none. --inputs outside the
     slot (`outside_only`) stand for the chain's directories of a job naming none; they remove no named
     one. Every reader of the stamp asks this."""
+    if outside_only(spec):
+        return frozenset()
     dirs = slot_dirs(spec)
     own = own_builds(spec) | frozenset(built)
     ids = {b["id"] for b in chain(spec)}
