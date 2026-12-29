@@ -168,12 +168,12 @@ class Sidebar(CampaignCase):
             line for line in calls.read_text().splitlines() if "|tree|" not in line
         ]  # note_lead asks if the lead lives
         self.assertEqual(sent, [], "a session that is not the lead sends nothing")
-        cache = json.loads((self.home / ".git" / "campaign-sidebar.json").read_text())
+        cache = json.loads((self.records_git(self.home) / "campaign-sidebar.json").read_text())
         self.assertEqual([v.partition(" ")[0] for v in cache], ["ws-lead"], "and caches no view")
 
     def test_the_leads_draw_clears_the_campaign_from_other_workspaces(self) -> None:
         calls = self.workspace_cmux()
-        path = self.home / ".git" / "campaign-sidebar.json"
+        path = self.records_git(self.home) / "campaign-sidebar.json"
         views = json.loads(path.read_text())
         [(lead, drawn)] = views.items()
         ident = lead.partition(" ")[2]
@@ -212,7 +212,7 @@ class Sidebar(CampaignCase):
         self.ok(other, "init", "--name", "other")
         self.ok(other, "new", "o", "--title", "o", "--risk", "low", "--files", "README.md", "--check", "unit=true")
         self.assertIn("ws-shared>set-progress|", calls.read_text())
-        path = self.home / ".git" / "campaign-sidebar.json"
+        path = self.records_git(self.home) / "campaign-sidebar.json"
         views = json.loads(path.read_text())
         [(lead, drawn)] = views.items()
         views[f"ws-shared {lead.partition(' ')[2]}"] = drawn  # demo drawn there before the rule

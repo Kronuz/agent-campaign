@@ -46,7 +46,7 @@ class CiWaiter(CampaignCase):
         wt = self.root / "lib-wt" / "demo" / pid
         self.commit(wt, {"lib.py": "X = 2\n"})
         self.verified(pid)
-        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"  # its journal's worktree, in the home
+        path = self.journal_of(pid)  # its journal's worktree, in the records' home
         path.write_text(re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M))
         return wt
 
@@ -360,7 +360,7 @@ class OneRule(CampaignCase):
             self.tool.todo.lead_todo(self.tool.all_jobs(), self.t0 + at)
 
     def mails(self, pid: str) -> list[dict[str, Any]]:
-        folder = self.home / ".git" / "campaign-mail" / "demo" / "@"
+        folder = self.records_git(self.home) / "campaign-mail" / "demo" / "@"
         found = [json.loads(f.read_text()) for f in folder.glob("msg-*.json")] if folder.is_dir() else []
         closed = [m for m in self.state().get("messages", []) if "text" in m]
         every = {m["id"]: m for m in [*closed, *found]}.values()
@@ -432,9 +432,9 @@ class CloseLifetime(CampaignCase):
             f.unlink()
 
     def set_state(self, pid: str, state: str) -> None:
-        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"
+        path = self.journal_of(pid)
         path.write_text(re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M))
-        self.git(self.wt(pid), "commit", "-qam", f"State: {state}")
+        self.git(path.parents[3], "commit", "-qam", f"State: {state}")
 
     def lib_quest(self, pid: str, state: str) -> None:
         self.ok(self.home, "new", pid, "--title", pid, "--risk", "low", "--repo", "../lib", "--check", "unit=true")
@@ -498,7 +498,7 @@ class CloseLifetime(CampaignCase):
             self.tool.todo.lead_todo(self.tool.all_jobs(), self.t0 + at)
 
     def mails(self, pid: str) -> list[dict[str, Any]]:
-        folder = self.home / ".git" / "campaign-mail" / "demo" / "@"
+        folder = self.records_git(self.home) / "campaign-mail" / "demo" / "@"
         found = [json.loads(f.read_text()) for f in folder.glob("msg-*.json")] if folder.is_dir() else []
         closed = [m for m in self.state().get("messages", []) if "text" in m]
         every = {m["id"]: m for m in [*closed, *found]}.values()

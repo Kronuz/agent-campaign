@@ -289,7 +289,7 @@ class QuestPRs(CampaignCase):
         merge = self.origin_main()
         self.assertEqual(self.git(self.origin, "log", "-1", "--format=%P", merge).split(), [before, head])
         self.assertEqual(self.git(self.origin, "log", "-1", "--format=%s", merge), "campaign: land feat (#1)")
-        self.assertEqual(self.git(self.home, "rev-parse", "main^"), merge)  # then the landing's record
+        self.assertEqual(self.code_head(self.home), merge)  # then the landing's record
         record = self.quest("feat")["landed"][-1]
         self.assertEqual((record["commit"], record["tested"], record["pr"]), (merge, head, 1))
         self.assertEqual(self.quest("feat")["status"], "landed")
@@ -390,7 +390,7 @@ class QuestPRs(CampaignCase):
         self.assertIn("completed the interrupted landing of feat", r.text)
         self.assertNotIn("main never moved", r.text)
         self.landed_as_pr(head)
-        self.assertEqual(self.git(self.home, "rev-parse", "main^"), self.origin_main())  # then its record
+        self.assertEqual(self.code_head(self.home), self.origin_main())  # then its record
         self.assertTrue(self.prs()[0]["body"].startswith("🎉 Landed as"), self.prs()[0]["body"][:200])  # N9
 
     def test_c2_a_lost_record_reopens_the_closed_pr_never_a_second(self) -> None:

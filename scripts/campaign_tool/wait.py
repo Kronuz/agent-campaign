@@ -24,7 +24,7 @@ from .jobs import all_jobs, attempt_dir, job_summary, load_job, resolve_job
 from .journals import journal_state
 from .leads import watch_leads
 from .mail import fetch_peers, inbox, mailbox, peers, push_outbox
-from .repo import common_dir, frozen, has_ref, rev
+from .repo import common_dir, frozen, has_ref, rev, same_repo
 from .runner import ensure_worker, reap, worker_log
 from .state import branches
 from .title import keep_title
@@ -32,14 +32,17 @@ from .todo import SHOWN, repeat_seconds, todo, todo_lines
 
 
 def branch_heads(c: Campaign) -> dict[tuple[str, str], str]:
-    """(name, branch) -> head, for every branch of the quests in flight."""
+    """(name, branch) -> head, for every branch of the quests in flight: its code's, then (`+`) its
+    journal's in the home when the code is elsewhere (another repository, or records moved off main)."""
     heads: dict[tuple[str, str], str] = {}
     for pid, p in c.quests.items():
         if p["status"] in FLIGHT:
             repo = c.repo(p)
+            where = [repo] if same_repo(repo, c.home) else [repo, c.home]
             for name, branch, _, _ in branches(c, pid):
-                if has_ref(repo, branch):
-                    heads[(name, branch)] = rev(repo, branch)
+                found = [rev(r, branch) for r in where if has_ref(r, branch)]
+                if found:
+                    heads[(name, branch)] = "+".join(found)
     return heads
 
 
@@ -179,7 +182,7 @@ def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
         mail.mkdir(parents=True, exist_ok=True)
         found = [mail, mail.parent, *(x for x in mail.parent.iterdir() if x.is_dir()), jobs_dir(), c.path.parent]
         found += [j["dir"] for j in mine if j["state"].get("state") not in TERMINAL]
-        for repo in {c.repo(p) for p in c.quests.values() if p["status"] in FLIGHT}:
+        for repo in {c.home, *(c.repo(p) for p in c.quests.values() if p["status"] in FLIGHT)}:
             found.append(Path(common_dir(repo)) / "refs" / "heads" / "quest" / c.name)
         return found
 

@@ -31,13 +31,12 @@ from .state import campaigns, changes, consumed, cross_overlaps, offered, overla
 
 
 def in_lead_directory(c: Campaign) -> bool:
-    """Whether the current directory is in the home checkout: a quest's worktree is not the lead's
+    """Whether the current directory is in a lead's place (`Campaign.lead_places`): a quest's worktree is not the lead's
     session, and its agent's commands say nothing of the lead or its title."""
     try:
-        Path.cwd().resolve().relative_to(c.home.resolve())
-    except (ValueError, OSError):  # OSError: run from a removed directory
+        return c.lead_place(Path.cwd())
+    except OSError:  # run from a removed directory
         return False
-    return True
 
 
 def note_lead() -> None:

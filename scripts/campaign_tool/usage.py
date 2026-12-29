@@ -552,11 +552,11 @@ def usage(c: Campaign) -> Json:
         r, s = reader(since)
         runs += r
         sessions += s
-    home = c.home.resolve()
+    homes = c.lead_places()
     runs = [
         r
         for r in runs
-        if r["name"] == c.state["campaign"] or (r["home"] and Path(r["home"]).expanduser().resolve() == home)
+        if r["name"] == c.state["campaign"] or (r["home"] and Path(r["home"]).expanduser().resolve() in homes)
     ]
     for r in runs:
         r["task"] = str(r.get("path", "")).rsplit("/", 1)[-1]
@@ -566,7 +566,8 @@ def usage(c: Campaign) -> Json:
     sessions = [
         s
         for s in sessions
-        if (s["harness"], s["session"]) in related or (s.get("home") and Path(s["home"]).expanduser().resolve() == home)
+        if (s["harness"], s["session"]) in related
+        or (s.get("home") and Path(s["home"]).expanduser().resolve() in homes)
     ]
     jobs: list[Json] = []
     for j in all_jobs():

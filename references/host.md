@@ -442,6 +442,48 @@ quiet list | check                       # check: 0 free, 2 light work only, 1 n
   use `exclusive`.
 - **Remote hosts** run their own `quiet` and their own job queue; a remote job takes no local hold.
 
+## Where the records live
+
+A campaign's records (state.json, PLAN, quests, journals, reviews, hunt list) live in their own
+repository beside the code, `<Repo>-campaign`, never on the code's main. `campaign config
+code=../<Repo>` makes the code repository `new`'s default `--repo`. Commands find the records from
+the code's checkouts through a `campaign-home` pointer in its common git directory (a home line and a
+campaign line per moved campaign); they write from the records home's main checkout or the code's. A home without `origin` lands without pushing its records and says so.
+
+`campaign migrate [--to DIR] [--dry-run] [--undo]`, in the code's main checkout under the campaign's lock,
+moves a campaign whose records are on the code's main. It copies the history of `.campaign/NAME/` on
+main and on each in-flight quest's and task's branch
+(`fast-export --no-data` of that path, the code's objects borrowed until `repack -a -d`), checks the
+copy's tree and commit count against main, and commits the marker in the copy: state.json gains
+`ident` (the old directory, so jobs, tags and waits keep naming it), `code`, `migrated: {from, main,
+tree}`, each `"."` repository becomes `../<Repo>` (the unsuffixed `suite` and `pin_check` keep naming
+it, as they name `code`'s repository), each in-flight journal's `journal` names `../DIR-wt/NAME/ID`;
+`migrated-commits.txt` maps each old commit to its copy. The copy is built at `DIR.migrating` and
+renamed to DIR only with the marker, so a DIR without it is never the command's. It never pushes. It
+refuses an uncommitted journal. In-flight quests keep working: at the switch each journal gets its
+worktree in DIR on its copied branch, each quest worktree's pointer names DIR, a journal worktree in
+the code repository goes and its branch is kept as `refs/campaign/migrated/heads/BRANCH`; before
+main's removal, a branch of the code resets `.campaign/NAME/` to where it left main, so its landing
+brings no record. A second campaign of the same code repository moves with `--campaign NAME --to
+DIR` and its own line in the pointer.
+
+| State | On disk | A lookup finds | `migrate` | After a crash |
+|---|---|---|---|---|
+| M0 on main | main tracks `.campaign/NAME/`; no DIR | the code checkout | preflight, copy, verify, marker: M1 | a `DIR.migrating` is discarded and copied again |
+| M1 copied | DIR has the marker; the registry names the code | the code checkout | copies again if main's `.campaign/NAME` tree is not the marker's, else registry and pointer to DIR: M2 | the rerun continues |
+| M2 switched | registry and pointers name DIR; journals in `DIR-wt`; main still tracks the tree, unread | DIR | one commit per in-flight branch of the code resets its records to its base; one commit on main deletes `.campaign/NAME/`: M3 | the rerun continues |
+| M3 done | main's last commit on `.campaign/NAME` is the removal | DIR | prints "migrated at SHA", writes nothing | - |
+
+`--undo` at M1 removes DIR. At M2 or M3 it commits DIR's `.campaign/NAME/` on main as it is now (one
+commit; `code`, `migrated`, `"../<Repo>"` and the moved `ident` undone), points the registry and the
+quest worktrees back, gives each in-flight journal its place in the code repository again with DIR's
+latest text (a quest's branch takes main's records and its journal; a journal branch comes back from
+`refs/campaign/migrated/`), removes DIR's journal worktrees, and commits `migrated.undone` in DIR, which
+keeps its history: a later `migrate` refuses DIR until it is moved away, never discards it.
+
+`campaign migrate` in a home whose quests are all elsewhere, or that names its `code`, answers
+"records already apart". `CAMPAIGN_MIGRATE_STOP=copy|switch` ends a run after that step (tests).
+
 ## Several campaigns
 
 Each campaign registers its name and home in `~/.scratch/campaign/campaigns/` on every write; names
