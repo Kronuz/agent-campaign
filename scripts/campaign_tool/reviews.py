@@ -231,7 +231,8 @@ VERDICT_WORD = re.compile(
 REVIEWED = re.compile(r"^Commit:\s*\**\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b", re.M)  # sha or repo:sha
 
 
-ROUND = re.compile(r"^#+\s*Round\s+(\d+)\b", re.M | re.I)
+# a round heading: `## Round N` (or h1), no possessive, its next non-blank line a Commit or Verdict line
+ROUND = re.compile(r"^#{1,2}[ \t]+Round[ \t]+(\d+)\b(?!['\u2019])[^\n]*\n(?:[ \t]*\n)*(?:Commit|Verdict):", re.M | re.I)
 HEADING = re.compile(r"^#+\s", re.M)
 HEADED = re.compile(r"^##\s[^\n]*\(Commit:\s*`?(?:[\w.-]+:)?([0-9a-f]{7,64})\b[^\n]*$", re.M)  # `## X (Commit: sha)`
 CARRIER = re.compile(r"\b(quest|gate)\s+`?([\w][\w.-]*)", re.I)
@@ -243,8 +244,9 @@ def review_path(c: Campaign, pid: str, lens: str) -> Path:
 
 def review_rounds(text: str) -> list[str]:
     """A review's rounds in file order. A round starts at a `Commit:` line or at a `## ` heading that
-    carries `(Commit: X)` or is a `Round N`; a `Commit:` line right under such a heading is that round's own. `Round N`
-    headings must not descend (a repeat is allowed), else the file is refused: the form is never guessed."""
+    carries `(Commit: X)` or is a `Round N` heading (ROUND: a `### Round 2's findings` is none); a `Commit:` line right
+    under such a heading is that round's own. `Round N` headings must not descend (a repeat is allowed), else the
+    file is refused: the form is never guessed."""
     heads = [int(n) for n in ROUND.findall(text)]
     if heads != sorted(heads):
         die(
