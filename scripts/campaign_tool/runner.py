@@ -797,16 +797,18 @@ def said(spec: Json, found: list[Verdict]) -> str:
 def unqueued(spec: Json) -> str:
     """Why `job submit` must not queue job SPEC: claim would refuse it on its slot's stamp as it stands
     (`refusal`), with what runs it. "" when it would run, when its check waits for its own build
-    (`deferred`), or while a job at its code that may write a directory it runs on is queued or running
-    in the slot: that one may yet build it. A pending job's own line, a prediction, is not read."""
+    (`deferred`), or while a job at its code is queued or running in the slot that it runs --after or
+    that may write a directory it runs on: that one may yet build it. A pending job's own line, a
+    prediction, is not read."""
     slot = slot_of(spec)
     if not slot or deferred(spec):
         return ""
     pending = [j for j in all_jobs() if j["state"].get("state") in ("queued", "running") and slot_of(j["spec"]) == slot]
     ids = {j["id"] for j in pending}
     lines = [x for x in stamp_lines(slot) if x.job not in ids]
-    code, dirs = slot_code(spec), runs_on(spec, lines)
-    if any(slot_code(j["spec"]) == code and touches(slot_dirs(j["spec"]).writes, dirs) for j in pending):
+    code, dirs, after = slot_code(spec), runs_on(spec, lines), spec.get("after") or []
+    mine = [j for j in pending if slot_code(j["spec"]) == code]
+    if any(j["id"] in after or touches(slot_dirs(j["spec"]).writes, dirs) for j in mine):
         return ""
     found = refusal(spec, lines)
     again = "run that build again and submit this job --after the new one"

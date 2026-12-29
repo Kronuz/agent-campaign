@@ -148,8 +148,9 @@ class Truth(CampaignCase):
 
     def test_a5_submit_refuses_what_claim_would_refuse(self) -> None:
         """msg-689: a reader at C2 of `build`, stamped at C, is refused at submit with the reason claim
-        gives, and nothing is queued; the same reader with its own inline build is queued, and so is
-        the plain one while a job at its code is pending in the slot."""
+        gives, and nothing is queued, a pending job at its code that writes another directory or not;
+        the same reader with its own inline build is queued, and so is the plain one --after a pending
+        job at its code, or while one that may build `build` is pending in the slot."""
         b = self.built(self.c)
         before = sorted(x.name for x in (self.root / "jobs").iterdir())
         r = self.try_in(self.c2, read())
@@ -164,6 +165,8 @@ class Truth(CampaignCase):
         self.assertEqual(elsewhere.code, 0, elsewhere.text)
         still = self.try_in(self.c2, f"{read()}; true still")  # a pending job at its code that writes another directory
         self.assertIn("not queued", still.text)
+        after = self.try_in(self.c2, f"{read()}; true after it", "--after", elsewhere.out.split()[0])
+        self.assertEqual(after.code, 0, after.text)  # it waits for that job: claim decides once it ran
         inline = self.try_in(self.c2, f"ninja -C build && {read()}")
         self.assertEqual(inline.code, 0, inline.text)
         pending = self.try_in(self.c2, read())  # the inline build at its code is queued: it may build `build`
