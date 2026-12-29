@@ -133,3 +133,17 @@ class EvidenceReads(CampaignCase):
         jobs = len(list((self.root / "jobs").glob("2*")))
         self.assertIn("(reused)", self.ok(self.home, "verify", "fix").out)
         self.assertEqual(len(list((self.root / "jobs").glob("2*"))), jobs, "verify queued a third suite")
+
+    def test_a5_a_checkout_twin_never_answers_a_slot_submit(self) -> None:
+        """A5 holds among twins that may stand for one another: a slot run and an own-checkout run of one
+        command each answer their own kind's plain submit, whichever passed first (C6)."""
+        commit = self.git(self.home, "rev-parse", "HEAD")
+
+        def submit(*args: str) -> str:
+            return self.ok(self.home, "job", "submit", "--commit", commit, *args, "--", "true built").out.split()[0]
+
+        checkout = submit("--sync")
+        slot = submit("--slot", "s", "--sync", "--force")
+        self.assertNotEqual(slot, checkout)
+        self.assertEqual(submit("--slot", "s"), slot, "a slot submit took the checkout's run")
+        self.assertEqual(submit(), checkout, "a checkout submit took the slot's run")

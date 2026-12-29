@@ -257,13 +257,14 @@ def docs_note(job: Json) -> str:
 
 def job_with_key(spec: Json) -> Json | None:
     """The job with this spec's identity (code, command, toolchain), if one was submitted: alone,
-    or queued after others (filed as KEY-ORDER), the one that passed first; never a raced pass."""
+    or queued after others (filed as KEY-ORDER), the one that passed first, one of SPEC's kind (its
+    slot, or its own checkout) before the others; never a raced pass."""
     found = []
     for jid in key_links(job_key(spec)):
         d = jobs_dir() / jid
         if (d / "spec.json").exists():
             found.append(load_job(d))
-    clean = [j for j in found if not raced(j)]
+    clean = sorted((j for j in found if not raced(j)), key=lambda j: slot_of(j["spec"]) != slot_of(spec))
     return next((j for j in clean if j["state"].get("state") == "done"), clean[0] if clean else None)
 
 
@@ -296,6 +297,7 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
         if (
             state.get("state") in ("queued", "running", "done")
             and not state.get("slimmed")
+            and not (state.get("state") == "done" and slot_of(old["spec"]) != slot_of(spec))  # job_at reads by kind
             and reusable(spec, old, build)
             and (jid := handed(old, spec))
         ):
@@ -316,7 +318,7 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     write_json(d / "state.json", {"state": "queued", "attempt": 1})
     if key:
         link.parent.mkdir(exist_ok=True)
-        link = link.with_name(f"{link.name}-{jid}") if kept_link(link) else link  # a passed job keeps KEY
+        link = link.with_name(f"{link.name}-{jid}") if kept_link(link, spec, build) else link
         tmp = link.with_name(f".{key}.{os.getpid()}")
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
@@ -325,13 +327,16 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     return jid, False
 
 
-def kept_link(link: Path) -> bool:
-    """Whether LINK names a passed job, which no newer twin (forced or cancelled) replaces: the twin
-    files under KEY-<its id>, which `key_links` lists after KEY, so `job_with_key` finds the pass."""
+def kept_link(link: Path, spec: Json, build: bool) -> bool:
+    """Whether LINK names a passed job that SPEC's new twin does not replace: one of another kind (slot
+    or own checkout), or one that may stand for SPEC (`reusable`), so a forced or cancelled twin files
+    under KEY-<its id>, which `key_links` lists after KEY, and `job_with_key` still finds the pass."""
     if not link.is_symlink():
         return False
     with contextlib.suppress(CampaignError, OSError, ValueError):
-        return load_job(link.parent.parent / os.readlink(link))["state"].get("state") == "done"
+        old = load_job(link.parent.parent / os.readlink(link))
+        if old["state"].get("state") == "done":
+            return slot_of(old["spec"]) != slot_of(spec) or reusable(spec, old, build)
     return False
 
 
