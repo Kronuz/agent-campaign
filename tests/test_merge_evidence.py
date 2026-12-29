@@ -46,7 +46,7 @@ class EvidenceRounds(CampaignCase):
         wt = self.feat_quest()
         self.commit(wt, {"app.py": "print(11)\n"})
         self.ok(wt, *self.proof(wt, "a"))
-        self.commit(wt, {".campaign/notes.md": "journal\n"})  # journal-only commit
+        self.commit(wt, {".campaign/demo/journal/feat.md": "State: waiting on jobs\n"})  # journal-only commit
         self.ok(wt, *self.proof(wt, "b"))
         self.commit(self.home, {"other.txt": "1\n"})  # a merge from main
         self.git(wt, "merge", "-q", "--no-edit", "main")
