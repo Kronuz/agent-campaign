@@ -489,7 +489,7 @@ def proof(c: Campaign, p: Json, commits: list[str]) -> Callable[[str, str], list
 
     def check(kind: str, text: str) -> list[str]:
         # a manual criterion's jobs are shown, never gated (`evidence` says so)
-        cited: list[str] = [] if kind == "manual" else list(dict.fromkeys(JOB_ID.findall(text)))
+        cited: list[str] = list(dict.fromkeys(JOB_ID.findall(text)))
         why = [w for w in map(job, cited) if w]
         if cited and not why and all(mutant_only(x) for x in cited) and not ci_cited(text):
             why.append(f"{', '.join(cited)} fail without the fix: a job criterion also needs a run that passes")
