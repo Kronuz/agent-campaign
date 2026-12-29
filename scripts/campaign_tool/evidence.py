@@ -448,7 +448,7 @@ def criteria(c: Campaign, pid: str) -> dict[str, Json]:
     for cid, kind, line, wrapped in re.findall(shape, text, re.M):
         if not line.startswith("<"):  # the template's unfilled placeholder
             whole = " ".join(f"{line}{wrapped}".split())
-            tag = kind or next(iter(KIND_TAG.findall(CODE.sub("", whole))), "job")
+            tag = kind or "job"
             found.setdefault(cid, {"text": line.strip(), "kind": tag, "whole": whole})
     return found
 
