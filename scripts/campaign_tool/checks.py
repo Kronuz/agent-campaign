@@ -140,7 +140,8 @@ def submit_checks(
     ids: list[str] = []
     for check in checks:
         if check["cmd"].startswith(CI_CHECK):
-            continue  # GitHub runs it when the branch is pushed
+            print(f"{check['name']} is {check['cmd']}: CI on the pushed branch runs it")
+            continue
         spec: Json = {
             **verify_spec(c, qid, check, commit),
             "slot": "" if fresh or p["risk"] == "critical" else quest_slot(c, qid, repo),
