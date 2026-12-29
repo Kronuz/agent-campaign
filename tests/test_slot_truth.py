@@ -244,3 +244,14 @@ class Truth(CampaignCase):
         self.assertIn("build directory build-x in slot s was never built there", r.text)
         self.assertIn("run that build again and submit this job --after the new one", r.text)
         self.assertIn("submit it again with a --build", r.text)
+
+    def test_d3_submit_checks_exactly_the_jobs_it_would_queue(self) -> None:
+        """A done twin ran after B1. The same command after B2, `build` moved since, is another job
+        (`reuse.other_build`): submit asks its own reuse decision, finds none, and refuses it."""
+        b1 = self.built(self.c)
+        self.passed(self.run_in(self.c, f"{HIDDEN}; true the twin", "--after", b1))
+        b2 = self.built(self.c)
+        other = self.built(self.c2)
+        r = self.try_in(self.c, f"{HIDDEN}; true the twin", "--after", b2)
+        self.assertIn(f"slot moved: built at {self.c[:12]} by {b2}; {other} at {self.c2[:12]} ran since", r.text)
+        self.assertIn("not queued", r.text)
