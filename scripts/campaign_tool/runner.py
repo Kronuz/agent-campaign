@@ -59,19 +59,20 @@ from .jobs import (
     all_jobs,
     attempt_dir,
     awaited,
-    bearing,
     build_dir,
     campaign_env,
+    chain,
     claim,
     fails_without_miss,
     fails_without_shown,
     finish,
-    job_dirs,
     job_of,
     load_job,
+    runs_on,
+    shell_dirs,
     shown,
     slot_code,
-    slot_moved,
+    slot_dirs,
     slot_of,
     stamp_file,
     stamp_lines,
@@ -484,13 +485,12 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
 
 def restamp(spec: Json, jid: str, log: Path) -> str:
     """Logs the stamp a slot job finds at its start and adds its own line, ALL until its end (`observe`),
-    under the slot's lock; a job whose build the slot no longer holds (slot_moved), or that reads a build
-    directory not built at its code (`unbuilt`), leaves the stamp and gets the cause."""
+    under the slot's lock; a job that must not run on the slot as stamped (`refusal`) leaves the stamp
+    and gets the cause. One whose own build is a script is checked after it (`produced`)."""
     slot = spec["slot"]
     lines = stamp_lines(slot)
     dirs = slot_dirs(spec)
-    moved = slot_moved(spec, bearing(lines, {"id": jid, "spec": spec}))
-    unready = "" if moved else unbuilt(spec, lines)
+    why = "" if deferred(spec) else refusal(spec, lines)
     with open(log, "a") as note:
         last = (
             f"stamped at {shown(lines[-1].job, lines[-1].code)} by {lines[-1].job} ({len(lines)} kept)"
@@ -498,14 +498,46 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
             else "not stamped"
         )
         print(f"campaign: slot {slot} {last}", file=note)
-        if moved:  # `job rerun` takes the job's stale same-slot ancestry with it, each build afresh
-            print(f"campaign: {moved}. The command did not run: `campaign job rerun {jid}`", file=note)
-        if unready:  # a rerun finds the same stamp: the job needs a build of its own code
-            print(f"campaign: {unready}. The command did not run: {UNBUILT_REMEDY}", file=note)
-    if not moved and not unready:  # a runner that dies leaves it ALL
+        if why:
+            print(f"campaign: {why}. The command did not run: {remedy(why, jid)}", file=note)
+    if not why:  # a runner that dies leaves it ALL
         write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
         _watched[slot] = (_watched[slot][0], dirs)
-    return moved or unready
+    return why
+
+
+def seen(spec: Json) -> dict[str, str] | None:
+    """The fingerprints of the build directories in job SPEC's slot now; None when they cannot be read."""
+    try:
+        return fingerprints(jobs_dir() / "slots" / spec["slot"])[0]
+    except OSError:
+        return None
+
+
+def produced(spec: Json, jid: str, before: Mapping[str, str] | None, log: Path) -> str:
+    """After the --build of job JID passed, one whose check waited for it (`deferred`), under its slot's
+    lock: each build directory the step changed since BEFORE (None: not seen) that holds a
+    CMakeCache.txt is built at its code, on its line at its end (`observe`); then the job's check
+    (`refusal`): the cause when it must not run."""
+    slot = spec["slot"]
+    root = jobs_dir() / "slots" / slot
+    now = seen(spec)
+    wrote = changed(before, now) if before is not None and now is not None else frozenset()
+    made = frozenset(d for d in wrote if (root / d / "CMakeCache.txt").is_file())
+    start, dirs = _watched.get(slot, ({}, None))
+    if dirs is not None:
+        _watched[slot] = (start, Dirs(dirs.writes | made, dirs.reads - made, dirs.builds | made, dirs.creates))
+    why = refusal(spec, stamp_lines(slot), made | (dirs.builds if dirs else frozenset()))  # those it created too
+    if why:
+        with open(log, "a") as note:
+            print(f"campaign: {why}. The command did not run: {remedy(why, jid)}", file=note)
+    return why
+
+
+def remedy(why: str, jid: str) -> str:
+    """What runs job JID after refusal WHY: `job rerun` takes a moved slot's stale builds with it, each
+    built afresh; a directory not built at its code needs a build of its own (a rerun finds the same stamp)."""
+    return f"`campaign job rerun {jid}`" if why.startswith(MOVED) else UNBUILT_REMEDY
 
 
 UNBUILT_REMEDY = (
@@ -645,23 +677,68 @@ def observe(spec: Json, jid: str) -> None:
     atomic_write(digests_file(slot), json.dumps(now, sort_keys=True))
 
 
-def slot_dirs(spec: Json) -> Dirs:
-    """The build directories job SPEC writes, reads and builds in its slot now (`job_dirs`): one it
-    creates (mkdir, a configure) it builds at its code when the slot does not hold it."""
-    dirs, root = job_dirs(spec), jobs_dir() / "slots" / spec["slot"]
-    made = frozenset(d for d in dirs.creates if not (root / d).is_dir())
-    return Dirs(dirs.writes | made, dirs.reads - made, dirs.builds | made, dirs.creates)
+MOVED = "slot moved: "  # how the refusal of a job that runs on the whole slot begins (`moved`)
+
+
+def deferred(spec: Json) -> bool:
+    """Whether job SPEC's --build runs a program the grammar does not know (a script): what it builds is
+    read from the slot once it ran (`produced`), so the job's check waits for it."""
+    return bool(spec.get("build")) and shell_dirs(str(spec["build"])).unknown
+
+
+def refusal(spec: Json, lines: list[Line], built: Collection[str] = ()) -> str:
+    """Why job SPEC must not run on its slot as LINES stamp it: a directory it runs on (`runs_on`) does
+    not hold its code (`unbuilt`) or, when it runs on the whole slot, the slot moved since its chain
+    built (`moved`). "" when it may run. Claim (`restamp`, `produced`) and submit (`unqueued`) ask it."""
+    return moved(spec, lines) if ALL in runs_on(spec, lines, built) else unbuilt(spec, lines, built)
+
+
+def moved(spec: Json, lines: list[Line]) -> str:
+    """Why a job that runs on the whole slot must not run: a build of its chain has no line in the
+    stamp LINES, or a job at other code wrote in the slot since that build. "" when the slot holds."""
+    for b in chain(spec):
+        at = f"{MOVED}built at {shown(b['id'], slot_code(b['spec']))} by {b['id']}"
+        mine = [i for i, x in enumerate(lines) if x.job == b["id"]]
+        if not mine:
+            return f"{at}; the slot holds no stamp of it (it never stamped there, or the slot was removed, made again or trimmed)"
+        x = next((x for x in lines[mine[-1] + 1 :] if x.writes and not same_code(spec, x)), None)
+        if x is not None:
+            return f"{at}; {x.job} at {shown(x.job, x.code)} ran since"
+    return ""
+
+
+def unqueued(spec: Json) -> str:
+    """Why `job submit` must not queue job SPEC: claim would refuse it on its slot's stamp as it stands
+    (`refusal`), with what runs it. "" when it would run, when its check waits for its own build
+    (`deferred`), or while a job at its code is queued or running in the slot: that one may yet build
+    what it runs on."""
+    slot = slot_of(spec)
+    if not slot or deferred(spec):
+        return ""
+    code = slot_code(spec)
+    pending = (j["spec"] for j in all_jobs() if j["state"].get("state") in ("queued", "running"))
+    if any(slot_of(x) == slot and slot_code(x) == code for x in pending):
+        return ""
+    why = refusal(spec, stamp_lines(slot))
+    fix = "run that build again and submit this job --after the new one" if why.startswith(MOVED) else UNBUILT_REMEDY
+    return f"{why}. Claim would refuse it, so it is not queued: {fix}" if why else ""
 
 
 def unbuilt(spec: Json, lines: list[Line], rebuilt: Collection[str] = ()) -> str:
-    """Why job SPEC must not read the build directories it reads in its slot (`slot_dirs`), REBUILT aside,
+    """Why job SPEC must not read the build directories it runs on in its slot (`runs_on`), REBUILT aside,
     from the slot's stamp LINES: no line builds the directory by name, or its last build is gone from
     the store, at other code than SPEC's (beyond docs, `docs_apart`) or failed, or the directory is
     gone, or a later line that may write it (ALL) ran at other code; every refused one in one message. ""
     when each was built at its code."""
     slot = spec["slot"]
     refused: list[str] = []
-    for d in sorted(slot_dirs(spec).reads - frozenset(rebuilt)):
+    mine = {b["id"] for b in chain(spec)}
+    for d in sorted(runs_on(spec, lines, rebuilt) - {ALL}):
+        own = next((n for n in reversed(range(len(lines))) if lines[n].job in mine and d in lines[n].builds), None)
+        later = lines[own + 1 :] if own is not None else []
+        if (x := next((x for x in later if touches(x.writes, {d}) and not same_code(spec, x)), None)) is not None:
+            b = lines[own if own is not None else 0]  # its chain's build: `job rerun` builds it again
+            return f"{MOVED}built at {shown(b.job, b.code)} by {b.job}; {x.job} at {shown(x.job, x.code)} ran since"
         i = next((i for i in reversed(range(len(lines))) if d in lines[i].builds), None)
         since = [x for x in lines[i + 1 if i is not None else 0 :] if touches(x.writes, {d})]
         if i is None:
@@ -703,7 +780,7 @@ def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
     that no build it runs after builds by name at its code, rerun with it (RERUN, by id: its aim) or
     queued or running."""
     st, slot = job["state"], slot_of(spec)
-    if not slot or (st.get("state"), st.get("exit")) != ("failed", 125):
+    if not slot or (st.get("state"), st.get("exit")) != ("failed", 125) or deferred(spec):
         return ""
     rebuilt: set[str] = set()
     for x in spec.get("after", []):
@@ -1171,9 +1248,25 @@ def cmd_run(a: argparse.Namespace) -> int:
         built = [*quiet_argv(), "light", f"job-{d.name}-build", str(LIGHT_RUN), what, "--", "bash", "-c", spec["build"]]
         light_env = {"CMAKE_BUILD_PARALLEL_LEVEL": str(LIGHT_BUILD_JOBS), **env}
         since = float(st.get("build", {}).get("started") or time.time())
+        waited = bool(slot_of(spec)) and deferred(spec)  # a script: what it builds is read after it
+        before = seen(spec) if waited else None
         code, cancelled, timed_out = attend(built, cwd, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
         sweep(os.getsid(0), beat)
         st["build"] = {"started": since, "ended": time.time(), "exit": code}
+        if code == 0 and not cancelled and not timed_out and waited:
+            try:  # what the build made is its own; a check that waited for it runs now
+                refused = produced(spec, d.name, before, ad / "log")
+            except OSError as e:  # its line keeps the prediction
+                refused = ""
+                print(f"campaign: reading what the build produced failed: {e}", file=sys.stderr)
+            if refused:  # never a result: its command did not run
+                write_json(d / "state.json", st)
+                (ad / "exit").write_text("125")
+                release(spec, d)
+                finish(job, 125, "failed", refused, fence=me)
+                with contextlib.suppress(CampaignError, OSError):
+                    drop_quest_slot(spec)
+                return 0
         if code == 0 and not cancelled and not timed_out and staged:
             st["phase"] = "built"
             write_json(d / "state.json", st)

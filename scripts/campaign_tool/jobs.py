@@ -633,6 +633,12 @@ MENTION = re.compile(
     rf"(?:^|(?<=[\s=:'\"(]))(?P<at>\$\{{?PWD\}}?/|\.\.?/)*(?P<dir>{DIR.pattern})(?=$|(?P<sub>/)|[\s:'\";&|)])"
 )
 REDIRECT = r"<<-?|>>|[<>]&|>\||<>|<|>|&>>?"  # a redirection operator, without its file descriptor
+COMMENT = re.compile(r"(?m)^[ \t]*#.*$")  # a comment line: prose, never a build directory's name
+INLINE = re.compile(  # a build of D in text `lex` cannot split: cmake -B D, cmake --build D, ninja -C D, make -C D
+    r"\b(?:cmake\s+--build|(?:ninja|make)\s+-C|cmake\b[^\n;&|]*?\s-B)\s*[\"']?(?:\./|\$PWD/)?"
+    r"(build(?:[-_][\w.+-]*)?)(?![\w./+-])"
+)
+TRAILING = re.compile(r"(?m)(?:^|\s)#.*$")  # a comment to its line's end: no build verb in it runs
 OPS = "();<>|&\n"  # the characters operators are made of
 DOLLAR = r"\$\([^()'\"`]*\)|\$(?!\()"  # an expansion; a substitution only without parentheses or quotes in it
 QUOTED = rf"'[^']*'|\"(?:[^\"\\$`]|\\.|{DOLLAR})*\""  # a quoted part of a word
@@ -790,11 +796,13 @@ def shell_dirs(text: str, moved: bool = False) -> Shell:
     bare positional argument is opaque. It writes every directory unless it runs, in words `lex`
     understands, known programs alone (KNOWN, the build verbs, a configure, ctest of CTEST_WORD, a
     binary under D by a path without `..`, `sh -c` of such TEXT); a TEXT `lex` cannot split names every
-    directory it mentions and writes all."""
+    directory it mentions, builds those an INLINE build verb names, and writes all. A comment line
+    (COMMENT) is no part of TEXT."""
     words: list[str] = []
+    text = COMMENT.sub("", text)
     tokens, understood = lex(text)
     if understood is None:
-        return Shell(set(), mentions(text), set(), set(), True)
+        return Shell(set(INLINE.findall(TRAILING.sub("", text))), mentions(text), set(), set(), True)
     out, unknown = Shell(set(), set(), set(), set(), False), not understood
 
     def simple() -> None:
@@ -924,13 +932,58 @@ def stamp_lines(slot: str) -> list[Line]:
     return out
 
 
+def slot_dirs(spec: Json) -> Dirs:
+    """The build directories job SPEC writes, reads and builds in its slot now (`job_dirs`): one it
+    creates (mkdir, a configure) it builds at its code when the slot does not hold it."""
+    dirs, root = job_dirs(spec), jobs_dir() / "slots" / spec["slot"]
+    made = frozenset(d for d in dirs.creates if not (root / d).is_dir())
+    return Dirs(dirs.writes | made, dirs.reads - made, dirs.builds | made, dirs.creates)
+
+
+def outside_only(spec: Json) -> bool:
+    """Whether job SPEC declares what it reads and none of it is in its slot: --inputs of absolute
+    paths alone (binaries copied out by commit hash)."""
+    inputs = spec.get("inputs") or []
+    return bool(inputs) and all(os.path.isabs(x) for x in inputs)
+
+
+def chain(spec: Json) -> list[Json]:
+    """The builds job SPEC runs on: those it runs --after in its slot at its code (`guards`)."""
+    return guards(spec, {x: j for x in spec.get("after", []) if (j := job_of(x)) is not None})
+
+
+def runs_on(spec: Json, lines: list[Line], built: Collection[str] = ()) -> frozenset[str]:
+    """The build directories job SPEC runs on in its slot and does not build itself (its --build's by
+    grammar, and BUILT, those its build step produced): those its command names; naming none, those its
+    chain built by name in the stamp LINES, or ALL, the whole slot, when they built none; none when
+    SPEC declares its inputs outside the slot (`outside_only`). Every reader of the stamp asks this."""
+    if outside_only(spec):
+        return frozenset()
+    dirs = slot_dirs(spec)
+    own = dirs.builds | frozenset(built)
+    if (dirs.writes | dirs.reads) - {ALL}:
+        return dirs.reads - own
+    ids = {b["id"] for b in chain(spec)}
+    theirs = frozenset(d for x in lines if x.job in ids for d in x.builds)
+    return theirs - own if own or theirs else frozenset({ALL})
+
+
 def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
-    """The (job, code) of the stamp LINES that bear on JOB's outputs: its own and those of the jobs that
-    may write a build directory it names (`touches`; every one, ALL, when it names none: a job that
-    also runs an unknown program bears on its named ones). Every reader of a slot job's stamp reads these."""
-    mine = job_dirs(job["spec"])
-    names = (mine.writes | mine.reads) - {ALL} or mine.writes  # ALL only for a job naming none
-    return [(x.job, x.code) for x in lines if x.job == job["id"] or touches(x.writes, names)]
+    """The (job, code) of the stamp LINES that bear on JOB: its own, those of the jobs it runs --after,
+    and each line at other code that may write a directory it runs on (`runs_on`), before its own line,
+    or one it wrote, after. A line at its code, or one before its own build of what the line wrote,
+    moves nothing it runs on: `runner.refusal` in hindsight. Every reader of a slot job's stamp reads these."""
+    spec, code = job["spec"], slot_code(job["spec"])
+    mine = max((i for i, x in enumerate(lines) if x.job == job["id"]), default=len(lines))
+    own = lines[mine] if mine < len(lines) else None
+    reads = runs_on(spec, lines, own.builds if own else ())
+    wrote = reads | (own.writes if own else job_dirs(spec).writes)
+    kept = {job["id"], *spec.get("after", [])}
+    return [
+        (x.job, x.code)
+        for i, x in enumerate(lines)
+        if x.job in kept or (x.code != code and (dirs := reads if i < mine else wrote) and touches(x.writes, dirs))
+    ]
 
 
 def read_stamp(slot: str, job: Json | None = None) -> list[tuple[str, str]]:
@@ -1013,34 +1066,16 @@ def shown(jid: str, code: str) -> str:
 
 
 def outsider(build: Json, lines: list[tuple[str, str]], allowed: Collection[str] = ()) -> str:
-    """Why the slot no longer holds BUILD's outputs, from its stamp LINES: no line of BUILD, or a job
-    since its last line that is neither of its chain (at its code, reaching it through same-code
-    builds) nor ALLOWED (the asking job's own ancestry). "" when the slot holds them."""
+    """Why the slot no longer holds BUILD's outputs, from the stamp LINES bearing on its reader
+    (`bearing`): no line of BUILD, or a job at other code since its last line, ALLOWED aside (the
+    asking job's own ancestry). "" when the slot holds them: a job at its code moves nothing."""
     mine = [i for i, (x, _) in enumerate(lines) if x == build["id"]]
     if not mine:
         return "the slot holds no stamp of it (it never stamped there, or the slot was removed, made again or trimmed)"
     code = slot_code(build["spec"])
     for jid, at in lines[mine[-1] + 1 :]:
-        if jid in allowed:
-            continue
-        if at == code:
-            x = job_of(jid)
-            if x is not None and build["id"] in ancestry(x["spec"]):
-                continue
-            return f"{jid} at {shown(jid, at)} ran since, outside its chain"
-        return f"{jid} at {shown(jid, at)} ran since"
-    return ""
-
-
-def slot_moved(spec: Json, lines: list[tuple[str, str]]) -> str:
-    """Why a job must not run on its slot, stamped with LINES: a build it runs on (guards) whose outputs
-    the slot no longer holds for it. "" when it holds them all, or the job runs on none."""
-    after = spec.get("after", [])
-    mine = ancestry(spec)
-    for b in guards(spec, {x: j for x in after if (j := job_of(x)) is not None}):
-        why = outsider(b, lines, mine)
-        if why:
-            return f"slot moved: built at {shown(b['id'], slot_code(b['spec']))} by {b['id']}; {why}"
+        if jid not in allowed and at != code:
+            return f"{jid} at {shown(jid, at)} ran since"
     return ""
 
 

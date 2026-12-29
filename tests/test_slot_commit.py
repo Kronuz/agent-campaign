@@ -266,9 +266,9 @@ class Stamp(Slot):
         self.wait(blocker, suite)
         self.moved(suite, f"slot moved: built at {self.c[:12]} by {build}; {mutant} at {self.c2[:12]} ran since")
 
-    def test_a2_a_same_code_job_outside_the_chain_ends_it_125_and_one_inside_keeps_it(self) -> None:
-        """C4: a job at B's code with other settings, not --after B, ends S 125; a job at B's code --after B
-        (S's sibling in the chain) between B and S keeps it."""
+    def test_a2_a_same_code_job_outside_the_chain_keeps_it_as_one_inside_does(self) -> None:
+        """C4, as slot-truth A1 rules it (msg-695, 705): a job at B's code with other settings, not --after
+        B, moves nothing S runs on, and neither does a job at B's code --after B between B and S."""
         go, blocker = self.gate("go")
         build = self.run_in(self.c, self.BUILD, "--sync")
         suite = self.run_in(self.c, self.SUITE, "--after", f"{build},{blocker}")
@@ -276,10 +276,8 @@ class Stamp(Slot):
         outsider = self.run_in(self.c, f"{self.BUILD}; true outsider", "--sync", "--env", "MODE=b")
         go.touch()
         self.wait(blocker, suite)
-        cause = (
-            f"slot moved: built at {self.c[:12]} by {build}; {outsider} at {self.c[:12]} ran since, outside its chain"
-        )
-        self.moved(suite, cause)
+        self.assertEqual(self.job(outsider)["state"], "done")
+        self.assertEqual(self.job(suite)["state"], "done", self.log(suite))
         self.assertEqual(self.job(sibling)["state"], "done")
         go2, blocker2 = self.gate("go2")
         build2 = self.run_in(self.c, self.BUILD, "--sync", "--force")
@@ -290,8 +288,8 @@ class Stamp(Slot):
         self.assertEqual(self.job(suite2)["state"], "done", self.log(suite2))
 
     def test_a2_two_unchained_builds_at_one_code(self) -> None:
-        """C8: S --after A and B, two builds at its code that are not chained, runs on both (S's own
-        ancestry ran since A); T --after A alone, with B between, ends 125."""
+        """C8: S --after A and B, two builds at its code that are not chained, runs on both; T --after A
+        alone, with B between at its code, runs too (slot-truth A1)."""
         go, blocker = self.gate("go")
         first = self.run_in(self.c, f"{self.BUILD}; true first", "--sync")
         second = self.run_in(self.c, f"{self.BUILD}; true second", "--sync")
@@ -300,8 +298,7 @@ class Stamp(Slot):
         go.touch()
         self.wait(blocker, both, alone)
         self.assertEqual(self.job(both)["state"], "done", self.log(both))
-        cause = f"slot moved: built at {self.c[:12]} by {first}; {second} at {self.c[:12]} ran since, outside its chain"
-        self.moved(alone, cause)
+        self.assertEqual(self.job(alone)["state"], "done", self.log(alone))
 
     def test_a2_a_campaign_only_commit_is_the_same_code(self) -> None:
         """C7: S at R, a commit that changes only .campaign/, --after B at C is at B's code (one key with

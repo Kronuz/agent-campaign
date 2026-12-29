@@ -67,9 +67,9 @@ from .jobs import (
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
-from .reuse import raced, submit
+from .reuse import job_with_key, raced, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
-from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn
+from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn, unqueued
 from .state import campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
@@ -278,10 +278,14 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
             )
     if c and ids:
         converge_gate(c, a.quest, spec["commit"], fails_without=bool(spec.get("fails_without")))  # where it runs
-    if spec.get("inputs") and not (
-        spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], spec["inputs"])
-    ):
-        die(f"--inputs {','.join(spec['inputs'])} match no file at the job's commit")
+    globs = [x for x in spec.get("inputs", []) if not os.path.isabs(x)]
+    if globs and not (spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], globs)):
+        die(f"--inputs {','.join(globs)} match no file at the job's commit")
+    slots = (jobs_dir() / "slots").resolve()  # an absolute --inputs path: a file outside the slot the run reads
+    lost = [x for x in spec.get("inputs", []) if os.path.isabs(x) and not Path(x).exists()]
+    inside = [x for x in spec.get("inputs", []) if os.path.isabs(x) and Path(x).resolve().is_relative_to(slots)]
+    if lost or inside:
+        die(f"--inputs {','.join(lost or inside)}: an absolute path names a file that exists, outside every slot")
     outside = outside_inputs(command, spec.get("repo", ""))
     if outside:
         print(
@@ -294,9 +298,9 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         print(f"warning: this job {warning}", file=sys.stderr)
     if spec.get("slot") and a.build and not job_dirs(spec).builds:
         print(
-            "note: this --build vouches for no build directory, so a later reader of one in the slot refuses: only "
-            "`cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands joined by && "
-            "alone, vouch; end it with `&& cmake --build D` to vouch for D",
+            "note: this --build vouches for no build directory by its text, so it stamps only those it changes when "
+            "it runs: `cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands joined "
+            "by && alone, vouch for D whatever they change",
             file=sys.stderr,
         )
     light_work = [x for x, light in ((command, a.level == "light"), (a.build or "", bool(a.build))) if light]
@@ -339,6 +343,11 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec["campaign"] = ""
         with contextlib.suppress(CampaignError):
             spec["campaign"] = find_campaign(Path.cwd()).ident
+    if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
+        # an identical job that is pending or passed is returned, not queued
+        twin = None if a.force else job_with_key({"refs": {}, "env": {}, "after": [], **spec})
+        if twin is None or twin["state"].get("state") not in ("queued", "running", "done"):
+            die(why)
     jid, reused = submit(spec, force=a.force)
     if c is not None and ids:
         tag(jid, c.ident, a.quest, ids, a.fails_without)

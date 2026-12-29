@@ -152,7 +152,7 @@ class Dirs(unittest.TestCase):
             ("ninja", "", v({A}, set())),
             ("ctest -j4 > build-asan.log 2>&1", "", v({A}, set())),
             ('echo "unterminated build/x', "", v({A}, {B})),
-            ("ctest --test-dir build", "ninja -C build 'oops", v({A}, {B})),
+            ("ctest --test-dir build", "ninja -C build 'oops", v({B, A}, set())),
             ("ctest --test-dir build-x 'oops", "ninja -C build", v({B, A}, {X}, {B})),
         ]
         for cmd, step, want in cases:
@@ -410,6 +410,10 @@ class Stamp(CampaignCase):
                     self.c2, f"{cmd}; true {name} again", *(["--build", step] if step else []), "--sync"
                 )
                 self.unbuilt(again, f"is stamped at {self.c[:12]} by {first}")
+        # slot-truth A2: a script --build runs before its job's check, so `again` wrote `build` at C2
+        stale = self.run_in(self.c, f"{read()}; true stale", "--sync")
+        self.unbuilt(stale, f"then {again} at {self.c2[:12]} may have written it")
+        self.passed(self.run_in(self.c, "true rebuilt", *build(), "--sync"))
         configure = self.run_in(self.c2, "cmake -S . -B build || true", "--sync")
         self.passed(configure)
         self.assertEqual(self.line(configure), (set(), set()))  # it changed nothing: the walk saw build
@@ -422,7 +426,7 @@ class Stamp(CampaignCase):
         nothing, `||`) writes `build` without reading it or vouching: a reader after it refuses. The
         remedy's resubmission, ending `&& ninja -C build`, runs."""
         other = self.run_in(self.c2, "true built", *build(), "--sync")
-        forms = {"script": (read(), "./build.sh"), "make lint": (f"make lint || true; {read()}", "")}
+        forms = {"script": (read(), "python3 -c pass"), "make lint": (f"make lint || true; {read()}", "")}
         for name, (cmd, step) in forms.items():
             with self.subTest(name):
                 j = self.run_in(self.c, f"{cmd}; true {name}", *(["--build", step] if step else []), "--sync")
@@ -592,7 +596,10 @@ class Stamp(CampaignCase):
                 out = self.run_in(commit, f"{cmd}; true {name}", "--sync", *args)
                 go.touch()
                 self.wait(blocker, dependent)
-                self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {out} at ")
+                if name == "same code":  # a job at B's code moves nothing (slot-truth A1, msg-705)
+                    self.passed(dependent)
+                else:
+                    self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {out} at ")
 
     # A4: docs-only differences are the job's code; msg-542's shape runs
 
