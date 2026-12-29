@@ -255,17 +255,32 @@ def docs_note(job: Json) -> str:
     return f"{verb} at {job['at'][:12]}; {docs}" if docs else ""
 
 
+def keyed(spec: Json) -> list[Json]:
+    """The one reader of key links: the jobs filed under SPEC's identity (KEY, KEY-ORDER, KEY-<id>;
+    `key_links`), one of SPEC's kind (its slot, or its own checkout) before the others; no raced pass."""
+    found = [load_job(d) for jid in key_links(job_key(spec)) if ((d := jobs_dir() / jid) / "spec.json").exists()]
+    return sorted((j for j in found if not raced(j)), key=lambda j: slot_of(j["spec"]) != slot_of(spec))
+
+
 def job_with_key(spec: Json) -> Json | None:
     """The job with this spec's identity (code, command, toolchain), if one was submitted: alone,
-    or queued after others (filed as KEY-ORDER), the one that passed first, one of SPEC's kind (its
-    slot, or its own checkout) before the others; never a raced pass."""
-    found = []
-    for jid in key_links(job_key(spec)):
-        d = jobs_dir() / jid
-        if (d / "spec.json").exists():
-            found.append(load_job(d))
-    clean = sorted((j for j in found if not raced(j)), key=lambda j: slot_of(j["spec"]) != slot_of(spec))
+    or queued after others, the one that passed first, else the first `keyed` lists."""
+    clean = keyed(spec)
     return next((j for j in clean if j["state"].get("state") == "done"), clean[0] if clean else None)
+
+
+def standing(spec: Json, build: bool = False) -> list[Json]:
+    """The jobs `keyed` lists that SPEC's submit hands back as they are: queued after the same jobs,
+    pending or passed with their outputs (a slimmed job is a record, not a result), and `reusable`."""
+    after = sorted(spec.get("after", []))
+    return [
+        j
+        for j in keyed(spec)
+        if sorted(j["spec"].get("after", [])) == after
+        and j["state"].get("state") in ("queued", "running", "done")
+        and not j["state"].get("slimmed")
+        and reusable(spec, j, build)
+    ]
 
 
 def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
@@ -290,17 +305,8 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     # would inherit their ordering (and their failure)
     order = hashlib.sha256(json.dumps(sorted(spec["after"])).encode()).hexdigest()[:8] if spec["after"] else ""
     link = jd / "keys" / (f"{key}-{order}" if order else key)
-    if key and not force and link.is_symlink():
-        old = load_job(jd / os.readlink(link))
-        # a slimmed job is a record of its result, not its outputs: asking again runs it again
-        state = old["state"]
-        if (
-            state.get("state") in ("queued", "running", "done")
-            and not state.get("slimmed")
-            and not (state.get("state") == "done" and slot_of(old["spec"]) != slot_of(spec))  # job_at reads by kind
-            and reusable(spec, old, build)
-            and (jid := handed(old, spec))
-        ):
+    for old in standing(spec, build) if key and not force else []:
+        if jid := handed(old, spec):
             return jid, True
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed

@@ -39,8 +39,6 @@ from .jobs import (
     attempt_dir,
     derived,
     fails_without_miss,
-    job_key,
-    key_links,
     load_job,
     resolve_job,
 )
@@ -70,6 +68,7 @@ from .reuse import (
     quest_globs,
     raced,
     shape,
+    standing,
     tested_docs,
 )
 from .state import branches, campaigns, gates
@@ -275,13 +274,9 @@ def reused_by(spec: Json, exact: bool = False) -> str:
     """The earlier job `submit` hands back for SPEC instead of queuing one (its test, the order of
     its `after` included), else "": the same code tree, or unless EXACT a passed twin."""
     spec = {"refs": {}, "env": {}, "after": [], "quest": "", **spec}
-    after = sorted(spec["after"])
-    for jid in key_links(job_key(spec)):
-        old = load_job(jobs_dir() / jid)
-        st = old["state"]
-        same = sorted(old["spec"].get("after", [])) == after
-        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed") and not raced(old):
-            return str(old["id"])
+    found = standing(spec)
+    if found:
+        return str(found[0]["id"])
     twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
     ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
     return str(twin["id"]) if ok and twin is not None else ""
