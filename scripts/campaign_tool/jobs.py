@@ -1065,8 +1065,8 @@ UNSTAMPED_WHY = "the slot holds no stamp of it (it never stamped there, or the s
 
 class Verdict(NamedTuple):
     """Whether build directory D holds a job's code (`held`): KIND, HELD or why not; LINE, D's stamp (its
-    last writer's line); BUILD, the line of the job's chain that left D complete, and MOVER, the first
-    line since that moved it (`job rerun` builds that chain again)."""
+    last writer's line); BUILD, the last line that left D holding the code, and MOVER, the first line
+    since that moved it. MOVED: BUILD is of the job's chain, which `job rerun` builds again."""
 
     kind: str
     d: str
@@ -1145,10 +1145,15 @@ def held(spec: Json, lines: list[Line], d: str) -> Verdict:
         return Verdict(NEVER, d)
     x = lines[last]
     if moves(spec, x, d):
-        at = max((i for i in range(last) if lines[i].job in builds and d in lines[i].builds), default=-1)
+        kind = OTHER if d in x.builds else INCOMPLETE
+        at = max((i for i in range(last) if d in lines[i].writes and not moves(spec, lines[i], d)), default=-1)
         if at < 0:
-            return Verdict(OTHER if d in x.builds else INCOMPLETE, d, x)
-        return Verdict(MOVED, d, x, lines[at], next(m for m in lines[at + 1 : last + 1] if moves(spec, m, d)))
+            return Verdict(kind, d, x)
+        mover = next(m for m in lines[at + 1 : last + 1] if moves(spec, m, d))
+        if lines[at].job in builds:
+            return Verdict(MOVED, d, x, lines[at], mover)
+        there = (jobs_dir() / "slots" / spec["slot"] / d).is_dir()
+        return Verdict(kind, d, x, lines[at], mover) if there else Verdict(GONE, d, lines[at])
     writer = job_of(x.job)
     if writer is None:
         return Verdict(LOST, d, x)

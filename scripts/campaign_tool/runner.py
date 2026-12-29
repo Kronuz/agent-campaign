@@ -785,6 +785,9 @@ def said(spec: Json, found: list[Verdict]) -> str:
             other.append(f"{named} was last built at {at(x)} by {x.job}, which did not pass")
         elif v.kind == GONE:
             other.append(f"{named} is gone (last built at {at(x)} by {x.job})")
+        elif b is not None and m is not None:
+            was = f"was built at {at(b)} by {b.job}, then {m.job} at {at(m)} may have written it"
+            other.append(f"{named} {was} (it is {stamp})")
         else:
             other.append(f"{named} is {stamp}")
     text = "; ".join(moved + other)

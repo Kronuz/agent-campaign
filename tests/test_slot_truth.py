@@ -169,7 +169,6 @@ class Truth(CampaignCase):
         pending = self.try_in(self.c2, read())  # the inline build at its code is queued: it may build `build`
         self.assertEqual(pending.code, 0, pending.text)
 
-
     def test_f1_a_same_code_job_that_rewrote_the_directory_moves_it(self) -> None:
         """Record 261221-175400-371a8a: a probe at B's own commit patches a source, rebuilds `build` and
         restores the source. The directory's stamp is the probe's, incomplete, so B's dependent does not
