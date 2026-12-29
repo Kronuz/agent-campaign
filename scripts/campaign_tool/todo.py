@@ -191,7 +191,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if text := converge_open(c, k, jobs):
             if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
                 items.append(ruled(c, k, p, jobs))
-            elif under_review(c, k, p):  # a lens it owes has no verdict at its code yet
+            elif p["status"] == "review":  # a lens it owes has no verdict at its code yet
                 why = text.partition(". Stop fixing")[0]
                 items.append(item("converge", k, f"{why}; review under way", f"campaign status {k}", mail=False))
             else:
