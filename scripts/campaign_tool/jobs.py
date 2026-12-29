@@ -1111,7 +1111,7 @@ def same_code(spec: Json, job: str, code: str) -> bool:
     if code == slot_code(spec):
         return True
     other = None if DIRTY in code else job_of(job)
-    return other is not None and docs_apart(spec, other["spec"])
+    return False
 
 
 def moves(spec: Json, x: Line, d: str) -> bool:
