@@ -600,7 +600,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--for",
         dest="criteria",
-        action="append",
+        action="store",
         metavar="A1,A2",
         help="the criteria it proves by passing; a repeated --for appends (--for A1 --for A3)",
     )
