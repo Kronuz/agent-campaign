@@ -1,6 +1,6 @@
 """What holds a closed to-do closed: its quest's code and committed State, not its journal's other
-edits or a branch move that keeps the code; and items whose work is under way (an architect or design
-review, a quest in review) are a status that mails no one."""
+edits or a branch move that keeps the code; and while a review is under way (a lens the quest in review
+owes has no verdict at its code yet) its converge and its own resume are a status that mails no one."""
 
 from __future__ import annotations
 
@@ -33,17 +33,19 @@ class TodoHolds(CampaignCase):
         self.ok(self.home, "start", pid)
         return self.wt(pid)
 
-    def converging(self, pid: str = "feat") -> Path:
-        """A started quest whose third correctness round ended CHANGES: converge is open."""
+    def converging(self, pid: str = "feat", at_head: bool = False) -> Path:
+        """A started quest whose third correctness round ended CHANGES (AT_HEAD: reviewed at its head, else
+        at another commit): converge is open."""
         wt = self.launched(pid, "correctness")
         for i in range(3):
-            self.review(pid, "correctness", "CHANGES", commit=f"{i + 1:040x}", findings=(("F1", "yes", "defect"),))
+            commit = "" if at_head and i == 2 else f"{i + 1:040x}"
+            self.review(pid, "correctness", "CHANGES", commit=commit, findings=(("F1", "yes", "defect"),))
         return wt
 
-    def resuming(self, pid: str = "slow") -> Path:
+    def resuming(self, pid: str = "slow", lenses: str = "") -> Path:
         """A started quest whose committed journal waits on a job that passed: a resume to-do."""
         self.env["CAMPAIGN_IDLE"] = "0"  # a commit after its job is no contributor at work
-        wt = self.launched(pid)
+        wt = self.launched(pid, lenses)
         jid = self.submit(wt, "--quest", pid, "--", "true")
         self.ok(self.home, "wait", jid, "--timeout", "60")
         self.journal(wt, pid, state=f"waiting on jobs {jid}")
@@ -101,21 +103,41 @@ class TodoHolds(CampaignCase):
         self.mail_todo(7200.0)
         self.assertEqual(len(self.later(first)), 1, self.later(first))
 
-    # A2: a converge whose review is under way says so and mails no one
+    # A2: a converge whose review is under way says so and mails no one; one whose verdict is in is mailed
 
-    def test_a2_a_converge_under_review_is_a_status_that_mails_no_one(self) -> None:
-        self.converging()
-        self.ok(self.home, "set", "feat", "status=review")  # its architect or design review is launched
+    def test_a2_a_converge_with_no_verdict_at_its_code_is_a_status_that_mails_no_one(self) -> None:
+        self.converging()  # its rounds reviewed other commits: the head's review is under way
+        self.ok(self.home, "set", "feat", "status=review")
         self.assertFalse(self.mail_todo(0.0), "a review under way is not the lead's to-do")
         self.assertEqual(self.mails(), [])
         self.assertRegex(self.ok(self.home, "status").out, r"todo: converge feat: .*; review under way")
 
-    # A3: a quest in review raises no resume
+    def test_f1_a_changes_verdict_at_the_head_mails_the_converge_while_in_review(self) -> None:
+        self.converging(at_head=True)  # its third CHANGES is at the head, the quest still in review
+        self.ok(self.home, "set", "feat", "status=review")
+        self.assertTrue(self.mail_todo(0.0), "a converge whose verdict is in is the lead's")
+        (mail,) = self.mails()
+        self.assertIn("todo: converge feat (3 correctness review rounds, the last CHANGES", mail["text"])
+        self.assertNotIn("review under way", mail["text"])
+
+    # A3: a quest whose review is under way raises no resume of its own; its fix tasks still do
 
     def test_a3_a_quest_in_review_raises_no_resume(self) -> None:
-        self.resuming()
+        self.resuming(lenses="correctness")
         self.assertIn("todo: resume slow", self.ok(self.home, "status").out)
         self.ok(self.home, "set", "slow", "status=review")
         self.assertNotIn("todo: resume slow", self.ok(self.home, "status").out)
         self.mail_todo(0.0)
         self.assertFalse([m for m in self.mails() if "resume slow" in m["text"]])
+
+    def test_f2_a_fix_task_of_a_quest_in_review_raises_its_resume(self) -> None:
+        self.env["CAMPAIGN_IDLE"] = "0"
+        self.launched("slow", "correctness")
+        self.ok(self.home, "set", "slow", "status=review")  # its review is under way: a fix round
+        self.ok(self.home, "start", "slow", "--task", "fix", "--files", "slow.py")
+        jid = self.submit(self.wt("slow"), "--quest", "slow", "--", "true")
+        self.ok(self.home, "wait", jid, "--timeout", "60")
+        self.journal(self.wt("slow--fix"), "slow--fix", state=f"waiting on jobs {jid}")
+        self.assertIn("todo: resume slow's task fix", self.ok(self.home, "status").out)
+        self.mail_todo(0.0)
+        self.assertTrue([m for m in self.mails() if "resume slow's task fix" in m["text"]], self.mails())

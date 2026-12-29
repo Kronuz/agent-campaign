@@ -30,7 +30,7 @@ from .campaign import (
     waiter_outcomes,
 )
 from .ci import forget_ci
-from .core import FLIGHT, CampaignError, Json, atomic_write, plural, section, stamp_time
+from .core import FLIGHT, CampaignError, Json, atomic_write, git, plural, section, stamp_time
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
 from .jobs import quest_jobs
 from .journals import journal_text, state_of
@@ -42,6 +42,7 @@ from .reviews import (
     converge_item,
     converge_open,
     landing_gaps,
+    newest_read,
     required_probes,
     ruling_waits,
     task_gaps,
@@ -109,6 +110,24 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
     return any(after(j) for j in jobs)
 
 
+def under_review(c: Campaign, k: str, p: Json) -> bool:
+    """Whether a review of quest K is under way: K is in review and a lens it owes has no verdict at its
+    code yet (the newest round's Commit has another code tree than the branch head's, or no verdict)."""
+    if p["status"] != "review":
+        return False
+    repo = c.repo(p)
+    tree = code_tree(repo, rev(repo, p["branch"]))
+
+    def verdict_at(lens: str) -> bool:
+        r = newest_read(c, k, lens)
+        if not r or r["verdict"] not in ("APPROVE", "CHANGES", "REJECT") or not r["commit"]:
+            return False
+        sha = git(repo, "rev-parse", "--verify", "-q", f"{r['commit']}^{{commit}}", check=False).strip()
+        return bool(sha) and code_tree(repo, sha) == tree
+
+    return not all(verdict_at(lens) for lens in p["lenses"])
+
+
 STALE_DAYS = 7  # an owner park older than this is listed first, as waiting on the owner
 
 
@@ -172,7 +191,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if text := converge_open(c, k, jobs):
             if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
                 items.append(ruled(c, k, p, jobs))
-            elif p["status"] == "review":  # its architect or design review is under way
+            elif under_review(c, k, p):  # a lens it owes has no verdict at its code yet
                 why = text.partition(". Stop fixing")[0]
                 items.append(item("converge", k, f"{why}; review under way", f"campaign status {k}", mail=False))
             else:
@@ -234,8 +253,10 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
-    # a quest in review is its reviewer's: nothing to resume
-    items = [x for x in items if x["kind"] != "resume" or c.quests[x["quest"]]["status"] != "review"]
+    # a quest whose review is under way is its reviewer's: no resume of its own (its tasks' still are)
+    items = [
+        x for x in items if x["key"] != f"resume {x['quest']}" or not under_review(c, x["quest"], c.quests[x["quest"]])
+    ]
     shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
