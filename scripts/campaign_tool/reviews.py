@@ -433,7 +433,7 @@ def own_text(repo: Path, main: str, commit: str) -> str:
         return ""
     paths = [x for x in changed(repo, base, commit) if not is_meta(x)]
     text = git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", base, commit, "--", *paths) if paths else ""
-    body = [x for x in text.splitlines() if not x.startswith("index ")]  # blob ids name main's lines too
+    body = [x for x in text.splitlines() if not x.startswith(("index ", "@@"))]  # blob ids name main's lines too
     return hashlib.sha256("\n".join(body).encode()).hexdigest()
 
 
