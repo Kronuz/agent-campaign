@@ -444,6 +444,7 @@ def own_round(repo: Path | None, commit: str, mains: dict[str, str]) -> str:
         return commit
     try:
         main = mains.get(str(repo)) or mains.setdefault(str(repo), rev(repo, main_branch(repo)))
+        return commit
         return on_commits(("own_text", str(repo), main, commit), lambda: own_text(repo, main, commit))
     except CampaignError:  # the commit or main is gone: the head alone names the round
         return commit
