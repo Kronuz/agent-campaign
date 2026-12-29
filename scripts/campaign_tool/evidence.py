@@ -39,8 +39,6 @@ from .jobs import (
     attempt_dir,
     derived,
     fails_without_miss,
-    job_key,
-    key_links,
     load_job,
     resolve_job,
 )
@@ -70,6 +68,7 @@ from .reuse import (
     quest_globs,
     raced,
     shape,
+    standing,
     tested_docs,
 )
 from .state import branches, campaigns, gates
@@ -275,13 +274,9 @@ def reused_by(spec: Json, exact: bool = False) -> str:
     """The earlier job `submit` hands back for SPEC instead of queuing one (its test, the order of
     its `after` included), else "": the same code tree, or unless EXACT a passed twin."""
     spec = {"refs": {}, "env": {}, "after": [], "quest": "", **spec}
-    after = sorted(spec["after"])
-    for jid in key_links(job_key(spec)):
-        old = load_job(jobs_dir() / jid)
-        st = old["state"]
-        same = sorted(old["spec"].get("after", [])) == after
-        if same and st.get("state") in ("queued", "running", "done") and not st.get("slimmed") and not raced(old):
-            return str(old["id"])
+    found = standing(spec)
+    if found:
+        return str(found[0]["id"])
     twin = None if exact else job_at(spec, spec["commit"], merged=bool(spec["quest"]))
     ok = twin is not None and twin["state"].get("state") == "done" and not twin["state"].get("slimmed")
     return str(twin["id"]) if ok and twin is not None else ""
@@ -329,8 +324,9 @@ def still_holds(c: Campaign | None, job: Json) -> str:
     h = campaign_at(job["spec"].get("campaign") or "", c)
     if h is None:
         return ""
-    head = mutant_head(h, job["spec"])
-    return head if head and mutant_holds(job, [head], h.quests.get(job["spec"].get("quest", ""))) else ""
+    head, quest = mutant_head(h, job["spec"]), h.quests.get(job["spec"].get("quest", ""))
+    repo = h.repo(quest) if quest else None
+    return head if head and not mutant_reading(job, repo, [head], quest) else ""
 
 
 def job_ok_or_pending(jid: str) -> bool:
@@ -447,8 +443,12 @@ def criteria(c: Campaign, pid: str) -> dict[str, Json]:
     for cid, kind, line, wrapped in re.findall(shape, text, re.M):
         if not line.startswith("<"):  # the template's unfilled placeholder
             whole = " ".join(f"{line}{wrapped}".split())
-            found.setdefault(cid, {"text": line.strip(), "kind": kind or "job", "whole": whole})
+            tag = kind or next(iter(KIND_TAG.findall(CODE.sub("", whole))), "job")
+            found.setdefault(cid, {"text": line.strip(), "kind": tag, "whole": whole})
     return found
+
+
+KIND_TAG = re.compile(rf"\[({'|'.join(PROOF)})\]")  # a criterion's kind, read anywhere outside backticks
 
 
 CRITERIA_HEADING = "Acceptance criteria"
@@ -483,16 +483,17 @@ def proof(c: Campaign, p: Json, commits: list[str]) -> Callable[[str, str], list
     recorded = decisions(c)
 
     def check(kind: str, text: str) -> list[str]:
-        cited = list(dict.fromkeys(JOB_ID.findall(text)))
+        # a manual criterion's jobs are shown, never gated (`evidence` says so)
+        cited: list[str] = [] if kind == "manual" else list(dict.fromkeys(JOB_ID.findall(text)))
         why = [w for w in map(job, cited) if w]
-        for name in dict.fromkeys(CI_CITE.findall(text)):
-            state = ci_named(c, p, commits, name.strip())
+        if cited and not why and all(mutant_only(x) for x in cited) and not ci_cited(text):
+            why.append(f"{', '.join(cited)} fail without the fix: a job criterion also needs a run that passes")
+        for name in ci_cited(text) if kind != "manual" else []:
+            state = ci_named(c, p, commits, name)
             if state == "success":
                 cited.append(f"ci:{name}")
             else:
                 why.append(state)
-        for name in dict.fromkeys(x.rstrip(".") for x in BARE_CI.findall(CODE.sub("", text))):
-            why.append(f"ci:{name} is read only in backticks: cite it as `ci:{name}`")
         for path, quote in QUOTED.findall(text):
             if commits and not any(quoted(repo, k, path, quote) for k in commits):
                 why.append(f'"{quote[:60]}" is not in {path} at {commits[0][:12]}')
@@ -516,6 +517,20 @@ def proof(c: Campaign, p: Json, commits: list[str]) -> Callable[[str, str], list
 
 
 BARE_CI = re.compile(r"(?<![\w/])ci:([\w.+-]+)")  # a `ci:JOB` citation written without its backticks
+
+
+def ci_cited(text: str) -> list[str]:
+    """The CI jobs a row cites, `ci:JOB` or bare ci:JOB alike."""
+    bare = (x.rstrip(".") for x in BARE_CI.findall(CODE.sub("", text)))
+    return list(dict.fromkeys([*(x.strip() for x in CI_CITE.findall(text)), *bare]))
+
+
+def mutant_only(jid: str) -> bool:
+    """Whether job JID is a fails-without job: the half of a job criterion that shows the test fails."""
+    d = jobs_dir() / jid
+    return (d / "spec.json").exists() and bool(load_job(d)["spec"].get("fails_without"))
+
+
 CODE = re.compile(r"`[^`]*`")
 UNMET = re.compile(r"<|(pending|queued|running|failed|missing|open|todo|none)\b", re.I)
 QUOTE = re.compile(r'"[^"]+"')
@@ -553,9 +568,8 @@ def job_problem(repo: Path | None, commits: list[str], quest: Json | None = None
         views = [job] if repo is None else code_views(job, repo)
         if not views:
             return f"{jid} ran in {spec['repo']}, not the quest's repository"
-        if spec.get("fails_without"):  # through a ref, the ref's commit is the mutant
-            held = fails_without_met(job) and any(mutant_holds(v, commits, quest) for v in views)
-            return "" if held else stale_mutant(views[0], commits, quest)
+        if spec.get("fails_without"):
+            return mutant_reading(job, repo, commits, quest)
         for commit in commits:
             with contextlib.suppress(CampaignError, KeyError):
                 twin = twin_at(spec, repo, commit, (quest or {}).get("files"))
@@ -746,6 +760,18 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
     return lines + [x for x in named(moved) if x not in mutation]
 
 
+def mutant_reading(job: Json, repo: Path | None, commits: list[str], quest: Json | None = None) -> str:
+    """The one reading of a fails-without job at COMMITS of the quest's REPO: "" when it counts (it
+    failed without the fix and its mutation still holds), else why not. `evidence`'s rows, the land
+    gate's tagged rows and `job rerun`'s 'still holds' all ask it."""
+    views = [job] if repo is None else code_views(job, repo)  # through a ref, the ref's commit is the mutant
+    if not views:
+        return f"{job['id']} ran in {job['spec'].get('repo')}, not the quest's repository"
+    if fails_without_met(job) and any(mutant_holds(v, commits, quest) for v in views):
+        return ""
+    return stale_mutant(views[0], commits, quest)
+
+
 def mutant_holds(job: Json, commits: list[str], quest: Json | None = None) -> bool:
     """Whether a fails-without job's result holds at one of COMMITS (mutant_moved finds nothing)."""
     for k in commits:
@@ -785,9 +811,10 @@ def evidence(
             for cid in re.findall(r"\bA\d+\b", cells[0]):
                 if cid in rows:
                     why = check(wanted[cid]["kind"], " ".join(rest)) if met and check else []
-                    rows[cid].append(
-                        {"journal": name, "evidence": " | ".join(rest), "met": met and not why, "why": why}
-                    )
+                    shown = " | ".join(rest)
+                    if wanted[cid]["kind"] == "manual" and (jobs := list(dict.fromkeys(JOB_ID.findall(shown)))):
+                        shown += f" (jobs {', '.join(jobs)} shown, not gated: a [manual] criterion is read by hand)"
+                    rows[cid].append({"journal": name, "evidence": shown, "met": met and not why, "why": why})
     return rows
 
 
@@ -986,7 +1013,7 @@ def fails_without_why(j: Json) -> str:
 
 
 def tagged_row(
-    repo: Path, commits: list[str], entry: Json, named: Json | None = None, quest: Json | None = None
+    repo: Path, commits: list[str], entry: Json, named: Json | None = None, quest: Json | None = None, *, cid: str = ""
 ) -> Json:
     """A tagged criterion's evidence: a run of one of its tagged jobs, or the check its text names,
     that passed at one of COMMITS' code (across merges from main), and, when any is tagged, a
@@ -1009,10 +1036,12 @@ def tagged_row(
             why.append(f"{j['id']} raced: {raced(j)}")
         else:
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
-    views = {j["id"]: code_views(j, repo) or [j] for j in entry["fails"]}
-    fails = [i for i, v in views.items() if fails_without_met(v[0]) and any(mutant_holds(x, commits, quest) for x in v)]
+    readings = {j["id"]: mutant_reading(j, repo, commits, quest) for j in entry["fails"]}
+    fails = [i for i, w in readings.items() if not w]
     if entry["fails"] and not fails:
-        why += [stale_mutant(v[0], commits, quest) for v in views.values()]
+        why += list(readings.values())
+    if fails and not passed:
+        why.append(f"{', '.join(fails)} fail without the fix: no run tagged --for {cid or 'it'} passed here")
     text = ", ".join(passed) + (f"; fails without: {', '.join(fails)}" if fails else "")
     met = bool(passed) and (bool(fails) or not entry["fails"])
     return {"journal": "jobs", "evidence": text or "none passed", "met": met, "why": [] if met else why}
@@ -1083,7 +1112,7 @@ def criteria_evidence(
         ids = list(dict.fromkeys(jid for k in commits for jid in blocked.get(k, {})))
         why = list(dict.fromkeys(w for k in commits for w in blocked.get(k, {}).values()))
         found[x] = [*rows, {"journal": "jobs", "evidence": "", "met": False, "why": why, "failed": ids}]
-    for x, flight in cited_in_flight(journals, wanted).items():
+    for x, flight in cited_in_flight(journals, [x for x, w in wanted.items() if w["kind"] != "manual"]).items():
         found[x] = [flight, *({**r, "met": False} for r in found[x])]
     return {x: found[x] for x in wanted}
 
@@ -1129,14 +1158,28 @@ def evidence_at(
     )
     named = {x: named_check(c, p, w["whole"], commits) for x, w in wanted.items() if w["kind"] == "job"}
     ran = ci_row(c, p, commits, ci) if any(w["kind"] == "ci" for w in wanted.values()) else {}
+    cited, problem = citations(journals, [x for x in wanted if x in tags]), job_problem(repo, commits, p)
+    for x in (x for x in wanted if x in tags):
+        rows[x] = [
+            untagged_hint(tagged_row(repo, commits, tags[x], named.get(x), p, cid=x), x, tags[x], cited, problem)
+        ]
     return {
-        x: [tagged_row(repo, commits, tags[x], named.get(x), p)]
-        if x in tags
-        else [ran]
-        if w["kind"] == "ci"
-        else [n for n in [named.get(x)] if n] + rows[x]
+        x: rows[x] if x in tags else [ran] if w["kind"] == "ci" else [n for n in [named.get(x)] if n] + rows[x]
         for x, w in wanted.items()
     }
+
+
+def untagged_hint(
+    row: Json, cid: str, entry: Json, cited: dict[str, list[tuple[str, str]]], problem: Callable[[str], str]
+) -> Json:
+    """A tagged criterion's ROW, unmet, with a gap line first for each job its journal rows cite that
+    passes here (PROBLEM finds nothing) but is not tagged for it: tagged jobs decide it."""
+    if row["met"]:
+        return row
+    mine = {j["id"] for j in [*entry["ran"], *entry["fails"]]}
+    loose = [jid for jid in dict.fromkeys(j for _, j in cited.get(cid, [])) if jid not in mine and not problem(jid)]
+    hints = [f"{jid} passes here but is not tagged --for {cid}: tag it (resubmit it with --for {cid})" for jid in loose]
+    return {**row, "why": [*hints, *row["why"]]} if hints else row
 
 
 def unmet_why(rows: dict[str, list[Json]], unproven: Collection[str]) -> str:
@@ -1159,10 +1202,12 @@ def evidence_table(rows: dict[str, list[Json]]) -> list[str]:
     return out
 
 
-def criteria_for(c: Campaign, pid: str, given: str) -> list[str]:
-    """--for IDS, checked against the quest file: a job proves only job criteria."""
+def criteria_for(c: Campaign, pid: str, given: str | Sequence[str] | None) -> list[str]:
+    """--for IDS, checked against the quest file: a job proves only job criteria. A repeated --for
+    (a list) appends, each one comma-separated."""
     wanted = criteria(c, pid)
-    ids = csv(given)
+    given = ",".join([given] if isinstance(given, str) else given or [])
+    ids = list(dict.fromkeys(csv(given)))
     if ids and not wanted and (why := unparsed_criteria(c, pid)):
         die(f"--for {given}: {why}")
     for cid in ids:
