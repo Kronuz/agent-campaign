@@ -517,6 +517,7 @@ class Scheduling(CampaignCase):
         reason (the rerun, or the identical submit, that replaces it, when the worker sees it first);
         one a kept pending job (here one with no quest) waits on is kept."""
         wt = self.started("fix", files="app.py")
+        self.commit(wt, {"app.py": "print(0)\n"})  # the quest's own code: its jobs are not at main's
         go = self.root / "go"
         hold = f"while [ ! -e {go} ]; do sleep 0.1; done"
         gate = self.submit(wt, "--quest", "fix", "--", hold)

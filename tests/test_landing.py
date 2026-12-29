@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 
 from harness import CampaignCase
@@ -358,7 +359,8 @@ class DirectPath(CampaignCase):
     def test_slow_ci_workflows_can_be_named_non_gating(self) -> None:
         self.assertEqual(
             self.ok(self.home, "config").out,
-            "ci=\nci_later=\nsuite=python3 app.py\npeers=\noutbox=\ndisk_warn=100\ntested_docs=\npin_check=\nenv=\n",
+            "ci=\nci_later=\nsuite=python3 app.py\npeers=\noutbox=\ndisk_warn=100\ntested_docs=\npin_check=\nenv=\n"
+            + ("" if self.records == self.home else f"code={os.path.relpath(self.home, self.records)}\n"),
         )
         self.ok(self.home, "config", "ci=github", "ci_later=macos")
         self.assertEqual(self.ok(self.home, "config", "ci", "ci_later").out, "github\nmacos\n")
@@ -495,7 +497,7 @@ class Integration(CampaignCase):
         out = self.ok(self.home, "pin", "--push").out  # its newest code commit, past the config commit
         self.assertIn(f"pin bump {bumped[:12]}: recorded, pin check", out)
         (record,) = self.state()["pins"]
-        self.assertEqual((record["commit"], record["repo"]), (bumped, "."))
+        self.assertEqual((record["commit"], record["repo"]), (bumped, os.path.relpath(self.home, self.records)))
         self.assertEqual(
             self.git(self.root, "--git-dir", str(remote), "rev-parse", "main"), self.git(self.home, "rev-parse", "main")
         )

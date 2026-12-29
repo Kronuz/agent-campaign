@@ -526,6 +526,7 @@ class Evidence(CampaignCase):
         command or environment changed; another label for the criterion is not replaced, but the head
         moved past its code; a running job finishes."""
         wt = self.started("fix", files="app.py")
+        self.commit(wt, {"app.py": "print(0)\n"})  # the quest's own code: its jobs are not at main's
         brief = self.home / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
         self.git(self.home, "commit", "-qam", "criteria")

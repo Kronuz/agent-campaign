@@ -173,7 +173,7 @@ class ReviewBinding(CampaignCase):
         self.ok(self.home, "accept", "feat", "correctness")  # commits the review with its acceptance
         self.assertEqual(self.git(self.home, "status", "--porcelain", "--", str(review)), "")
         accepted = self.quest("feat")["accepted"]["correctness"]["review"]
-        self.assertEqual(accepted, self.git(self.home, "rev-parse", f"HEAD:{review.relative_to(self.home)}"))
+        self.assertEqual(accepted, self.git(self.records, "rev-parse", f"HEAD:{review.relative_to(self.home)}"))
         review.write_text(
             review.read_text().replace("Verdict: APPROVE", "Verdict: CHANGES")
             + "| C1 | yes | defect | leak | p | f |\n"
@@ -566,7 +566,7 @@ class ReviewAfterEvidence(CampaignCase):
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):  # status, not a to-do: it mails no one
             self.assertFalse(tool.todo.mail_todo(tool.find_campaign(self.home), tool.all_jobs(), 0.0, "w"))
-        self.assertEqual(list((self.home / ".git" / "campaign-mail").rglob("msg-*.json")), [])
+        self.assertEqual(list((self.records_git(self.home) / "campaign-mail").rglob("msg-*.json")), [])
         r = self.run_cli(self.home, "wait", "--commits", "--timeout", "2")  # the lead's wait
         self.assertIn("woken by: timeout after 2s (no new to-do)", r.out, f"nor wakes the lead:\n{r.text}")
         self.go.touch()
@@ -586,7 +586,7 @@ class ReviewAfterEvidence(CampaignCase):
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):  # advice, not a to-do: it mails no one
             self.assertFalse(tool.todo.mail_todo(tool.find_campaign(self.home), tool.all_jobs(), 0.0, "w"))
-        self.assertEqual(list((self.home / ".git" / "campaign-mail").rglob("msg-*.json")), [])
+        self.assertEqual(list((self.records_git(self.home) / "campaign-mail").rglob("msg-*.json")), [])
         r = self.run_cli(self.home, "wait", "--commits", "--timeout", "2")  # the lead's wait
         self.assertIn("woken by: timeout after 2s (no new to-do)", r.out, f"nor wakes the lead:\n{r.text}")
         self.go.touch()

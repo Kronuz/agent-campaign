@@ -77,8 +77,8 @@ class Campaign:
 
     @functools.cached_property
     def ident(self) -> str:
-        """How jobs and wait records name this campaign: its directory."""
-        return str(self.home / self.meta)
+        """How jobs and wait records name this campaign: its directory, or where it was before it moved."""
+        return self.state.get("ident") or str(self.home / self.meta)
 
     @property
     def quests(self) -> dict[str, Json]:
@@ -95,6 +95,19 @@ class Campaign:
 
     def repo(self, p: Json) -> Path:
         return resolved(self.home / p["repo"])
+
+    def code(self) -> Path:
+        """The default repository: `new`'s --repo, and the one the unsuffixed suite and pin_check name."""
+        return resolved(self.home / (self.state.get("code") or "."))
+
+    def lead_places(self) -> list[Path]:
+        """Where the lead works, resolved: the home, and the code's main checkout once `campaign
+        migrate` moved the records off it (both write)."""
+        return [p.resolve() for p in (self.home, *([self.code()] if self.state.get("migrated") else []))]
+
+    def lead_place(self, path: Path) -> bool:
+        """Whether PATH is in one of the lead's places."""
+        return any(path.resolve().is_relative_to(p) for p in self.lead_places())
 
     def met(self, dep: str) -> bool:
         """The dependency holds nothing back: its quest (through drops) landed, or was dropped with
@@ -542,7 +555,7 @@ def sidebar(c: Campaign) -> None:
     surface = os.environ.get("CMUX_SURFACE_ID", "")
     if not workspace or not surface or surface != recorded_lead(c.name):
         return  # only the recorded lead draws, as only it names its workspace (`set_workspace_title`)
-    if not Path.cwd().resolve().is_relative_to(c.home.resolve()):
+    if not c.lead_place(Path.cwd()):
         return  # drawn only from its home: a message to another campaign leaves that sidebar alone
     o = overview(c)
     counts, m = o["counts"], o["milestone"]
