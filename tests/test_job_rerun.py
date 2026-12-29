@@ -10,6 +10,7 @@ import unittest
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 from harness import QUIET, CampaignCase
+from test_slot_stamp import stub_ninja
 
 RERUN = re.compile(r"^(\S+)(?: \(reused\))?: (\S+) at ", re.M)  # "NEW: OLD at <commit>"
 
@@ -75,7 +76,8 @@ class RerunChain(CampaignCase):
         """Detent msg-714: the build reran since its dependent failed; the dependent's rerun runs after
         that newest run, whose outputs the slot holds, not after the original."""
         hold, flaky = self.root / "hold", self.root / "flaky"
-        build = f"while [ -e {hold} ]; do sleep 0.1; done; mkdir -p build && echo x > build/out"
+        stub_ninja(self.root / "bin")  # a build tool: its dry run says when `build` is complete
+        build = f"while [ -e {hold} ]; do sleep 0.1; done; mkdir -p build && echo x > build/out && ninja -C build"
         built = self.submit(self.home, "--slot", "s", "--", build)
         test = self.submit(
             self.home,

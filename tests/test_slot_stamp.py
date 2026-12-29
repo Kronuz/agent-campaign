@@ -30,6 +30,13 @@ NINJA = (
 )
 
 
+def stub_ninja(bin: Path) -> None:
+    """The stub ninja above and the check it copies, installed in BIN."""
+    for name, text in (("ninja", NINJA), ("check", CHECK)):
+        (bin / name).write_text(text)
+        (bin / name).chmod(0o755)
+
+
 # a write into `build` reached through a variable: its text names no build directory
 HIDDEN = 'd=bui; echo "$JOB_ID" >> "${d}ld/w"'
 
@@ -272,11 +279,7 @@ class Stamp(CampaignCase):
 
     def setUp(self) -> None:
         super().setUp()
-        ninja = self.root / "bin" / "ninja"
-        ninja.write_text(NINJA)
-        ninja.chmod(0o755)
-        (ninja.parent / "check").write_text(CHECK)
-        (ninja.parent / "check").chmod(0o755)
+        stub_ninja(self.root / "bin")
         self.c = self.git(self.home, "rev-parse", "HEAD")
         self.docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
         self.c2 = self.commit(self.home, {"app.py": "print(2)\n"}, "the mutant")
