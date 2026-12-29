@@ -112,7 +112,7 @@ def cmd_init(a: argparse.Namespace) -> int:
 
 CONFIG = ("ci", "ci_later", "suite", "peers", "outbox", "disk_warn", "tested_docs", "pin_check", "env")
 BUDGETS = ("round_budget", "evidence_budget")
-READABLE = (*CONFIG, *BUDGETS, "prs", "release")  # prs and release show in the listing only while set
+READABLE = (*CONFIG, *BUDGETS, "prs", "release", "code")  # these three show in the listing only while set
 
 
 def cmd_config(a: argparse.Namespace) -> int:
@@ -135,7 +135,7 @@ def cmd_config(a: argparse.Namespace) -> int:
                     c.state["ci_later"] = csv(value)
                 elif key == "peers" and sep and all(re.fullmatch(r"[\w.-]+=\S+", x) for x in csv(value)):
                     c.state["peers"] = csv(value)
-                elif key in ("outbox", "suite", "pin_check") and sep:
+                elif key in ("outbox", "suite", "pin_check", "code") and sep:
                     c.state[key] = value
                 elif key.startswith("suite.") and NAME_RE.fullmatch(key[6:]) and sep:
                     c.state.setdefault("suites", {})[key[6:]] = value
@@ -183,7 +183,7 @@ def cmd_config(a: argparse.Namespace) -> int:
             c.save("campaign: config " + " ".join(a.assignments))
     suites = {f"suite.{k}": v for k, v in c.state.get("suites", {}).items()}
     suites |= {f"pin_check.{k}": v for k, v in c.state.get("pin_checks", {}).items()}
-    shown = [k for k in ("prs", "release") if c.state.get(k)]
+    shown = [k for k in ("prs", "release", "code") if c.state.get(k)]
     for key in keys or [*CONFIG, *suites, *shown]:
         value = suites.get(key) or c.state.get(key, DISK_WARN_GB if key == "disk_warn" else "") or ""
         text = ",".join(value) if isinstance(value, list) else f"{value:g}" if isinstance(value, float) else str(value)
@@ -197,6 +197,7 @@ def cmd_new(a: argparse.Namespace) -> int:
             die(f"{a.id} exists")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.id) or "--" in a.id:
             die(f"quest id {a.id!r}: use lowercase letters, digits and single dashes")
+        a.repo = a.repo or c.state.get("code") or "."
         repo = (c.home / a.repo).resolve()
         if not git_ok(repo, "rev-parse", "--git-dir"):
             die(f"{repo} is not a git repository")
@@ -208,10 +209,10 @@ def cmd_new(a: argparse.Namespace) -> int:
         moved = [x["name"] for x in checks if x.get("later")]
         checks += [parse_check(x, later=True) for x in a.later]
         if not gates({"checks": checks}):
-            home = same_repo(repo, c.home)
-            suite = c.state.get("suite") if home else c.state.get("suites", {}).get(repo.name)
+            own = same_repo(repo, c.code())
+            suite = c.state.get("suite") if own else c.state.get("suites", {}).get(repo.name)
             if not suite:
-                key = "suite" if home else f"suite.{repo.name}"
+                key = "suite" if own else f"suite.{repo.name}"
                 die(f"no gate: --check NAME=CMD, or `campaign config {key}=CMD` (the native build plus tests)")
             checks.insert(0, parse_check(f"suite={suite}"))
         if local := ci_owned(checks, repo):
@@ -702,6 +703,10 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"unknown lens {a.lens}")
         if not p.get("branch"):
             die(f"{a.id} has no branch")
+        if a.fix_scope and a.commit:
+            die(
+                "--fix-scope accepts the branch head, the commit land reads: drop --commit, or have the reviewer review the fix"
+            )
         repo = c.repo(p)
         commit = rev(repo, a.commit or p["branch"])
         main_head = rev(repo, main_branch(repo))
@@ -715,6 +720,10 @@ def cmd_accept(a: argparse.Namespace) -> int:
         data = path.read_bytes()  # parsed and identified from one read
         r = read_review(data.decode(errors="replace"))
         blocking = [f["id"] for f in r["findings"] if f["blocking"]]
+        if r.get("why") and r["verdict"] != "APPROVE":  # an `APPROVE pending J` whose jobs have not all passed
+            die(
+                f"{rel}: the verdict is {r['verdict']!r} ({r['why']}): an APPROVE pending is accepted once its jobs pass"
+            )
         if r["verdict"] not in ("APPROVE", "CHANGES", "REJECT"):
             die(
                 f"{rel}: the verdict is {r['verdict'] or 'missing'!r}, not one of APPROVE, CHANGES, REJECT; a "

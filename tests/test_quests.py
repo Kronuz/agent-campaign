@@ -26,7 +26,7 @@ class Quests(CampaignCase):
             stdout=subprocess.PIPE,
             text=True,
         )
-        seen = self.home / ".git" / "campaign-seen.json"  # the first wait records where it starts
+        seen = self.records_git(self.home) / "campaign-seen.json"  # the first wait records where it starts
         deadline = time.time() + 60  # ends a hung test only
         while not seen.exists() and waiting.poll() is None and time.time() < deadline:
             time.sleep(0.05)
@@ -80,7 +80,7 @@ class Quests(CampaignCase):
         out = io.StringIO()
         env = {**self.env, "CAMPAIGN_WAIT_TICK": "3600"}  # a missed event would sleep the whole tick
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tool.wait, "todo", todo):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
 
             def wait() -> None:
                 with contextlib.redirect_stdout(out):

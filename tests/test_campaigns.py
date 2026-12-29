@@ -259,13 +259,13 @@ class Campaigns(CampaignCase):
         self.fails(self.home, "set", "hello", "status=dropped", "reason=r", match="other:transport wait on hello")
         dropped = self.ok(self.home, "set", "hello", "status=dropped", "reason=folded into lane", "into=lane").out
         self.assertIn("told other's lead: transport wait on hello", dropped)
-        mail = (self.other / ".git" / "campaign-mail" / "other" / "@" / "msg-1.json").read_text()
+        mail = (self.records_git(self.other) / "campaign-mail" / "other" / "@" / "msg-1.json").read_text()
         self.assertIn("demo:hello was dropped (folded into lane): your transport wait on it; it folds into lane", mail)
         status = self.ok(self.other, "status").out
         self.assertIn("launchable now: none\n  most waited on: demo:lane (1 waiting)\n", status)
         self.fails(self.home, "set", "lane", "status=dropped", "reason=gone", match="other:transport wait on lane")
         self.ok(self.home, "set", "lane", "status=dropped", "reason=gone", "into=none")
-        mail = (self.other / ".git" / "campaign-mail" / "other" / "@" / "msg-2.json").read_text()
+        mail = (self.records_git(self.other) / "campaign-mail" / "other" / "@" / "msg-2.json").read_text()
         self.assertIn("it has no successor, so they no longer wait on it", mail)
         self.assertNotIn("transport", self.ok(self.home, "check").out)
         self.assertIn("launchable now: transport\n", self.ok(self.other, "status").out, "released, not blocked")
@@ -326,8 +326,8 @@ class Campaigns(CampaignCase):
         job = self.submit(api, "--quest", "api", "--", "true")
         self.ok(api, "wait", job)
         self.assertIn(job, self.ok(api, "job", "list").out)
-        journal = self.root / "app-wt" / "demo" / "api"  # a library quest keeps its journal in the home
-        self.assertEqual(self.ok(self.home, "get", "api", "journal").out, "../app-wt/demo/api\n")
+        journal = self.journal_of("api").parents[3]  # a library quest keeps its journal in the home
+        self.assertEqual(self.ok(self.home, "get", "api", "journal").out, f"{os.path.relpath(journal, self.records)}\n")
         self.assertEqual(sorted(x.name for x in journal.iterdir() if x.name != ".git"), [".campaign"])
         self.assertIn(job, self.ok(journal, "job", "list").out)  # the journal's worktree finds the campaign too
         self.commit(api, {"lib.py": "X = 2\n", ".campaign/demo/journal/api.md": "in the library\n"})
@@ -340,7 +340,7 @@ class Campaigns(CampaignCase):
         self.landed_from(self.home, "api")
         self.assertEqual([m["id"] for m in self.quest("api")["messages"]], ["msg-1", "msg-2"])
         self.assertEqual(self.git(self.lib, "ls-tree", "-r", "--name-only", "main", "--", ".campaign"), "")
-        self.assertIn("both pass now", self.git(self.home, "show", "main:.campaign/demo/journal/api.md"))
+        self.assertIn("both pass now", self.git(self.records, "show", "main:.campaign/demo/journal/api.md"))
         self.assertFalse(journal.exists(), "the journal's worktree outlived the landing")
         self.assertEqual(self.git(self.home, "branch", "--list", "quest/demo/api"), "")
 
@@ -580,7 +580,7 @@ class LeadClaim(CampaignCase):
         )
 
     def announced(self, nid: str) -> Any:
-        return json.loads((self.home / ".git" / "campaign-mail" / "demo" / "@" / f"{nid}.json").read_text())
+        return json.loads((self.records_git(self.home) / "campaign-mail" / "demo" / "@" / f"{nid}.json").read_text())
 
     def test_a_session_looking_in_leaves_a_live_lead_and_its_title(self) -> None:
         self.live("lead", "site-core")

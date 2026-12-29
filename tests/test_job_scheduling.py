@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import statistics
@@ -517,6 +518,7 @@ class Scheduling(CampaignCase):
         reason (the rerun, or the identical submit, that replaces it, when the worker sees it first);
         one a kept pending job (here one with no quest) waits on is kept."""
         wt = self.started("fix", files="app.py")
+        self.commit(wt, {"app.py": "print(0)\n"})  # the quest's own code: its jobs are not at main's
         go = self.root / "go"
         hold = f"while [ ! -e {go} ]; do sleep 0.1; done"
         gate = self.submit(wt, "--quest", "fix", "--", hold)
@@ -541,19 +543,21 @@ class Scheduling(CampaignCase):
         go.touch()
         self.ok(self.home, "wait", "--quest", "fix", "--timeout", "60")
 
-    def test_a_rerun_drops_a_predecessor_that_ended_unpassed(self) -> None:
-        """A job skipped because the job it ran after failed runs when rerun alone."""
+    def test_a_rerun_requeues_a_predecessor_that_ended_unpassed(self) -> None:
+        """A job skipped because the job it ran after failed reruns after that job's own rerun."""
         wt = self.started("fix", files="app.py")
-        bad = self.submit(wt, "--quest", "fix", "--", "exit 3")
+        bad = self.submit(wt, "--quest", "fix", "--", "python3 app.py | grep -q 2")
         after = self.submit(wt, "--quest", "fix", "--after", bad, "--", "python3 app.py")
         self.run_cli(self.home, "wait", bad, after, "--timeout", "60")
-        self.assertEqual(self.job(after)["state"], "skipped")
+        self.assertEqual([self.job(x)["state"] for x in (bad, after)], ["failed", "skipped"])
         self.commit(wt, {"app.py": "print(2)\n"})
         out = self.ok(self.home, "job", "rerun", after).out
-        self.assertIn(f"no longer after {bad}, which ended failed", out)
-        new = out.splitlines()[-1].split(":")[0].split()[0]
-        self.ok(self.home, "wait", new, "--timeout", "60")
-        self.assertEqual(self.job(new)["state"], "done")
+        self.assertIn(f"rerunning {bad} too, which {after} runs after: it ended failed", out)
+        new = {old: new for new, old in re.findall(r"^(\S+)(?: \(reused\))?: (\S+) at ", out, re.M)}
+        self.assertEqual(set(new), {bad, after})
+        self.assertEqual(json.loads((self.root / "jobs" / new[after] / "spec.json").read_text())["after"], [new[bad]])
+        self.ok(self.home, "wait", new[after], "--timeout", "60")
+        self.assertEqual([self.job(new[x])["state"] for x in (bad, after)], ["done", "done"])
 
     def test_a_job_at_a_sibling_commit_keeps_its_queued_instance(self) -> None:
         """Mutants off one base are not newer code: only a job at a descendant supersedes one."""

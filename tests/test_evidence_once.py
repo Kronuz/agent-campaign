@@ -511,7 +511,14 @@ class Hold(CampaignCase):
         script = self.root / "readers.py"
         script.write_text(READERS)
         run = subprocess.run(
-            [sys.executable, str(script), str(CAMPAIGN.parent), str(wt), tagged, str(corpus)],
+            [
+                sys.executable,
+                str(script),
+                str(CAMPAIGN.parent),
+                str(self.records_of(wt, ".campaign")),
+                tagged,
+                str(corpus),
+            ],
             cwd=self.home,
             env=self.env,
             capture_output=True,

@@ -25,6 +25,7 @@ from .jobs import INPUTS_HELP
 from .land import cmd_clean, cmd_land, cmd_pin, cmd_task_merge
 from .leads import note_lead
 from .map import cmd_map
+from .migrate import cmd_migrate
 from .mirrors import git_mirrored
 from .prs import cmd_pr, sync_after
 from .quests import cmd_accept, cmd_config, cmd_converge, cmd_get, cmd_init, cmd_new, cmd_set, cmd_start
@@ -85,8 +86,8 @@ def parser() -> argparse.ArgumentParser:
         "With no argument, prints the settings as key=value lines; with KEYs, their values; with KEY=VALUE, sets "
         "them (in the home's main checkout). ci=github makes landing wait for green GitHub CI but its "
         "ci_later=WORKFLOW,... workflows. prs=github gives each quest in a repository with a GitHub origin one "
-        "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the home's) and suite.REPO=CMD (another repository's, by "
-        "directory name), its build plus tests, gate a quest `new` gives no check; pin_check=CMD and pin_check.REPO=CMD are the pin checks `campaign pin` runs (empty clears). peers=NAME=URL,... names "
+        "draft PR, which `land` merges (`campaign help pr`); off by default. suite=CMD (the default repository's: code=, else the home) and suite.REPO=CMD (another repository's, by "
+        "directory name), its build plus tests, gate a quest `new` gives no check; code=PATH (a records home's code repository) is `new`'s default --repo; pin_check=CMD and pin_check.REPO=CMD are the pin checks `campaign pin` runs (empty clears). peers=NAME=URL,... names "
         "other machines' campaigns and their outbox repositories; outbox=REMOTE is where this one pushes "
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
         "release=MILESTONE,... names the release: `status` leads with it, a quest in flight with commits when it is "
@@ -97,6 +98,20 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_config)
 
     p = command(
+        "migrate",
+        "move a campaign's records off its code repository's main, with their history",
+        "Run in the code repository's main checkout. Copies the history of .campaign/NAME/ on main into a sibling "
+        "records repository (default ../REPO-campaign), points the campaign there, then commits the removal of "
+        ".campaign/NAME/ on main: one commit. Rerun, it resumes where it stopped, or does nothing once done. It never "
+        "pushes. In-flight quests keep working: their journals move to ../REPO-campaign-wt/. --undo puts the records back on main. "
+        "See references/host.md, Where the records live.",
+    )
+    p.add_argument("--to", metavar="DIR", help="the records repository, beside the code (default ../REPO-campaign)")
+    p.add_argument("--dry-run", action="store_true", help="print the next step, or what refuses it, and change nothing")
+    p.add_argument("--undo", action="store_true", help="put the records back on main and point the campaign there")
+    p.set_defaults(fn=cmd_migrate)
+
+    p = command(
         "new",
         "plan a quest",
         "Records a quest, writing .campaign/NAME/quests/ID.md. Its gate: its repository's suite, or --check; "
@@ -105,7 +120,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("id", metavar="ID", help="the quest's id: lowercase letters, digits and single dashes")
     p.add_argument("--title", required=True, help="what it delivers, in a few words")
     p.add_argument("--risk", choices=RISKS, default="normal", help="sets the reviews it needs (default normal)")
-    p.add_argument("--repo", default=".", metavar="PATH", help="its repository, relative to the home checkout")
+    p.add_argument(
+        "--repo", metavar="PATH", help="its repository, relative to the home (default: config code, else the home)"
+    )
     p.add_argument("--needs", metavar="IDS", help="quests that must land before it starts")
     p.add_argument(
         "--after", metavar="IDS", help="quests that must land before it lands (NAME:ID for another campaign's)"
@@ -450,7 +467,7 @@ def parser() -> argparse.ArgumentParser:
         "record a version-pin bump the lead committed on main",
         "Records a commit on main that changes only version strings (tags, release numbers, commit ids) in "
         "existing lines: the lead's lane for dependency pins, outside any quest. It runs the repository's own "
-        "pin check at the commit (`config pin_check` for the home, `pin_check.REPO` for another; it must build "
+        "pin check at the commit (`config pin_check` for the default repository, `pin_check.REPO` for another; it must build "
         'and test what consumes the pin) and refuses on a failure. A repository with none records "no pin check '
         'for REPO", and --push refuses there. CI gates it after --push.',
     )
