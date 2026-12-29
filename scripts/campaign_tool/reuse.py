@@ -22,6 +22,7 @@ from typing import Any
 
 from .core import (
     HEAVY,
+    CampaignError,
     Json,
     die,
     fingerprint,
@@ -315,12 +316,23 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     write_json(d / "state.json", {"state": "queued", "attempt": 1})
     if key:
         link.parent.mkdir(exist_ok=True)
+        link = link.with_name(f"{link.name}-{jid}") if kept_link(link) else link  # a passed job keeps KEY
         tmp = link.with_name(f".{key}.{os.getpid()}")
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
         tmp.symlink_to(jid)
         os.replace(tmp, link)
     return jid, False
+
+
+def kept_link(link: Path) -> bool:
+    """Whether LINK names a passed job, which no newer twin (forced or cancelled) replaces: the twin
+    files under KEY-<its id>, which `key_links` lists after KEY, so `job_with_key` finds the pass."""
+    if not link.is_symlink():
+        return False
+    with contextlib.suppress(CampaignError, OSError, ValueError):
+        return load_job(link.parent.parent / os.readlink(link))["state"].get("state") == "done"
+    return False
 
 
 def handed(old: Json, spec: Json) -> str:

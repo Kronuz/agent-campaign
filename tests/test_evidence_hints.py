@@ -75,10 +75,12 @@ class EvidenceHints(CampaignCase):
         self.assertNotIn("campaign job rerun", self.ok(self.home, "brief", "fix").out)
         self.ok(self.home, "land", "fix")  # the run at main still holds: the code it lacks is the fix
 
-    def test_a_bare_ci_citation_names_the_backtick_form(self) -> None:
+    def test_a_bare_ci_citation_counts_like_a_backticked_one(self) -> None:
+        self.ok(self.home, "config", "ci=github")
         wt = self.started("fix", files="app.py")
         self.criterion("fix", "- A1 CI builds it: the build job")
         self.commit(wt, {"app.py": "print(2)\n", ".campaign/demo/journal/fix.md": "## Evidence\n\n| A1 | ci:build |\n"})
+        self.ci({self.git(wt, "rev-parse", "HEAD"): "success"})
         out = self.ok(self.home, "brief", "fix").out
-        self.assertIn("ci:build is read only in backticks: cite it as `ci:build`", out)
-        self.fails(self.home, "land", "fix", match="criteria without evidence")
+        self.assertNotIn("read only in backticks", out)
+        self.assertIn("A1  met", self.ok(self.home, "status", "fix").out)

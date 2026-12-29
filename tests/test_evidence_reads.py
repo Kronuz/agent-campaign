@@ -120,3 +120,16 @@ class EvidenceReads(CampaignCase):
         self.fails(wt, "job", "submit", "--quest", "fix", "--for", "A2", "--", "true", match="[artifact] criterion")
         self.round_ended(wt, "fix")
         self.assertIn("suite is ci:build: CI on the pushed branch runs it", self.ok(self.home, "verify", "fix").out)
+
+    def test_a5_a_passed_check_survives_a_forced_and_a_cancelled_twin(self) -> None:
+        wt = self.started("fix", files="app.py", check="unit=sleep 3 && python3 app.py")
+        self.commit(wt, {"app.py": "print(2)\n"})
+        self.verified("fix")
+        self.ok(self.home, "verify", "fix", "--force")
+        self.ok(self.home, "wait", "--quest", "fix", "--timeout", "90", timeout=120)
+        cancelled = self.ok(self.home, "verify", "fix", "--force").out.split("unit: ")[1].split()[0]
+        self.ok(self.home, "job", "cancel", cancelled)
+        self.assertNotIn("check unit is not green", self.ok(self.home, "brief", "fix").out)
+        jobs = len(list((self.root / "jobs").glob("2*")))
+        self.assertIn("(reused)", self.ok(self.home, "verify", "fix").out)
+        self.assertEqual(len(list((self.root / "jobs").glob("2*"))), jobs, "verify queued a third suite")
