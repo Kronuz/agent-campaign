@@ -604,7 +604,7 @@ class ReviewAfterEvidence(CampaignCase):
         self.write((self.head(), f"APPROVE pending {blocker} {met}", (), "Nothing."))
         out = self.ok(self.home, "status", "feat").out
         self.assertIn(f"verdict APPROVE pending (on {blocker}): APPROVE once they pass", out)
-        self.fails(self.home, "accept", "feat", "correctness", match="the verdict is 'pending'")
+        self.fails(self.home, "accept", "feat", "correctness", match=f"the verdict is 'pending' (on {blocker})")
         self.go.touch()
         self.ok(self.home, "wait", blocker, "--timeout", "60")
         self.assertIn("approved; `campaign accept feat correctness`", self.ok(self.home, "status", "feat").out)
