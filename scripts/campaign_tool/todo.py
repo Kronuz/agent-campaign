@@ -30,18 +30,19 @@ from .campaign import (
     waiter_outcomes,
 )
 from .ci import forget_ci
-from .core import FLIGHT, CampaignError, Json, atomic_write, plural, section, stamp_time
+from .core import FLIGHT, CampaignError, Json, atomic_write, git, plural, section, stamp_time
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
 from .jobs import quest_jobs
 from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
-from .repo import ancestor, frozen, has_ref, rev, same_repo
+from .repo import ancestor, code_tree, frozen, has_ref, rev, same_repo
 from .reviews import (
     RULING_WAITS,
     converge_item,
     converge_open,
     landing_gaps,
+    newest_read,
     required_probes,
     ruling_waits,
     task_gaps,
@@ -109,6 +110,24 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
     return any(after(j) for j in jobs)
 
 
+def under_review(c: Campaign, k: str, p: Json) -> bool:
+    """Whether a review of quest K is under way: K is in review and a lens it owes has no verdict at its
+    code yet (the newest round's Commit has another code tree than the branch head's, or no verdict)."""
+    if p["status"] != "review":
+        return False
+    repo = c.repo(p)
+    tree = code_tree(repo, rev(repo, p["branch"]))
+
+    def verdict_at(lens: str) -> bool:
+        r = newest_read(c, k, lens)
+        if not r or r["verdict"] not in ("APPROVE", "CHANGES", "REJECT") or not r["commit"]:
+            return False
+        sha = git(repo, "rev-parse", "--verify", "-q", f"{r['commit']}^{{commit}}", check=False).strip()
+        return bool(sha) and code_tree(repo, sha) == tree
+
+    return not all(verdict_at(lens) for lens in p["lenses"])
+
+
 STALE_DAYS = 7  # an owner park older than this is listed first, as waiting on the owner
 
 
@@ -172,6 +191,9 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
         if text := converge_open(c, k, jobs):
             if ruling_waits(c, k) and not converge_item(c, k, jobs, ruling=False)[0]:  # the lead ruled
                 items.append(ruled(c, k, p, jobs))
+            elif under_review(c, k, p):  # a lens it owes has no verdict at its code yet
+                why = text.partition(". Stop fixing")[0]
+                items.append(item("converge", k, f"{why}; review under way", f"campaign status {k}", mail=False))
             else:
                 items.append(item("converge", k, text, f"campaign converge {k} --ruling TEXT"))
             continue
@@ -231,6 +253,10 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 "exploration batch (references/assignments/exploration.md), or --priority -1 work"
             )
             items.append(item("slots", "", text, "campaign new ID --title T --hunt WORDS", "slots", mail=False))
+    # a quest whose review is under way is its reviewer's: no resume of its own (its tasks' still are)
+    items = [
+        x for x in items if x["key"] != f"resume {x['quest']}" or not under_review(c, x["quest"], c.quests[x["quest"]])
+    ]
     shut = closed(c, jobs)
     closing = [x for x in items if x["key"] in shut]
     items = [x for x in items if x["key"] not in shut]
@@ -242,16 +268,18 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
 
 
 def stamp(c: Campaign, pid: str, jobs: list[Json]) -> str:
-    """Where quest PID stands: its status and its branches' heads (its own and its tasks', in its
-    repository and in the home, where its journal is), then a tab before each of its waiters' failures
-    (`failures`); "" before it starts. A closed item stays closed while the status and heads hold and
-    no new failure shows (`closed`)."""
+    """Where quest PID stands: its status, then each of its branches' (its own and its tasks') committed
+    journal State and code tree (`code_tree`: without .campaign/), then a tab before each of its
+    waiters' failures (`failures`); "" before it starts. A closed item stays closed while these hold
+    and no new failure shows (`closed`): a journal edit that keeps its State, or a branch move that
+    keeps its code, moves nothing."""
     p = c.quests.get(pid)
     if p is None or not branches(c, pid):  # a quest not started has no branch to move: nothing stays closed
         return ""
-    heads = [p["status"]]
-    for _, branch, _, _ in branches(c, pid):
-        heads += [rev(r, branch) if has_ref(r, branch) else "-" for r in (c.repo(p), c.home)]
+    heads, repo = [p["status"]], c.repo(p)
+    for name, branch, _, _ in branches(c, pid):
+        heads.append(committed_state(c, pid, name.partition("--")[2]).replace("\t", " "))
+        heads.append(code_tree(repo, rev(repo, branch)) if has_ref(repo, branch) else "-")
     return "\t".join([" ".join(heads), *(x for x in waiter_outcomes(c, pid, jobs) if failure(x))])
 
 
@@ -276,7 +304,7 @@ def failure(outcome: str) -> bool:
 
 
 def place(stamp: str) -> str:
-    """A `stamp`'s status and heads."""
+    """A `stamp`'s status, States and code trees."""
     return stamp.partition("\t")[0]
 
 
@@ -297,7 +325,7 @@ def closed_mail(c: Campaign) -> set[str]:
 
 def closed(c: Campaign, jobs: list[Json]) -> set[str]:
     """The items the lead closed: the keys a to-do mail the lead closed carried when it went out,
-    while their quest stands at the status and heads it stood at then (`place`) and no waiter failed
+    while their quest stands at the status, States and code trees it stood at then (`place`) and no waiter failed
     since (`failures`): an evidence job passing keeps a close, a rerun failing reopens it."""
     tokens = closed_mail(c)
     sent = dict((todo_mail(c).get(c.ident) or {}).get("items") or {})
