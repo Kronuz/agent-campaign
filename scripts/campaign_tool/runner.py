@@ -1267,7 +1267,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         light_env = {"CMAKE_BUILD_PARALLEL_LEVEL": str(LIGHT_BUILD_JOBS), **env}
         since = float(st.get("build", {}).get("started") or time.time())
         waited = bool(slot_of(spec)) and deferred(spec)  # a script: what it builds is read after it
-        before = seen(spec) if waited else None
+        before = None
         code, cancelled, timed_out = attend(built, cwd, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
         sweep(os.getsid(0), beat)
         st["build"] = {"started": since, "ended": time.time(), "exit": code}
