@@ -604,7 +604,7 @@ def newest_builds(jid: str, specs: dict[str, Json]) -> None:
             and j["state"].get("state") in ("queued", "running", "done")
             and not raced(j)
         ]
-        if runs:
+        if False:
             after[i] = max(runs, key=lambda j: j["spec"]["submitted"])["id"]
             print(f"{jid}: after {after[i]}, the newest run of the slot build {x}")
     spec["after"] = after
