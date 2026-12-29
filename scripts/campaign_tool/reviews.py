@@ -56,6 +56,7 @@ from .repo import (
     lead_file,
     main_branch,
     merge_base,
+    on_commits,
     rev,
     same_repo,
 )
@@ -331,7 +332,9 @@ def settle(jids: list[str]) -> Json:
 
 
 ROUND_BUDGET = 3  # review rounds on one lens that end CHANGES or REJECT before the converge item opens
-EVIDENCE_BUDGET = 6  # evidence rounds (heads with `--for` jobs) since the quest's last converge decision
+EVIDENCE_BUDGET = (
+    6  # evidence rounds (changes of the quest's own code with `--for` jobs) since the quest's last converge decision
+)
 
 
 def review_revisions(c: Campaign, pid: str, lens: str) -> list[tuple[float, str]]:
@@ -405,10 +408,82 @@ def proving(c: Campaign, pid: str, jobs: list[Json]) -> list[Json]:
     ]
 
 
-def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
+def round_start(group: list[Json]) -> float:
+    return min(float(j["spec"].get("submitted") or 0) for j in group)
+
+
+def round_base(repo: Path, main: str, commit: str) -> str:
+    """Where COMMIT's own changes start: its merge base with main, or, once main holds it, its merge base
+    with main just before the first-parent commit that brought it in, so landing keeps a round's key; ""
+    for a commit of main's own first-parent line (a merge-base build)."""
+    if not ancestor(repo, commit, main):
+        return merge_base(repo, main, commit)
+    later = set(git(repo, "rev-list", "--ancestry-path", f"{commit}..{main}").split())
+    line = git(repo, "rev-list", "--first-parent", f"{commit}..{main}").split()
+    landing = next((x for x in reversed(line) if x in later), "")
+    up = rev(repo, f"{landing}^1") if landing else commit
+    return "" if up == commit else merge_base(repo, up, commit)
+
+
+def own_text(repo: Path, main: str, commit: str) -> str:
+    """A hash of the full text of the quest's own diff at COMMIT, line positions included (from
+    `round_base`, .campaign/ excluded; an empty diff is main's code); "" for main's own commit."""
+    base = round_base(repo, main, commit)
+    if not base:
+        return ""
+    paths = [x for x in changed(repo, base, commit) if not is_meta(x)]
+    text = git(repo, "diff", "--no-color", "--no-ext-diff", "-U0", base, commit, "--", *paths) if paths else ""
+    body = [x for x in text.splitlines() if not x.startswith("index ")]  # blob ids name main's lines too
+    return hashlib.sha256("\n".join(body).encode()).hexdigest()
+
+
+def own_round(repo: Path | None, commit: str, mains: dict[str, str]) -> str:
+    """What makes COMMIT's jobs a round of their own: the text of the quest's own diff there (`own_text`);
+    "" for main's own commit, which is no round and, landed or not, no quest head becomes."""
+    if commit == "unversioned" or repo is None:
+        return commit
+    try:
+        main = mains.get(str(repo)) or mains.setdefault(str(repo), rev(repo, main_branch(repo)))
+        return on_commits(("own_text", str(repo), main, commit), lambda: own_text(repo, main, commit))
+    except CampaignError:  # the commit or main is gone: the head alone names the round
+        return commit
+
+
+def evidence_groups(c: Campaign, pid: str, jobs: list[Json]) -> dict[str, list[Json]]:
+    """The quest's evidence rounds, each keyed by its first head: its `--for` jobs grouped by the quest's
+    own code at their head (`own_round`), so journal-only commits, merges from main, merge-base builds and
+    reruns at a later head of the same code join the round they repeat or count none."""
     from .status import rounds  # noqa: PLC0415  (status imports this module)
 
-    return len(rounds(proving(c, pid, jobs)))
+    firsts: dict[str, str] = {}
+    out: dict[str, list[Json]] = {}
+    mains: dict[str, str] = {}
+    for commit, group in sorted(rounds(proving(c, pid, jobs)).items(), key=lambda kv: round_start(kv[1])):
+        repo = group[0]["spec"].get("repo")
+        if key := own_round(Path(repo) if repo else None, commit, mains):
+            out.setdefault(firsts.setdefault(key, commit), []).extend(group)
+    return out
+
+
+def evidence_rounds(c: Campaign, pid: str, jobs: list[Json]) -> int:
+    return len(evidence_groups(c, pid, jobs))
+
+
+def task_start(c: Campaign, p: Json, t: Json) -> float:
+    """When task T began: its branch's first commit past its base (in the code repository, and its
+    journal's branch in the home), else now (a step not begun yet)."""
+    times = [time.time()]
+    for repo, base in [(c.repo(p), t.get("base", "")), *([(c.home, main_branch(c.home))] if t.get("journal") else [])]:
+        if base and t.get("branch"):
+            out = git(repo, "log", "--format=%ct", f"{base}..{t['branch']}", "--", check=False)
+            times += [float(x) for x in out.split()]
+    return min(times)
+
+
+def planned_steps(c: Campaign, p: Json, since: float) -> int:
+    """A step quest's planned steps begun after SINCE (its tasks not dropped): each one's round spends no
+    evidence budget of that period, and of no later one."""
+    return sum(t.get("status") != "dropped" and task_start(c, p, t) > since for t in p.get("tasks", {}).values())
 
 
 def ruling_waits(c: Campaign, pid: str) -> bool:
@@ -428,7 +503,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
     (opened at the newest evidence round's start), or, with RULING, a recorded ruling still lacks a design
     APPROVE committed after it (opened at the ruling; `ruling_waits`), named beside any cause the gate
     refuses jobs for."""
-    from .status import rounds, treadmill  # noqa: PLC0415  (status imports this module)
+    from .status import treadmill  # noqa: PLC0415  (status imports this module)
 
     p = c.quests[pid]
     if p["status"] not in ("active", "review"):
@@ -453,14 +528,14 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
             break
     if not why:
         jobs = all_jobs() if jobs is None else jobs
-        groups = rounds(proving(c, pid, jobs)).values()
-        n = len(groups) - conv.get("evidence", 0)
+        groups = evidence_groups(c, pid, jobs).values()
+        n = sum(round_start(g) > since for g in groups)  # rounds the quest made since its last decision
         recent = [j for j in jobs if float(j["spec"].get("submitted") or 0) > since]
-        if n >= ebudget:
+        if n >= ebudget + planned_steps(c, p, since):
             why = f"{n} evidence rounds since its last decision"
         elif treadmill(c, pid, recent, time.time()):
             why = "its evidence rounds are barren (status shows the counts)"
-        at = max([since, *(min(float(j["spec"].get("submitted") or 0) for j in g) for g in groups)])
+        at = max([since, *map(round_start, groups)])
     if ruling and ruling_waits(c, pid):
         held = f"`accept {pid} design` and land wait for it"
         gate = f", and {why} (new rounds refused)" if why else ""
@@ -494,12 +569,8 @@ def opened_head(c: Campaign, pid: str, at: float, jobs: list[Json]) -> str:
     """The quest branch's head when its converge item opened at AT: the commit of the newest evidence round
     since the last decision that started by AT, else (no such round) its newest first-parent commit dated
     before AT's second (one in that second is taken as after); "" without one."""
-    from .status import rounds  # noqa: PLC0415  (status imports this module)
-
     since = float(c.state.get("converge", {}).get(pid, {}).get("at", 0))
-    starts = {
-        k: min(float(j["spec"].get("submitted") or 0) for j in g) for k, g in rounds(proving(c, pid, jobs)).items()
-    }
+    starts = {k: round_start(g) for k, g in evidence_groups(c, pid, jobs).items()}
     named = [(t, k) for k, t in starts.items() if k != "unversioned" and since < t <= at]
     if named:
         return max(named)[1]
@@ -546,10 +617,15 @@ def converge_gate(
     p = c.quests[pid]
     repo = c.repo(p)
     head = opened_head(c, pid, at, jobs)
+    lines = [p["branch"], *(t.get("branch", "") for t in p.get("tasks", {}).values())]
+    mains: dict[str, str] = {}
+    if commit and not fails_without and any(b and ancestor(repo, commit, b) for b in lines):
+        key = own_round(repo, commit, mains)  # a head of its lines with a round's code, or main's: no new round
+        if key in ("", *(own_round(repo, x, mains) for x in evidence_groups(c, pid, jobs))):
+            return
     if head and commit == head:
         return
     up = git(repo, "rev-parse", "--verify", "-q", f"{commit}^1", check=False) if commit and fails_without else ""
-    lines = [p["branch"], *(t.get("branch", "") for t in p.get("tasks", {}).values())]
     if head and up == head and not any(b and ancestor(repo, commit, b) for b in lines):
         return
     die(text)
