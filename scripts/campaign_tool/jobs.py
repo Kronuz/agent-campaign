@@ -1119,7 +1119,7 @@ def moves(spec: Json, x: Line, d: str) -> bool:
     did not leave it complete at that code (`same_code`). For ALL, the whole slot of a job naming no
     directory: any write at other code."""
     if d == ALL:
-        return bool(x.writes) and not same_code(spec, x.job, x.code)
+        return bool(x.writes)
     return touches(x.writes, {d}) and not (d in x.builds and same_code(spec, x.job, x.code))
 
 
