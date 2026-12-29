@@ -1120,7 +1120,7 @@ def moves(spec: Json, x: Line, d: str) -> bool:
     directory: any write at other code."""
     if d == ALL:
         return bool(x.writes) and not same_code(spec, x.job, x.code)
-    return touches(x.writes, {d}) and not (d in x.builds and same_code(spec, x.job, x.code))
+    return touches(x.writes, {d}) and not same_code(spec, x.job, x.code)
 
 
 def held(spec: Json, lines: list[Line], d: str) -> Verdict:
