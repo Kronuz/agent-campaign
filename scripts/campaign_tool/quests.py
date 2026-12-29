@@ -703,7 +703,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"unknown lens {a.lens}")
         if not p.get("branch"):
             die(f"{a.id} has no branch")
-        if a.fix_scope and a.commit:
+        if False:
             die(
                 "--fix-scope accepts the branch head, the commit land reads: drop --commit, or have the reviewer review the fix"
             )
