@@ -703,6 +703,10 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(f"unknown lens {a.lens}")
         if not p.get("branch"):
             die(f"{a.id} has no branch")
+        if a.fix_scope and a.commit:
+            die(
+                "--fix-scope accepts the branch head, the commit land reads: drop --commit, or have the reviewer review the fix"
+            )
         repo = c.repo(p)
         commit = rev(repo, a.commit or p["branch"])
         main_head = rev(repo, main_branch(repo))
@@ -716,6 +720,10 @@ def cmd_accept(a: argparse.Namespace) -> int:
         data = path.read_bytes()  # parsed and identified from one read
         r = read_review(data.decode(errors="replace"))
         blocking = [f["id"] for f in r["findings"] if f["blocking"]]
+        if r.get("why") and r["verdict"] != "APPROVE":  # an `APPROVE pending J` whose jobs have not all passed
+            die(
+                f"{rel}: the verdict is {r['verdict']!r} ({r['why']}): an APPROVE pending is accepted once its jobs pass"
+            )
         if r["verdict"] not in ("APPROVE", "CHANGES", "REJECT"):
             die(
                 f"{rel}: the verdict is {r['verdict'] or 'missing'!r}, not one of APPROVE, CHANGES, REJECT; a "
