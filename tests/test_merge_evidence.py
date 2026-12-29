@@ -14,7 +14,7 @@ CRITERIA = "- A1 the app prints: a test\n"
 
 
 class EvidenceRounds(CampaignCase):
-    def quest(self) -> Path:
+    def feat_quest(self) -> Path:
         self.ok(self.home, "new", "feat", "--title", "feat", "--risk", "normal", "--check", "unit=python3 app.py")
         self.ok(self.home, "set", "feat", "files=app.py", "lenses=correctness")
         brief = self.home / ".campaign/demo/quests/feat.md"
@@ -42,7 +42,7 @@ class EvidenceRounds(CampaignCase):
         return out if "converge feat:" in out else ""
 
     def test_a1_only_changes_of_its_own_code_are_rounds(self) -> None:
-        wt = self.quest()
+        wt = self.feat_quest()
         self.commit(wt, {"app.py": "print(11)\n"})
         self.ok(wt, *self.proof(wt, "a"))
         self.commit(wt, {".campaign/notes.md": "journal\n"})  # journal-only commit
@@ -66,7 +66,7 @@ class EvidenceRounds(CampaignCase):
         self.fails(wt, *self.proof(wt, "g"), match="2 evidence rounds")
 
     def test_a1_planned_steps_spend_no_budget(self) -> None:
-        wt = self.quest()
+        wt = self.feat_quest()
         state = self.state()
         state["quests"]["feat"]["tasks"] = {
             t: {"files": ["app.py"], "branch": f"quest/demo/feat--{t}"} for t in ("T1", "T2")
