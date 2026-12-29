@@ -42,6 +42,7 @@ class TodoHolds(CampaignCase):
 
     def resuming(self, pid: str = "slow") -> Path:
         """A started quest whose committed journal waits on a job that passed: a resume to-do."""
+        self.env["CAMPAIGN_IDLE"] = "0"  # a commit after its job is no contributor at work
         wt = self.launched(pid)
         jid = self.submit(wt, "--quest", pid, "--", "true")
         self.ok(self.home, "wait", jid, "--timeout", "60")
