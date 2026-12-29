@@ -55,6 +55,51 @@ class RerunChain(CampaignCase):
         self.ok(self.home, "wait", new[final], "--timeout", "60")
         self.assertEqual([self.job(new[x])["state"] for x in (first, mid, final)], ["done", "done", "done"])
 
+    def test_a_rerun_after_a_chain_that_all_passed_runs_only_the_named_job(self) -> None:
+        flaky = self.root / "flaky"
+        rounds = [self.submit(self.home, "--", f"true round {i}") for i in range(3)]
+        final = self.submit(
+            self.home, "--after", ",".join(rounds), "--", f"test -e {flaky} || {{ touch {flaky}; exit 1; }}"
+        )
+        self.run_cli(self.home, "wait", *rounds, final, "--timeout", "60")
+        self.assertEqual([self.job(x)["state"] for x in (*rounds, final)], ["done"] * 3 + ["failed"])
+        new = self.rerun(final)
+        self.assertEqual(set(new), {final}, "only the named job runs again")
+        spec = json.loads((self.root / "jobs" / new[final] / "spec.json").read_text())
+        self.assertEqual(spec["after"], rounds, "after the passed originals")
+        self.ok(self.home, "wait", new[final], "--timeout", "60")
+        self.assertEqual(self.job(new[final])["state"], "done")
+        self.assertEqual([self.runs_of(f"true round {i}") for i in range(3)], [1, 1, 1], "nothing passed runs twice")
+
+    def test_a_rerun_after_a_rerun_slot_build_chains_after_its_newest_run(self) -> None:
+        """Detent msg-714: the build reran since its dependent failed; the dependent's rerun runs after
+        that newest run, whose outputs the slot holds, not after the original."""
+        hold, flaky = self.root / "hold", self.root / "flaky"
+        build = f"while [ -e {hold} ]; do sleep 0.1; done; mkdir -p build && echo x > build/out"
+        built = self.submit(self.home, "--slot", "s", "--", build)
+        test = self.submit(
+            self.home,
+            "--slot",
+            "s",
+            "--after",
+            built,
+            "--",
+            f"cat build/out && {{ test -e {flaky} || {{ touch {flaky}; exit 1; }}; }}",
+        )
+        self.run_cli(self.home, "wait", built, test, "--timeout", "60")
+        self.assertEqual([self.job(x)["state"] for x in (built, test)], ["done", "failed"])
+        hold.touch()
+        again = self.submit(self.home, "--slot", "s", "--force", "--", build)
+        self.assertNotEqual(again, built)
+        out = self.ok(self.home, "job", "rerun", test).out
+        self.assertIn(f"{test}: after {again}, the newest run of the slot build {built}", out)
+        new = {old: new for new, old in RERUN.findall(out)}
+        spec = json.loads((self.root / "jobs" / new[test] / "spec.json").read_text())
+        self.assertEqual(spec["after"], [again])
+        hold.unlink()
+        self.ok(self.home, "wait", again, new[test], "--timeout", "60")
+        self.assertEqual([self.job(x)["state"] for x in (again, new[test])], ["done", "done"])
+
 
 class QuietVoids(CampaignCase):
     """quiet voids a run (its hold's deadline, the CPU speed limit) with exit 124 and its own record in the

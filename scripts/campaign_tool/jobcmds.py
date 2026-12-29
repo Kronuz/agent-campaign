@@ -54,6 +54,8 @@ from .jobs import (
     finish,
     guards,
     job_dirs,
+    job_of,
+    key_links,
     load_job,
     matches_inputs,
     outsider,
@@ -584,9 +586,34 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
             builds(b["id"], found, specs, c, at)
 
 
+def newest_builds(jid: str, specs: dict[str, Json]) -> None:
+    """Points JID's rerun after the newest run of each slot build it runs after: a later run of that
+    build (its key, in its slot, pending or passed) is what the slot holds, not the original."""
+    spec = specs[jid]
+    after = list(spec.get("after", []))
+    for i, x in enumerate(after):
+        b = job_of(x)
+        if x in specs or b is None or not slot_of(spec) or slot_of(b["spec"]) != slot_of(spec):
+            continue
+        runs = [
+            j
+            for y in key_links(str(b["spec"].get("key") or ""))
+            if (j := job_of(y)) is not None
+            and slot_of(j["spec"]) == slot_of(spec)
+            and j["spec"].get("submitted", 0) > b["spec"].get("submitted", 0)
+            and j["state"].get("state") in ("queued", "running", "done")
+            and not raced(j)
+        ]
+        if runs:
+            after[i] = max(runs, key=lambda j: j["spec"]["submitted"])["id"]
+            print(f"{jid}: after {after[i]}, the newest run of the slot build {x}")
+    spec["after"] = after
+
+
 def unpassed(jid: str, found: dict[str, Json], specs: dict[str, Json]) -> None:
     """Adds to FOUND and SPECS the predecessors of JID that ended unpassed (failed, voided, skipped,
     cancelled), and theirs in turn: its rerun runs them again and stays after the passed ones as they are."""
+    newest_builds(jid, specs)
     for x in specs[jid].get("after", []):
         if x in found or job_ok_or_pending(x):
             continue
