@@ -979,7 +979,7 @@ def runs_on(spec: Json, lines: list[Line], built: Collection[str] = ()) -> froze
         return (dirs.reads | (dirs.writes & theirs)) - own - {ALL}
     if outside_only(spec):
         return frozenset()
-    return theirs - own if own or theirs else frozenset({ALL})
+    return frozenset({ALL})
 
 
 def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
