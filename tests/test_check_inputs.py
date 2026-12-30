@@ -191,6 +191,37 @@ class QuotedInputs(NarrowInputs):
     CMD = "python3 tests/run.py -j 4 'test_x test_z'"
 
 
+class EnteredInputs(Reads):
+    """Review F8: a job with --inputs that enters a folder reads the script it runs there, resolved
+    against that folder as against its --cwd."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit(self.home, {"harness/run.sh": "exit 0\n", "harness/notes.txt": "1\n", "src/a.c": "int a;\n"})
+        self.b = self.started("b", files="lib/**")
+        self.criterion("b", "- A1 the harness passes: a regression test")
+        self.commit(self.b, {"lib/util.py": "U = 2\n"})
+        self.probe = self.submit(
+            self.b, "--quest", "b", "--for", "A1", "--inputs", "src/**", "--", "cd harness && sh run.sh"
+        )
+        self.ok(self.home, "wait", self.probe, "--timeout", "60")
+        self.assertEqual(self.job(self.probe)["state"], "done")
+
+    def main_moves(self, files: dict[str, str]) -> None:
+        self.commit(self.home, files)
+        self.git(self.b, "merge", "-q", "--no-edit", "main")
+
+    def test_f8_a_merge_that_changes_the_script_it_runs_in_a_folder_it_enters_reruns_it(self) -> None:
+        self.main_moves({"harness/run.sh": "exit 1\n"})
+        self.assertFalse(self.met("b"))
+        self.assertFalse(self.reused(self.probe))
+
+    def test_f8_a_merge_that_changes_only_a_sibling_carries_it(self) -> None:
+        self.main_moves({"harness/notes.txt": "2\n"})
+        self.assertTrue(self.met("b"))
+        self.assertTrue(self.reused(self.probe))
+
+
 class ReadSet(unittest.TestCase):
     """`job_reads`, path by path: what lies under and beside the paths a command names, and what
     declared --inputs replace."""
@@ -244,3 +275,17 @@ class ReadSet(unittest.TestCase):
             reads = job_reads({"cmd": cmd, "cwd": cwd, "inputs": ["scripts/**"]})
             self.assertTrue(reads("tests/test_x.py"), cmd)
             self.assertFalse(reads("tests/test_w.py"), cmd)
+
+    def test_f8_a_script_is_resolved_against_the_folder_its_command_enters(self) -> None:
+        job_reads = campaign_module().job_reads
+        for cmd, path in (
+            ("cd harness && sh run.sh", "harness/run.sh"),
+            ("cd harness && ./run.sh", "harness/run.sh"),
+            ("bash -c 'cd harness && sh run.sh'", "harness/run.sh"),
+            ("pushd harness; sh run.sh", "harness/run.sh"),
+            ("cd tests && python3 run.py test_x", "tests/run.py"),
+        ):
+            reads = job_reads({"cmd": cmd, "inputs": ["src/**"]})
+            self.assertTrue(reads(path), cmd)
+            self.assertFalse(reads(path.rsplit("/", 1)[0] + "/other.sh"), cmd)
+        self.assertTrue(job_reads({"cmd": "sh run.sh", "cwd": "harness", "inputs": ["src/**"]})("harness/run.sh"))
