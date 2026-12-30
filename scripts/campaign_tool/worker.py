@@ -23,6 +23,7 @@ from typing import Any
 import quiet
 
 from .alarm import watch_calls
+from .campaign import Campaign
 from .core import (
     ENTRY,
     HEAVY,
@@ -60,7 +61,7 @@ from .evidence import (
 )
 from .jobs import ALL, _jobs, all_jobs, askers, claim, finish, guards, job_dirs, load_job, slot_of, touches
 from .journals import journal_text
-from .repo import ancestor, code_tree, same_repo
+from .repo import ancestor, code_tree, has_ref, rev, same_repo
 from .reuse import placed_at, replaces, what_stem
 from .runner import admit, held_slots, reap, slot_claim, spawn, worker_alive, worker_log, worker_state
 from .state import branches
@@ -947,10 +948,10 @@ def done_with(job: Json, asker: Line, at: float, cited: dict[Asker, set[str]]) -
         if job["id"] in cited[(ident, pid)]:
             return ""
         line = {**spec, "quest": pid, "task": task}  # the job, as the asker's line judges it
-        head = mutant_head(h, line)
+        head = line_head(h, line)
         repo, commit = Path(spec["repo"]), spec["commit"]
-        if not head:
-            return ""
+        if not head or code_tree(repo, commit) == code_tree(repo, head):
+            return ""  # a move of campaign files alone leaves its code where it was
         p = in_repo(h, p, repo)
         if spec.get("fails_without"):
             if not all(ancestor(repo, x, head) for x in cut_from(spec, head, p)):
@@ -968,6 +969,18 @@ def done_with(job: Json, asker: Line, at: float, cited: dict[Asker, set[str]]) -
             return ""  # asked for behind the head on purpose: an A/B side, a bisect step, a reviewed commit
         return "" if placed(spec, head, p) else f"{journal_of(p, pid, task)[0]}'s head moved to {head[:12]}"
     return ""
+
+
+def line_head(h: Campaign, line: Json) -> str:
+    """The head of LINE (`mutant_head`) as other agents see it: its pushed head (origin's ref of the
+    branch) when it has one, so a local, unpushed commit cancels no one's job; else its local head."""
+    head = mutant_head(h, line)
+    with contextlib.suppress(CampaignError, KeyError):
+        repo = Path(line["repo"])
+        pushed = f"refs/remotes/origin/{journal_of(h.quests[line['quest']], line['quest'], line.get('task', ''))[1]}"
+        if head and has_ref(repo, pushed):
+            return rev(repo, pushed)
+    return head
 
 
 def cut_from(spec: Json, head: str, quest: Json) -> list[str]:
@@ -1051,7 +1064,7 @@ def watched(job: Json, quests: dict[Seen, str]) -> str:
             h = campaign_at(ident, None) if pid else None
             p = h.quests.get(pid) if h is not None else None
             line = {**job["spec"], "quest": pid, "task": task}
-            seen = [ident, pid] if h is None or p is None else [ident, pid, mutant_head(h, line), p]
+            seen = [ident, pid] if h is None or p is None else [ident, pid, line_head(h, line), p]
             quests[k] = json.dumps(seen, sort_keys=True, default=str)
         parts.append(quests[k])
     return "\n".join(parts)

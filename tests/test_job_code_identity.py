@@ -3,13 +3,16 @@ reads, every id a rerun is given gets its line, and a fails-without kill is a te
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
+import test_superseded_cancel as sc
 from harness import CampaignCase, campaign_module, scratch
+from test_job_rerun import stub_ninja
 
 RERUN = re.compile(r"^(\S+)( \(reused\))?: (\S+) at ")  # "NEW (reused): OLD at <commit>"
 
@@ -70,6 +73,52 @@ class RerunCode(CampaignCase):
             self.assertIn(": kept, done at ", lines[kept], "the old one, with why it is kept")
         self.assertNotIn("(reused)", lines[b])
         self.assertIn("1 queued, 2 reused", out, "what it queued is said")
+
+    def test_a6_a_docs_only_rerun_keeps_its_slot_build(self) -> None:
+        """Slot-truth R4-1: a README-only move is the build's code by `at_code`, so the build is kept."""
+        stub_ninja(self.root / "bin")
+        build = "mkdir -p build && echo x > build/out && ninja -C build"
+        built = self.submit(self.home, "--slot", "s", "--", build)
+        test = self.submit(self.home, "--slot", "s", "--after", built, "--", "cat build/out && false")
+        self.run_cli(self.home, "wait", built, test, "--timeout", "60")
+        self.assertEqual([self.job(x)["state"] for x in (built, test)], ["done", "failed"])
+        self.commit(self.home, {"README.md": "prose\n"})
+        out, lines = self.rerun(test)
+        self.assertNotIn(f"rerunning {built} too", out)
+        new = RERUN.match(lines[test]).group(1)  # type: ignore[union-attr]
+        self.assertEqual(self.job_spec(new)["after"], [built], out)
+
+    def job_spec(self, jid: str) -> dict[str, object]:
+        return dict(json.loads((self.root / "jobs" / jid / "spec.json").read_text()))
+
+
+class PushedHead(sc.Superseded):
+    """A3: a line's head, for other agents' jobs, is what it pushed and what its code tree is."""
+
+    def test_a3_a_local_unpushed_commit_cancels_nothing_until_pushed(self) -> None:
+        """msg-690: a contributor's local commit cancelled another agent's queued probe."""
+        origin = self.root / "origin.git"
+        self.git(self.root, "init", "-q", "--bare", str(origin))
+        self.git(self.home, "remote", "add", "origin", str(origin))
+        self.git(self.fix, "push", "-q", "origin", "quest/demo/fix")
+        probe = self.queued("--", "python3 app.py")
+        c2 = self.commit(self.fix, {"app.py": "print(3)\n"}, "local")
+        self.worker_ticked()
+        self.assert_queued(probe)
+        self.git(self.fix, "push", "-q", "origin", "quest/demo/fix")
+        self.assert_cancelled(probe, f"fix's head moved to {c2[:12]}")
+
+    def test_a3_a_journal_only_move_cancels_nothing(self) -> None:
+        """msg-676: a commit of only the journal moved the head; the probe's code tree is the head's."""
+        probe = self.queued("--", "python3 app.py")
+        self.commit(self.fix, {".campaign/demo/journal/fix.md": "State: working\n"})
+        self.worker_ticked()
+        self.assert_queued(probe)
+
+
+for _name in dir(sc.Superseded):  # run only PushedHead's own tests here
+    if _name.startswith("test_") and _name not in vars(PushedHead):
+        setattr(PushedHead, _name, None)
 
 
 if __name__ == "__main__":
