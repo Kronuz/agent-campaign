@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -103,15 +103,16 @@ def build_test(check: Json) -> bool:
 
 # documentation, prose only: evidence outlives commits that change only these (.txt is often data)
 DOC_PATHS = ("*.md", "*.mdx", "*.rst", "docs/*.txt", "site/*.txt", "website/*.txt")
+SCRATCH = ".scratch"  # agents' scratch work (probes, captures, notes): no job's code unless it reads it
 DEPENDENCY_LISTS = ("requirements*.txt", "constraints*.txt")  # prose by extension, code by use
 CODE_DIRS = ("tests", "test", "bench", "benches")  # what lies under these runs, whatever its extension
 CARRY_DEPTH = 40  # how many first-parent commits back evidence is looked for (docs-only commits, merges from main)
 
 
 def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> bool:
-    """Whether PATH is documentation that the command CMD, run in CWD, does not read (`job_reads`:
-    what it names or makes code, and the build files), and that no TESTED glob (config `tested_docs`:
-    docs that tests execute) matches."""
+    """Whether PATH is documentation or scratch work (under `.scratch/`) that the command CMD, run in
+    CWD, does not read (`job_reads`: what it names or makes code, and the build files), and that no
+    TESTED glob (config `tested_docs`: docs that tests execute) matches."""
     return docs_unnamed(path, cmd, tuple(tested), cwd)
 
 
@@ -120,9 +121,19 @@ def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool
     parts = path.split("/")
     if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
+    if parts[0] == SCRATCH:
+        return True
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
     return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
+
+
+def job_code(spec: Json, tested: Sequence[str]) -> Callable[[str], bool]:
+    """The paths that are code to job SPEC, as a test of a root-relative path: what it reads
+    (`job_reads`), and every other path but the documentation and scratch work `doc_path` finds. The
+    one test: evidence carries across, and a script-made mutant holds across, changes to none."""
+    reads, cmd, cwd = job_reads(spec), spec["cmd"], spec.get("cwd") or ""
+    return lambda path: reads(path) or not doc_path(path, cmd, tested, cwd)
 
 
 def tested_docs(spec: Json) -> list[str]:
@@ -156,28 +167,26 @@ def carried_ancestors(
 ) -> list[tuple[str, list[str], int]]:
     """COMMIT's nearest first-parent ancestors whose evidence counts at COMMIT, each with the docs it
     ignores and the merges from main it crosses: every commit between changes only documentation the
-    job does not read (`job_reads`: its --inputs, the build files, what its command names), or, with
-    MERGED, brings main's changes that touch none of the quest's FILES (its file set and own changes)
-    nor a file the job reads. A measurement (strict, exclusive) without --inputs crosses only main's
-    documentation."""
-    cmd, cwd, reads = spec["cmd"], spec.get("cwd", ""), job_reads(spec)
+    job does not read (`job_code`: no code to it), or, with MERGED, brings main's changes that touch
+    none of the quest's FILES (its file set and own changes) nor a file the job reads (`job_reads`),
+    whatever its level: a check's job and an evidence job carry by this one rule."""
+    cmd, cwd, reads, code_to = spec["cmd"], spec.get("cwd", ""), job_reads(spec), job_code(spec, tested)
     line = on_commits(
         ("first-parents", str(repo), commit),
         lambda: git(repo, "rev-list", "--first-parent", f"--max-count={CARRY_DEPTH + 1}", commit).split(),
     )
     main_head = rev(repo, main_branch(repo)) if merged else ""
     own = set(own_code(repo, main_head, commit, cmd, tested, cwd=cwd)) if merged else set()
-    measured = spec.get("level") in HEAVY and not spec.get("inputs")
 
     def touches(path: str) -> bool:
-        return measured or path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
+        return path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
 
     out: list[tuple[str, list[str], int]] = []
     ignored: set[str] = set()
     merges, newer = 0, commit
     for older in line[1:]:
         paths = [x for x in changed(repo, older, newer) if not is_meta(x)]
-        code = [x for x in paths if reads(x) or not doc_path(x, cmd, tested, cwd)]
+        code = [x for x in paths if code_to(x)]
         if merged and from_main(repo, newer, main_head):
             if any(touches(x) for x in code):
                 break

@@ -1149,13 +1149,12 @@ def built_ok(job: Json) -> bool:
 
 def docs_apart(spec: Json, other: Json) -> bool:
     """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC neither
-    reads (`job_reads`) nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
+    reads nor tests (`reuse.job_code`, with its campaign's tested_docs): the same code."""
     if set(spec.get("refs", {})) != set(other.get("refs", {})) or not other.get("commit"):
         return False
     pairs = [(str(spec["repo"]), str(spec["commit"]), str(other["commit"]))]
     pairs += [(r["repo"], r["commit"], other["refs"][k]["commit"]) for k, r in spec.get("refs", {}).items()]
-    tested, reads = _reuse.tested_docs(spec), job_reads(spec)
-    cmd, cwd = spec["cmd"], spec.get("cwd") or ""
+    code_to = _reuse.job_code(spec, _reuse.tested_docs(spec))
     for repo, mine, theirs in pairs:
         if mine == theirs:
             continue
@@ -1168,7 +1167,7 @@ def docs_apart(spec: Json, other: Json) -> bool:
         if p.returncode:
             return False
         paths = p.stdout.splitlines()
-        if any(not is_meta(x) and (reads(x) or not _reuse.doc_path(x, cmd, tested, cwd)) for x in paths):
+        if any(not is_meta(x) and code_to(x) for x in paths):
             return False
     return True
 

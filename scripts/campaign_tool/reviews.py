@@ -34,6 +34,8 @@ from .core import (
 from .evidence import (
     JOB_ID,
     aimed_for,
+    citations,
+    cited_job,
     criteria_evidence,
     evidence_shape,
     fails_without_met,
@@ -820,7 +822,16 @@ def landing_gap_kinds(
                 f"unanswered messages: {', '.join(unanswered)}: answer each in a journal by its id, or close it (`campaign message {pid} --close MSG --reason R`)",
             )
         )
-    stale = sorted({w.split()[0] for x in unproven for e in rows[x] for w in e["why"] if w.endswith("ran other code")})
+    cited = citations(carried, unproven)
+    stale = sorted(
+        {
+            jid
+            for x in unproven
+            for jid in row_reruns(
+                [w.split()[0] for e in rows[x] for w in e["why"] if w.endswith("ran other code")], cited.get(x, [])
+            )
+        }
+    )
     stale = [x for x in stale if not live_task_job(c, pid, load_job(jobs_dir() / x)["spec"])]  # its task's line
     if stale:  # each job's hint is what its own rerun answers, asked by this quest (`rerun_hold`)
         gaps.append(
@@ -840,6 +851,18 @@ def landing_gap_kinds(
             at = f"{gate.commit[:12]} (carried to {target[:12]} across clean merges)" if gate.carried else target[:12]
             gaps.append(Gap("ci", f"CI at {at}: {gate.state} (--no-ci REASON to land without it)"))
     return gaps
+
+
+def row_reruns(stale: list[str], cited: list[tuple[str, str]]) -> list[str]:
+    """Of a criterion's STALE jobs (each ran other code), the ones its journal rows' CITED (journal, job)
+    pairs name: a cited job, or a run of a cited job's command (`evidence_shape`, a later run or a
+    mutant's plain test). Every one when the rows name none, as for a criterion with no row."""
+    shapes = {evidence_shape(j["spec"]) for j in filter(None, (cited_job({}, jid) for _, jid in cited))}
+    ids = {jid for _, jid in cited}
+    named = [
+        x for x in stale if x in ids or ((j := cited_job({}, x)) is not None and evidence_shape(j["spec"]) in shapes)
+    ]
+    return named or stale
 
 
 def live_task_job(c: Campaign, pid: str, spec: Json) -> bool:

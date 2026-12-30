@@ -63,6 +63,7 @@ from .reuse import (
     descends,
     docs_note,
     job_at,
+    job_code,
     job_for_check,
     job_with_key,
     placed_at,
@@ -716,30 +717,34 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
       a change.
     - One whose change was the head's when it ran (the new test on its base, cut from the line it ran
       on: the quest's, or its task's, `own_line`), or a run at main's code with the quest's code from a
-      ref, moves with any change to the quest's file set since it ran. One cut from another line is a
-      revert.
+      ref, moves with any change to the quest's code (`lapsed`) since it ran. One cut from another
+      line is a revert.
     - A run at the quest's own commit mutates, in its command, the files it names; a mutation the
-      command does not show (a script, a binary) moves with any change to the quest's file set.
+      command does not show (a script, a binary) moves with any change to the quest's code.
     - Any other run at main's code lacks the whole fix, which the head's own runs test."""
     repo, commit, cmd, cwd = Path(spec["repo"]), spec["commit"], spec["cmd"], spec.get("cwd") or ""
+    code_to = job_code(spec, tested_docs(spec))
 
     def named(paths: Collection[str]) -> list[str]:
         return [x for x in paths if names_path(cmd, cwd, x)]
 
+    def lapsed(since: str) -> list[str]:  # the quest's code: its file set, docs and scratch it does not read aside
+        return [x for x in set_moved(repo, since, head, quest) if code_to(x)]
+
     if main_code(repo, commit, head, quest):
         cuts = [r["commit"] for r in spec.get("refs", {}).values() if same_repo(Path(r["repo"]), repo)]
-        return [x for k in cuts for x in set_moved(repo, k, head, quest)]
+        return [x for k in cuts for x in lapsed(k)]
     if ancestor(repo, commit, head):
         moved = set_moved(repo, commit, head, None)
         if named(moved) or MUTATES.search(cmd):
             return named(moved)
-        return set_moved(repo, commit, head, quest)
+        return lapsed(commit)
     parent = git(repo, "rev-parse", f"{commit}^")
     mutation, moved = hunks(repo, parent, commit), hunks(repo, parent, head)
     then = ran_at(repo, own_line(repo, spec, quest, head), int(float(spec.get("submitted") or 0)))
     unchanged = [x for x in mutation if x not in differ(repo, commit, then or head)]
     if unchanged and (not then or ancestor(repo, parent, then)):  # the head's own change, on its base
-        return set_moved(repo, then, head, quest) if then else unchanged
+        return lapsed(then) if then else unchanged
     lines = [
         x
         for x, ranges in mutation.items()

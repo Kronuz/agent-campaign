@@ -58,16 +58,17 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   counts wherever every tracked file in its read set holds what it held, and across up to 40
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
-  `tests/` and `bench/`, never a build file or `requirements*.txt`) the job does not read
-  (`job_reads`: its command does not name it, a named path naming its folder too, since a script
-  reads its siblings, and its `--inputs` do not match it) and no `tested_docs` glob matches;
+  `tests/` and `bench/`, never a build file or `requirements*.txt`; and scratch work under
+  `.scratch/`) the job does not read (`job_reads`: its command does not name it, a named path
+  naming its folder too, since a script reads its siblings, and its `--inputs` do not match it) and
+  no `tested_docs` glob matches;
   scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
   whose changes touch none of the quest's files or own changes nor a file the job reads
   (`job_reads`: what its command names and those paths' folders, its `--inputs`, the build files),
-  with or without `--inputs`; a strict or exclusive job without `--inputs` crosses only main's
-  documentation. The build-test, a gate check without `--inputs`, counts by neither read set nor
-  merges unless `ci=github`, whose run at the exact head tests the merge. Upgrading `campaign` can
-  change keys: run `campaign verify` again. What the key does not see is the submitter's to name:
+  with or without `--inputs`, at any level. The build-test, a gate check without `--inputs`,
+  counts by neither read set nor merges unless `ci=github`, whose run at the exact head tests the
+  merge. Upgrading `campaign` can change keys: run `campaign verify` again. What the key does not
+  see is the submitter's to name:
 
   | Input | How it enters the identity |
   |---|---|
@@ -78,10 +79,12 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   | files outside the checkout | a `--quest` job's key holds the bytes of files its command names in jobs, worktrees or `~`; `submit` warns: build them in the job |
 - **Tags** (`for.json`). `--for A1` records that the job proves criterion A1 of its quest by
   passing; a later run of the same job (same command, level, directory, environment) carries the
-  tag, and `land` reads the newest that counts at the head. `--fails-without` marks a test run
-  where the fix is missing (a mutant, one commit on the head, or the base): the flag owns the
-  inversion, so give the plain test, not `! test`. The job counts only when its `--build` built and
-  its log shows a test that ran and failed (a line starting `FAIL` or `FAILED`, a runner's failed
+  tag, and `land` reads the newest that counts at the head. When a merge from main voids them,
+  `land` reruns those the criterion's journal row cites (or a run of a cited job's command), every
+  tagged one when the row cites none. `--fails-without` marks a test run where the fix is missing
+  (a mutant, one commit on the head, or the base): the flag owns the inversion, so give the plain
+  test, not `! test`. The job counts only when its `--build` built and its log shows a test that
+  ran and failed (a line starting `FAIL` or `FAILED`, a runner's failed
   test, a failed `CHECK(`, an assert, a sanitizer report, a crash); anything else, a timeout alone
   included, reads "its log shows no failed test", so a harness prints `FAIL <what>` first on its
   line for a check that fails. Jobs recorded before the flag inverted keep
