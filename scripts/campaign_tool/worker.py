@@ -633,7 +633,7 @@ def light_holds() -> list[Json]:
     for path in quiet.entries():
         info = quiet.read(path)
         start = quiet.mtime(path)
-        if quiet.get(info, "level") == "light" and start is not None and quiet.live(info):
+        if quiet.get(info, "level") == "light" and start is not None and quiet.get(info, "until").isdigit() and quiet.alive(int(quiet.get(info, "pid") or "0")):
             out.append({"name": path.name, "start": start, "until": float(quiet.get(info, "until"))})
     return out
 
