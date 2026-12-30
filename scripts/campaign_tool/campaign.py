@@ -155,7 +155,7 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
     """What moves each active or in-review quest, and each of its tasks (QUEST--TASK): "held" (its
     State waits on jobs or CI, and a waiter it has is live (`waiters`, `waiting`): no item until each
     ends), "working" (its journal or a task's changed within CAMPAIGN_IDLE
-    seconds, an hour, or a file left changed in its worktrees within it, or a commit since its
+    seconds, an hour, or a file left changed in its worktrees within RECENT, or a commit since its
     last job ended: a contributor at work), "waiting" (only a live waiter moves it: a job of its, or
     one its State names, queued or running, or CI running at its head; or it says ready and only a
     dependency not yet landed holds it, since `after` orders the landing, never the work) or "lead"
@@ -279,14 +279,21 @@ def waiter_outcomes(c: Campaign, pid: str, jobs: list[Json]) -> list[str]:
     return sorted(set(out))
 
 
+RECENT = 900.0  # seconds a file left changed in a worktree marks a contributor at work
+
+
 def touched(c: Campaign, name: str, branch: str, jobs: list[Json], idle: float) -> bool:
     """Whether a contributor works on NAME (a quest, or QUEST--TASK) without a job: a file of its
-    worktree or journal worktree changed and not committed (`newest_change`), or a commit on its
-    branch, after its last job ended and within IDLE seconds."""
+    worktree or journal worktree changed and not committed within RECENT seconds (IDLE when shorter),
+    or a commit on its branch after its last job ended, within IDLE."""
     pid, _, task = name.partition("--")
     p = c.quests[pid]
     record = p.get("tasks", {}).get(task, {}) if task else p
     now = time.time()
+    places = {c.home / x for x in (record.get("worktree"), record.get("journal")) if x}
+    for place in places:
+        if place.is_dir() and now - newest_change(place) < min(RECENT, idle):
+            return True
     ended = [
         float(j["state"]["ended"])
         for j in jobs
@@ -295,16 +302,11 @@ def touched(c: Campaign, name: str, branch: str, jobs: list[Json], idle: float) 
         and (j["spec"].get("task") or "") == task
         and j["state"].get("ended")
     ]
-    since = max(ended, default=float("-inf"))  # what a contributor left before its jobs ended is no work
-    places = {c.home / x for x in (record.get("worktree"), record.get("journal")) if x}
-    for place in places:
-        if place.is_dir() and since < (change := newest_change(place)) and now - change < idle:
-            return True
     if not ended or not branch or idle <= 0:
         return False
     heads = {(r, rev(r, branch)) for r in {c.repo(p), resolved(c.home)} if has_ref(r, branch)}
     last = max((commit_time(r, sha) for r, sha in heads), default=float("-inf"))
-    return last > since and now - last < idle
+    return last > max(ended) and now - last < idle
 
 
 def commit_time(repo: Path, sha: str) -> float:
@@ -314,13 +316,12 @@ def commit_time(repo: Path, sha: str) -> float:
 
 
 def newest_change(worktree: Path) -> float:
-    """When a file left changed or untracked in WORKTREE was last modified, .scratch/ aside (a job's
-    or agent's scratch is no work): -inf when it is clean."""
+    """When a file left changed or untracked in WORKTREE was last modified (-inf when it is clean)."""
     out = git(worktree, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules", check=False)
     entries, paths = iter(out.split("\0")), list[str]()
     for e in entries:
         kind, cut = e[:1], {"1": 8, "2": 9, "u": 10, "?": 1}.get(e[:1])
-        if cut is not None and len(parts := e.split(" ", cut)) > cut and not parts[cut].startswith(".scratch/"):
+        if cut is not None and len(parts := e.split(" ", cut)) > cut:
             paths.append(parts[cut])
         if kind == "2":
             next(entries, None)  # a rename's original path
