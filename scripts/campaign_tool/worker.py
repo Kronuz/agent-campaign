@@ -626,12 +626,34 @@ def slot_dependents(jobs: list[Json]) -> set[str]:
     return {j["id"] for j in queued if first(j)}
 
 
+def light_holds() -> list[Json]:
+    """quiet's light holds whose holder runs, read with quiet's own reader: each one's name, start (when
+    its file was written) and deadline. One past its deadline counts while its holder runs: quiet never
+    stops a light command at its deadline."""
+    out: list[Json] = []
+    for path in quiet.entries():
+        info = quiet.read(path)
+        start = quiet.mtime(path)
+        try:
+            until, pid = int(quiet.get(info, "until")), int(quiet.get(info, "pid") or "0")
+        except ValueError:
+            continue
+        if quiet.get(info, "level") == "light" and start is not None and (pid == 0 or quiet.alive(pid)):
+            out.append({"name": path.name, "start": start, "until": float(until)})
+    return out
+
+
 def plan(
-    jobs: list[Json], now: float, turn: Json, charges: dict[str, int] | None = None
+    jobs: list[Json],
+    now: float,
+    turn: Json,
+    charges: dict[str, int] | None = None,
+    quiet_holds: Callable[[], Collection[Json]] | None = None,
 ) -> tuple[list[Json], list[Json], Json]:
-    """One worker tick, decided from the job records and CHARGES (the light slots measured use takes, by
-    job): the queued jobs to start, in order (a heavy one's state carries its batch), the jobs to skip
-    (one they run after did not succeed), and the drain turn's record ({} for none). A heavy job with a
+    """One worker tick, decided from the job records, CHARGES (the light slots measured use takes, by
+    job) and QUIET_HOLDS (quiet's light holds, `light_holds`, read once a due drain could take its hold):
+    the queued jobs to start, in order (a heavy one's state carries its batch), the jobs to skip (one
+    they run after did not succeed), and the drain turn's record ({} for none). A heavy job with a
     build starts it as light work (state phase "build"); once built, it waits in the heavy queue's order
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
     every due one; a drain takes its hold once it is due (or in a lull) and no light job runs
@@ -648,8 +670,15 @@ def plan(
     fell due (at D, or when a window made it due) overruns E, short of its --minutes, backfill is work
     expected to end within DRAIN_SLACK of now. A job's expectation is what its command's runs measured,
     at most its --minutes; with no run, its --minutes, where it is killed: no job backfills on a guess,
-    and work at its --minutes is ending, not overrunning. The two ceilings:
-    - a due drain waits at most for the work running at D to end, plus DRAIN_SLACK for backfill started
+    and work at its --minutes is ending, not overrunning. A light hold the worker did not start (another
+    session's quiet) that a due drain's hold would also wait behind is work it waits on when it started
+    before the drain could first take its hold (the first moment from its due and its build's end when
+    none of the worker's own work ran): E is then also the earliest of those holds' deadlines, and past it
+    backfill ends within DRAIN_SLACK. While one holds, the drain stays unadmitted, since quiet keeps every
+    new light hold out behind a waiting drain, backfill too; it is admitted at a tick that starts no light
+    work. The two ceilings:
+    - a due drain waits at most for the work running at D, and the outside holds it waits on, to end
+      (an outside hold by its deadline, or while it overruns that), plus DRAIN_SLACK for backfill started
       while that work overran E, plus what a backfill overruns its own expectation by, after the due
       drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
       batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes
@@ -823,13 +852,45 @@ def plan(
     # While that work overruns its expectation, short of its --minutes, backfill may end DRAIN_SLACK past now
     # instead of by its end: never on a backfill's own overrun, so backfill can't chain past it
     opened = float(turn.get("opened") or now)
-    fell_due = min([now, *(min(due_at(j), max(opened, became_ready(j))) for j in ready_drains if j["id"] in overdue)])
+
+    def fall_due(j: Json) -> float:
+        return min(due_at(j), max(opened, became_ready(j)))
+
+    fell_due = min([now, *(fall_due(j) for j in ready_drains if j["id"] in overdue)])
     waited_on = [r for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
+    # the light holds a due drain ready for its hold also waits on: quiet's, not the worker's (job-ID, and
+    # job-ID-build), granted before the drain could first take its hold. One granted since got in only while
+    # the drain stayed out of quiet's queue for backfill: like backfill, it opens no slack and holds no one
+    ready_for_hold = [
+        d
+        for d in ready_drains
+        if d["id"] in overdue and (d["state"].get("phase") == "built" or not d["spec"].get("build"))
+    ]
+    outside: list[Json] = []
+    if quiet_holds is not None and ready_for_hold:
+        # the first moment from a drain's due and its build's end when none of the worker's own work ran
+        could = min(max(fall_due(d), float((d["state"].get("build") or {}).get("ended") or 0)) for d in ready_for_hold)
+        spans: list[tuple[float, float]] = []
+        for v in jobs:
+            st = v["state"]
+            if v["spec"].get("level") != "none" and st.get("started"):
+                end = float(st.get("ended") or (math.inf if states[v["id"]] == "running" else 0))
+                spans += [(float(st["started"]), end)] if end > could else []
+        for begun, end in sorted(spans):
+            if begun > could:
+                break
+            could = max(could, end)
+        runs = {v.get("job", v)["id"] for v in jobs if v.get("job", v)["state"].get("state") == "running"}
+        ours = {f"job-{x}{part}" for x in runs for part in ("", "-build")}
+        outside = [h for h in quiet_holds() if h["name"] not in ours and float(h["start"]) < could]
+    out_by = min((float(h["until"]) for h in outside), default=math.inf)  # the earliest deadline
     overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
-    slack = drain_slack if overruns else 0.0
+    slack = drain_slack if overruns or out_by <= now else 0.0
+    if outside:
+        free_at = max(free_at, out_by)
     # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
     # expectation within the queue's order
-    backfill = bool(overdue) and bool(lights)
+    backfill = bool(overdue) and (bool(lights) or bool(outside))
     queued = queue_order(queued, aged, holds, first, expect if backfill else None)
 
     def ends_by(j: Json) -> float:
@@ -878,6 +939,7 @@ def plan(
     start: list[Json] = []
     skip: list[Json] = []
     reserved = False  # an aged light job too wide for the free slots: the light work behind it waits
+    parked: list[Json] = []  # a due drain only outside holds keep from its hold
     for j in queued:
         deps = [states.get(x, "missing") for x in j["spec"].get("after", [])]
         if any(s not in ("queued", "running", "done") for s in deps):
@@ -921,8 +983,12 @@ def plan(
             continue  # its campaign has its share while another campaign waits
         if held(j):
             continue  # its slot's job runs: it waits its turn, and the jobs behind it go on
-        if is_heavy and drains(j) and light:
-            if of["state"].get("state") == "queued":  # claimed now, it holds nothing until it is admitted
+        if is_heavy and drains(j) and (light or (outside and of["id"] in overdue)):
+            if not light and not parked:  # outside holds alone: admitted after the loop unless backfill starts
+                parked.append(j)
+                busy |= {slot_of(j["spec"])} - {""}
+                drain_busy = True
+            elif of["state"].get("state") == "queued":  # claimed now, it holds nothing until it is admitted
                 start.append({**of, "state": {**of["state"], "phase": "built"}})
                 busy |= {slot_of(j["spec"])} - {""}
                 drain_busy = True
@@ -942,6 +1008,15 @@ def plan(
         bare += 1 if is_bare else 0
         holds[camp(j)] += weight
         late += (weight or 1) if is_late and not is_heavy else 0
+    for j in parked:  # it takes its hold once no light work starts beside it: a tick with none admits it
+        of = j.get("job", j)
+        if light or heavy:
+            if of["state"].get("state") == "queued":
+                start.append({**of, "state": {**of["state"], "phase": "built"}})
+            continue
+        batch = {"since": batch["since"], "jobs": batch["jobs"] + 1} if room else {"since": now, "jobs": 1}
+        state = {**of["state"], "batch": batch}
+        start.append({**of, "state": {**state, "phase": "run"} if of is not j else state})
     return start, skip, turn
 
 
@@ -1266,7 +1341,8 @@ def cmd_worker(a: argparse.Namespace) -> int:
                     if u["slots"] > 1 and since:
                         add_charge(jd / jid, (u["slots"] - 1) * (sampled - since))
             turn = window_info()
-            start, skip, window = plan(jobs, time.time(), turn, {k: int(v["slots"]) for k, v in use.items()})
+            charges = {k: int(v["slots"]) for k, v in use.items()}
+            start, skip, window = plan(jobs, time.time(), turn, charges, light_holds)
             if window != turn:
                 if window:
                     atomic_write(jobs_dir() / ".window", json.dumps(window) + "\n")
