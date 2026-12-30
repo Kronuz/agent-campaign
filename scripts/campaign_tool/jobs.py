@@ -143,7 +143,7 @@ def job_reads(scope: ReadScope) -> Callable[[str], bool]:
     globs, cmd, cwd = scope.inputs, scope.cmd, scope.cwd
     texts = [x for x in (cmd, scope.build) if x]
     code = [x for t in texts for x in named_code(t, cwd)]
-    whole = scope.heavy and bool(scope.build) and not globs
+    whole = False
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
