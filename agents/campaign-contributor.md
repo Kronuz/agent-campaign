@@ -21,7 +21,8 @@ task; your prompt names its worktree, branch, quest file, journal and assignment
   it; `campaign get <id> journal`). Never write campaign files into another repository.
 - Evidence is jobs, not words, run once per round. Iterate in your worktree: build and run targeted
   tests under `quiet light <quest> <minutes> "what" -- cmd`. When the round's code is done, commit
-  it, commit State "ready for review", submit its evidence, then set State "waiting on jobs <ids>":
+  it, commit State "evidence round at <sha>", submit its evidence, then set State "waiting on jobs
+  <ids>":
   `campaign job submit --quest <id> --for A2 ...` (`--fails-without` on the plain test at a mutant,
   once: it holds until the code it reverts changes) and `campaign verify <id> --for A1` for suites,
   sanitizers and crash checks. A code commit after the State holds both until a later commit changes the State;
