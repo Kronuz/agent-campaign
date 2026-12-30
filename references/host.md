@@ -59,15 +59,19 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
   `tests/` and `bench/`, never a build file or `requirements*.txt`) the job does not read
-  (`job_reads`: its command does not name it, a named path naming its folder too, since a script
-  reads its siblings, and its `--inputs` do not match it) and no `tested_docs` glob matches;
+  (`job_reads`: its command neither names it nor names or enters a folder above it (`cd`, `pushd`,
+  a tool's `-C`, `--cwd`), and its `--inputs` do not match it; the files beside a script it names
+  or a folder it enters are read, not the `*.md`, `*.mdx` or `*.rst` write-ups there; declared
+  `--inputs` replace both the entered folders and those files) and no `tested_docs` glob matches;
   scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
   whose changes touch none of the quest's files or own changes nor a file the job reads
-  (`job_reads`: what its command names and those paths' folders, its `--inputs`, the build files),
-  with or without `--inputs`; a strict or exclusive job without `--inputs` crosses only main's
-  documentation. The build-test, a gate check without `--inputs`, counts by neither read set nor
-  merges unless `ci=github`, whose run at the exact head tests the merge. Upgrading `campaign` can
-  change keys: run `campaign verify` again. What the key does not see is the submitter's to name:
+  (`job_reads`: what its command names and what lies under it; the folders it enters and the files
+  beside them or beside a script it names, unless the job declares `--inputs`, which replace both;
+  its `--inputs`; the build files), with or without `--inputs`; a strict or exclusive job without
+  `--inputs` crosses only main's documentation. The build-test, a gate check without `--inputs`,
+  counts by neither read set nor merges unless `ci=github`, whose run at the exact head tests the
+  merge. Upgrading `campaign` can change keys: run `campaign verify` again. What the key does not
+  see is the submitter's to name:
 
   | Input | How it enters the identity |
   |---|---|
@@ -91,12 +95,28 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   (`$CAMPAIGN_STRACE` names another, `""` none); if it passes and the trace ends cleanly, its read
   set is every tracked file its processes touched, with its mode, and every path name. Any other
   job keeps whole-tree identity.
-- **Input-scoped checks.** `campaign new|set ID --inputs NAME=GLOBS` scopes the quest check NAME
-  (an empty GLOBS clears it): its jobs' code is then the blobs matching GLOBS, the build files
-  (`BUILD_FILES`) and every path or folder its command names, so a job at an older commit with the
-  same inputs is the same job (`verify`: "its inputs are unchanged since ..."). Adding or narrowing
-  inputs needs `--weaken`, and a quest keeps the build-test, a gate check without them. GLOBS name
-  everything the command executes: a binary the job builds, by its sources.
+- **Input-scoped checks.** `campaign new|set ID --inputs NAME=GLOBS` scopes the quest check NAME (an
+  empty GLOBS clears it): its jobs' code is then the blobs matching GLOBS, the build files
+  (`BUILD_FILES`) and every path or folder its command names. One resolver names them (`jobs.walk`),
+  and it simulates no shell: each word resolves against the root and every folder the command enters
+  (the spellings above), wherever the word stands, and nothing leaves a folder (`popd`, a subshell's
+  end), so `cd harness && (cd sub && make) && sh run.sh` names harness/run.sh: the set over-reads,
+  never under-reads. Under it lies a floor: a path whose text the command holds, whole or as written
+  from a folder it enters, is named wherever it stands in a word (`${RUN:-harness/run.sh}`, a path
+  in a quoted list, a URL), that file alone, while `walk` alone says which folders are read whole
+  and which files beside them. A `cd` that starts its command enters its folder without naming it;
+  any other (`make -C x`, `echo cd x`) names it too, so it is read whole. A module the command runs
+  by id is named too (`run.py test_x`), not the rest of those folders or its script's. A path with a
+  variable or a glob in it names the folder before that part (`cd harness/$X` reads harness/ whole),
+  and nothing when its first part holds one (`cd harness$S`, `cd harn*`). A path from outside
+  (`$JOB_SRC/tests/x.py`, `/abs/repo/tests/x.py`, `~/x`) names each of its tails (tests/x.py, x.py),
+  and a `cd` to one enters each. `.` names the folder entered, and at the root nothing: `ruff check
+  .` reads what `ruff check` does. A command that may be in more than 64 folders (seven `cd`s) names
+  the root, so everything is read. A job at an older commit with the same inputs is then the same
+  job (`verify`: "its inputs are unchanged since ..."). Adding or narrowing inputs needs `--weaken`,
+  and a quest keeps the build-test, a gate check without them. GLOBS name everything the command
+  executes: a binary the job builds, by its sources, and the helpers beside its script it sources or
+  imports, since `--inputs` replace the script's siblings.
 - **Slots.** `--slot NAME` reuses one checkout per name for incremental builds; its tracked files
   are verified clean at the job's commit before every run (build outputs stay), and one job uses it
   at a time: a job starts, from the worker or `--sync`, only while no running job names its slot

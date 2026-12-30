@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -70,62 +71,190 @@ INPUTS_HELP = (
 
 
 def named_paths(cmd: str, cwd: str) -> list[str]:
-    """The repository paths a command names (its scripts, and folders it enters), relative to the root."""
-    out: list[str] = []
-    for token in re.split(r"[\s;|&()<>=\"'`]+", cmd):
-        word = token[2:] if token.startswith("./") else token
-        if not word or word.startswith(("-", "/", "$", "~")) or set(word) & set("*?[") or word in (".", ".."):
-            continue
-        out += [os.path.normpath(os.path.join(cwd, word)).rstrip("/")] if cwd else [word.rstrip("/")]
-    return [x for x in dict.fromkeys(out) if x and not x.startswith("..")]
+    """The repository paths a command run in CWD names (its scripts, and what it reads by name),
+    relative to the root: each word against every folder the command may be in (`walk`)."""
+    return sorted(walk(cmd, cwd)[0])
 
 
 @functools.lru_cache(maxsize=1 << 12)
-def named_code(cmd: str, cwd: str) -> tuple[str, ...]:
-    """The paths a command run in CWD makes code, each with what lies under it: every path it names
-    (named_paths) and that path's folder below the root (a script there reads its siblings)."""
-    out: list[str] = []
-    for x in named_paths(cmd, cwd):
-        out += [x, *([x.rsplit("/", 1)[0]] if "/" in x else [])]
-    return tuple(dict.fromkeys(out))
+def script_folders(cmd: str, cwd: str) -> tuple[str, ...]:
+    """The folders below the root that hold a path a command run in CWD names (named_paths) or a
+    folder it may be in (entered_folders): a script there reads its siblings."""
+    held = (*named_paths(cmd, cwd), *entered_folders(cmd, cwd))
+    return tuple(dict.fromkeys(x.rsplit("/", 1)[0] for x in held if "/" in x))
+
+
+def entered_folders(cmd: str, cwd: str) -> tuple[str, ...]:
+    """The folders below the root a command run in CWD may be in: CWD (`--cwd`) and each `cd`, `pushd`
+    or `-C` target, however it is spelled and whatever it leaves after; it reads them whole (`walk`)."""
+    return walk(cmd, cwd)[1]
+
+
+PATH_WORD = re.compile(r"[;|&()<>=\"'`]+")  # the shell punctuation between the paths a word holds: --script=x
+GLUE = re.compile(r"[,:@#]+")  # what joins paths in one piece: `a,b`, `a:b`, `@file`, `x.py::Case`, `.#x`
+FLAG = re.compile(r"-\w(?=.*[/.])")  # a short flag with its value glued on: -Tscripts/link.ld
+OUTSIDE = re.compile(r"(?:~[^/]*|\$\w+|\$\{[^}]*\})?/+")  # how a path from outside the folders starts: /x, ~/x, $V/x
+UNTOLD = re.compile(r"[$*?\[{]")  # where a path stops being told: a variable, a glob, a brace
+SYNTAX = re.compile(r"[;|&()<>=\"'`$*?\[{]")  # what a quoted word that is a script holds, and a name does not
+ENTERS = ("cd", "pushd", "-C")  # what enters a folder: the shell's commands, a tool's flag (`make -C`)
+STARTS = re.compile(r"[;&|()`]+|-\w*c")  # the word before a command: punctuation (`words`), a shell's `-c`; or RESERVED
+FOLDERS = 64  # how many folders a command may be in before `walk` names the root
+ROOT = ""  # the root as a named path: everything is read
+
+
+def inside(word: str) -> str:
+    """WORD after how a path from outside the folders starts (OUTSIDE): `$VAR/x/y` is x/y."""
+    outside = OUTSIDE.match(word)
+    return word[outside.end() :] if outside else word
+
+
+def told(token: str) -> list[str]:
+    """The relative paths TOKEN tells, before any folder: itself; the value glued to a short flag
+    (`-Tscripts/link.ld`), none for another flag; with a variable, a glob or a brace in it, the folder
+    before that part, since what lies there is not told; and for a path that starts outside the
+    folders (`/abs/x/y`, `~/x/y`, `$VAR/x/y`) each of its tails (x/y, y), since where the checkout
+    starts in it is not told either."""
+    flag = FLAG.match(token)
+    whole = token[flag.end() :] if flag else token
+    word = inside(whole)
+    outside = word != whole
+    if untold := UNTOLD.search(word):
+        word = os.path.dirname(word[: untold.start()])
+    parts = [x for x in word.split("/") if x]
+    if not parts or word.startswith("-"):
+        return []
+    return ["/".join(parts[i:]) for i in range(len(parts))] if outside else [word]
+
+
+def paths(word: str, folders: Collection[str]) -> list[str]:
+    """The root-relative paths WORD may name from FOLDERS: each piece of it between shell punctuation
+    (PATH_WORD), whole and split at what joins paths (GLUE), as `told`, resolved in each folder;
+    the root itself and what lies above it are none."""
+    pieces = [x for piece in PATH_WORD.split(word) for part in (piece, *GLUE.split(piece)) for x in told(part)]
+    found = (os.path.normpath(os.path.join(here, x)) for x in dict.fromkeys(pieces) for here in folders)
+    return [x for x in found if x not in (".", "..") and not x.startswith("../")]
+
+
+@functools.lru_cache(maxsize=1 << 12)
+def walk(cmd: str, cwd: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The one resolver of a command's folders and its words' paths: (named, entered). It simulates no
+    shell. The folders a command may be in are the root, CWD (`--cwd`) and every `cd`, `pushd` or `-C`
+    target, resolved against each folder before it; nothing leaves one (`popd`, a subshell's end, `cd
+    ..`). Each word (`words`) resolves against all of them (`paths`), wherever it stands: a union, which
+    over-reads and never under-reads. ENTERED are those folders, the root aside. A `cd` that starts its
+    command only enters its target (`cd $SRC/x` each tail of it, as `told`); any other (`echo cd x`,
+    `make -C x`), and one whose target holds a part that is not told (`cd x/$Y`), names it too. A
+    command that may be in more than FOLDERS folders names the root."""
+    found = words(cmd)
+    folders = dict.fromkeys([ROOT, os.path.normpath(cwd) if cwd and cwd != "." else ROOT])
+    args: list[str] = []
+    entering = starts = False  # a `cd` waits for its target; that `cd` starts its command
+    for prev, w in zip([";", *found], found):
+        if entering and not w.startswith("-"):
+            entering, starts = False, starts and not UNTOLD.search(inside(w))
+            folders.update(dict.fromkeys(paths(w, list(folders))))
+            if len(folders) > FOLDERS:
+                return frozenset([ROOT]), ()
+        elif w in ENTERS:
+            entering, starts = True, bool(STARTS.fullmatch(prev)) or prev in RESERVED
+        elif not entering:
+            starts = False
+        if not starts:
+            args.append(w)
+    return frozenset(x for w in args for x in paths(w, folders)), tuple(x for x in folders if x)
 
 
 DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
+RUNNERS = ("unittest", "pytest")  # `-m RUNNER ID...`: its arguments are module ids
+
+
+def words(cmd: str) -> list[str]:
+    """CMD's words as the shell splits them, with `;`, `&`, `|`, parentheses and backticks words of
+    their own, and `#` a character like any other (inside a word it starts no comment). A quoted
+    word that holds spaces (`bash -c '...'`, `'test_x test_y'`) is split again; one that holds no
+    shell syntax stays a word too, after its own (`"docs/my page.md"`, a name). Plain spaces when it
+    does not parse."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&`")
+    lex.whitespace_split, lex.commenters = True, ""
+    try:
+        found = list(lex)
+    except ValueError:
+        return cmd.split()
+    out: list[str] = []
+    for x in found:
+        if x == cmd or not any(c.isspace() for c in x):
+            out.append(x)
+        else:
+            out += [*words(x), *([] if SYNTAX.search(inside(x)) else [x])]
+    return out
 
 
 @functools.lru_cache(maxsize=1 << 12)
-def dotted_ids(cmd: str) -> tuple[str, ...]:
-    """The dotted ids a command holds, file names aside: `tests.test_x`, `test_x.Case.test_y`."""
-    return tuple(x for x in DOTTED.findall(cmd) if not x.endswith(".py"))
+def module_ids(cmd: str) -> tuple[str, ...]:
+    """The module ids a command holds, file names aside: dotted ones (`tests.test_x`,
+    `test_x.Case.test_y`), and the bare arguments of a Python script or of `-m unittest` and `-m
+    pytest` (`run.py test_x`, `run.py -j 4 'test_x test_y'`), up to the end of its command."""
+    bare: list[str] = []
+    args, prev = False, ""
+    for w in words(cmd):
+        if set(w) <= set(";&|()"):
+            args = False
+        elif w.endswith(".py") or (prev == "-m" and w in RUNNERS):
+            args = True
+        elif args and w.isidentifier():
+            bare.append(w)
+        prev = w
+    return tuple(dict.fromkeys([*(x for x in DOTTED.findall(cmd) if not x.endswith(".py")), *bare]))
+
+
+def seen_from(folder: str, path: str) -> str:
+    """PATH as a command in FOLDER writes it, both root-relative: `os.path.relpath` without its
+    system calls."""
+    here, there = folder.split("/"), path.split("/")
+    same = next((i for i, (x, y) in enumerate(zip(here, there)) if x != y), min(len(here), len(there)))
+    return "/".join([".."] * (len(here) - same) + there[same:]) or "."
 
 
 def names_path(cmd: str, cwd: str, path: str) -> bool:
-    """Whether command CMD, run in CWD, names the root-relative PATH: its text holds PATH, whole or
-    relative to CWD, or the dotted module id of the Python file PATH (`-m tools.check`,
-    `run.py test_x.Case.test_y`: an id that starts with the module's dotted path or a tail of it).
+    """Whether command CMD, run in CWD, names the root-relative PATH: one of its words resolves to
+    PATH from a folder it may be in (`walk`); its text holds PATH, whole or as written from a folder
+    it may be in, the floor under `walk`'s splitting (`${RUN:-harness/run.sh}`, a path in a quoted
+    list, a URL), which names PATH alone, never a folder or what lies beside it; or it holds the
+    module id of the Python file PATH (`module_ids`: `-m tools.check`, `run.py test_x`,
+    `run.py test_x.Case.test_y`: an id that starts with its dotted path or a tail of it).
     The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
-    if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd):
+    named, entered = walk(cmd, cwd)
+    if ROOT in named or path in named:
+        return True
+    if path.rsplit("/", 1)[-1] in cmd and (path in cmd or any(seen_from(x, path) in cmd for x in entered)):
         return True
     if not path.endswith(".py"):
         return False
     parts = path[:-3].split("/")
     tails = {".".join(parts[i:]) for i in range(len(parts))}
-    return any(x == t or x.startswith(f"{t}.") for x in dotted_ids(cmd) for t in tails)
+    return any(x == t or x.startswith(f"{t}.") for x in module_ids(cmd) for t in tails)
 
 
 def job_reads(spec: Json) -> Callable[[str], bool]:
     """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
-    or makes code (`named_code`), what its --inputs globs match, and the build files (BUILD_FILES).
-    The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
-    and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
+    and what lies under a path it names; without --inputs, what lies under a folder it enters
+    (`entered_folders`) and beside a path it names or a folder it enters (`script_folders`), a
+    write-up there (`reuse.write_up`) only by name; what its --inputs globs match; and the build
+    files. Declared --inputs replace the entered folders and the siblings: they say what the job
+    reads. The one definition:
+    `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
+    `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    code = named_code(cmd, cwd)
+    named = {*named_paths(cmd, cwd), *(() if globs else entered_folders(cmd, cwd))}
+    beside = set(() if globs else script_folders(cmd, cwd))
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
+        above = [path[:i] for i, c in enumerate(path) if c == "/"]  # its folders, below the root
         return (
             names_path(cmd, cwd, path)
-            or any(path == x or path.startswith(x + "/") for x in code)
+            or not named.isdisjoint([*above, path])
+            or (not beside.isdisjoint(above) and not _reuse.write_up(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
         )
@@ -150,9 +279,12 @@ def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(x, g) for x in listing if x and not is_meta(x) for g in globs)
 
 
+READS_RULE = 2  # `job_reads`' version: digests on disk (`on_commits`) under another are not asked
+
+
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
-    scope = json.dumps([spec["inputs"], spec["cmd"], spec.get("cwd", "")])
+    scope = json.dumps([READS_RULE, spec["inputs"], spec["cmd"], spec.get("cwd", "")])
     tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name for `job_reads`' rule
     digest: str = on_commits(
         (tag, str(repo), commit),
