@@ -830,7 +830,7 @@ def plan(
     # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
     # expectation within the queue's order
     backfill = bool(overdue) and bool(lights)
-    queued = queue_order(queued, aged, holds, first, expect if backfill else None)
+    queued = queue_order(queued, aged, holds, first)
 
     def ends_by(j: Json) -> float:
         """When work J started now must end: by the due of a ready drain that became ready before it, or now
@@ -864,7 +864,7 @@ def plan(
         if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
-            return (1,)
+            return (1, expect(j) if backfill else 0.0)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
 
     # the overdue drains ready for their hold (built, or with nothing to build) and not admitted, ahead of
