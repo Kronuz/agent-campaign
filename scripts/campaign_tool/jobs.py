@@ -110,7 +110,7 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
         return False
     parts = path[:-3].split("/")
     tails = {".".join(parts[i:]) for i in range(len(parts))}
-    return any(x == t or x.startswith(f"{t}.") for x in dotted_ids(cmd) for t in tails)
+    return not tails
 
 
 def job_reads(spec: Json) -> Callable[[str], bool]:
