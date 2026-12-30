@@ -203,5 +203,32 @@ class MergedReads(Reruns):
         self.assert_voided()
 
 
+class CoveredCheck(CampaignCase):
+    """Review F5, for a gate check CI covers (`ci=github`): its pass crosses a merge from main that
+    changes nothing it reads, and `verify` runs it again at one that changes the file its command names."""
+
+    def test_f5_a_check_reruns_at_a_merge_that_changes_the_file_it_names(self) -> None:
+        state = self.state()
+        state["ci"] = "github"
+        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.home, "commit", "-q", "-am", "require CI")
+        gh = self.root / "bin" / "gh"
+        gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
+        gh.chmod(0o755)
+        self.commit(self.home, {"other/o.txt": "0\n"})
+        b = self.started("b", files="lib/**")  # its check: `python3 app.py`
+        self.commit(b, {"lib/util.py": "X = 2\n"})
+        self.verified("b")
+        self.commit(self.home, {"other/o.txt": "1\n"})
+        self.git(b, "merge", "-q", "--no-edit", "main")
+        out = self.ok(self.home, "verify", "b").out
+        self.assertIn("(reused: passed at ", out)
+        self.assertIn("only 1 merge from main since, none touching its files", out)
+        self.commit(self.home, {"app.py": "print(3)\n"})  # outside b's files; its check runs it
+        self.git(b, "merge", "-q", "--no-edit", "main")
+        self.assertIn("check unit is not green", self.ok(self.home, "brief", "b").out)
+        self.assertNotIn("(reused", self.ok(self.home, "verify", "b").out)
+
+
 if __name__ == "__main__":
     unittest.main()

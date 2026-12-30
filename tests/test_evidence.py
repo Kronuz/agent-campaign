@@ -466,8 +466,8 @@ class Evidence(CampaignCase):
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)
         self.commit(self.home, {"notes/n.txt": "1\n2\n3\n4\n5\n6\n"})
-        a = self.started("a", files="app.py")
-        self.commit(a, {"app.py": "print('a')\n"})
+        a = self.started("a", files="tool.py")  # a file b's check does not read (test_job_code_identity: one it does)
+        self.commit(a, {"tool.py": "print('a')\n"})
         self.verified("a")
         b = self.started("b", files="lib/**,notes/**")
         brief = self.home / ".campaign/demo/quests/b.md"
