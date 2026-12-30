@@ -443,6 +443,7 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
 
 FAILS_WITHOUT = 2  # spec["fails_without"]: the command must fail; no field is a self-inverted command that exits 0
 NO_RUN = (126, 127)  # not executable, not found: the command never ran, so it proves nothing
+NO_VERDICT = (125, *NO_RUN)  # refused by the tool, or never ran: an exit no test failure gives
 FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one thing a fails-without counts
     rb"|".join(
         (
@@ -551,11 +552,14 @@ def log_lines(log: Path | None) -> tuple[str, str, str]:
 def fails_without_miss(st: Json, log: Path | None) -> str:
     """Why a finished --fails-without attempt (ST, its output LOG) shows nothing about the fix, or ""
     when it does: its build built and its log shows a test that ran and failed (`FAILED_TEST`, with no
-    `NO_RESULT` line), or the test crashed (`CRASHES`). A test that only timed out (`TIMED_OUT`) shows
-    nothing; any other log shows no failed test."""
+    `NO_RESULT` line), or the test crashed (`CRASHES`). A failed build is its own miss; exits 125-127
+    (`NO_VERDICT`) and a test that only timed out (`TIMED_OUT`) show nothing; any other log shows no
+    failed test."""
     built, code = (st.get("build") or {}).get("exit"), st.get("exit")
     if built not in (None, 0):
-        return f"the mutant did not build: its build failed (exit {built}), so it shows nothing about the fix"
+        return f"the mutant did not build: build failed: not a kill (exit {built}), so it shows nothing about the fix"
+    if code in NO_VERDICT:
+        return f"exit {code} is no test failure (the command was refused or never ran): a miss, never a kill"
     if code == 0:
         return "the test passed without the fix: it must fail there"
     if code == 124:

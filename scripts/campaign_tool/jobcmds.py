@@ -48,6 +48,7 @@ from .evidence import (
 from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
+    at_code,
     attempt_dir,
     claim,
     finish,
@@ -738,6 +739,7 @@ def rerun_jobs(
         if x in specs and slot_of(s) and slot_of(specs[x]) == slot_of(s)
     }
     ids: list[str] = []
+    queued = 0
     for jid in order:
         spec, ended = aims[jid]
         home = rerun_line(c, spec, at)[1]
@@ -753,6 +755,8 @@ def rerun_jobs(
         if lifted:
             spec["priority"] = max(int(spec["priority"]), LANDING_PRIORITY)
         new, reused = submit(spec, build=jid in builds_of)
+        if reused and new == jid and not at_code(found[jid]["spec"], spec):  # its own old run is at other code
+            new, reused = submit(spec, force=True, build=jid in builds_of)
         if lifted and reused:  # a rerun queued before the quest reached landing moves up with it
             lift_queued(new, int(spec["priority"]))
         for t in found[jid].get("tags", []):  # the rerun proves what the job proved
@@ -763,10 +767,25 @@ def rerun_jobs(
             for k, r in spec.get("refs", {}).items()
             if home and same_repo(Path(r["repo"]), home)
         )
-        print(f"{new}" + (" (reused)" if reused else "") + f": {jid} at {spec['commit'][:12]}{moved}")
+        why = f": {kept_why(new, spec)}" if reused else ""
+        print(f"{new}" + (" (reused)" if reused else "") + f": {jid} at {spec['commit'][:12]}{moved}{why}")
         ids.append(new)
+        queued += not reused
+    kept = len(found) - len(specs)
+    if kept or queued < len(ids):  # nothing queued is said, never left to the reader
+        print(
+            f"rerun of {plural(len(found), 'job')}: {queued} queued, {len(ids) - queued} reused, {kept} kept as they are"
+        )
     ensure_worker()
     return ids
+
+
+def kept_why(jid: str, spec: Json) -> str:
+    """Why `job rerun` hands back job JID for SPEC: its state and the code it is at, SPEC's (`at_code`)."""
+    old = resolve_job(jid)
+    at, state = old["spec"].get("commit", ""), old["state"].get("state")
+    same = "the same code tree" if slot_code(old["spec"]) == slot_code(spec) else "whose result counts at this code"
+    return f"kept, {state} at " + ("this commit" if at == spec["commit"] else f"{at[:12]}, {same}")
 
 
 def lift_queued(jid: str, priority: int) -> int | None:
