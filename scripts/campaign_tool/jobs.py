@@ -626,14 +626,7 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
     (`shares`) at its code (`at_code`), which it runs --after or a build of its chain does, to any
     depth JOBS holds (the closure: a build's configuration is that of the builds it ran on). A build at
     other code (a gate a mutant is ordered after), or of directories it does not name, only orders it."""
-    found: dict[str, Json] = {}
-    todo = [spec]
-    while todo:
-        for b in slot_builds(todo.pop(), jobs):
-            if b["id"] not in found and shares(b["spec"], spec) and at_code(spec, b["spec"]):
-                found[b["id"]] = b
-                todo.append(b["spec"])
-    return list(found.values())
+    return [b for b in slot_builds(spec, jobs) if shares(b["spec"], spec) and at_code(spec, b["spec"])]
 
 
 ALL = "*"  # the build directories of a job that may write any
