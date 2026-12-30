@@ -821,7 +821,7 @@ def plan(
         (plus `slack`) once any drain is due, or the running work's end, whichever is later; inf when no drain
         bounds it."""
         if overdue:
-            return max(now + slack, free_at)
+            return max(now, free_at)
         dues = [due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
         return max(min(dues), free_at) if dues else math.inf
 
