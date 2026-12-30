@@ -862,7 +862,7 @@ def row_reruns(stale: list[str], cited: list[tuple[str, str]]) -> list[str]:
     named = [
         x for x in stale if x in ids or ((j := cited_job({}, x)) is not None and evidence_shape(j["spec"]) in shapes)
     ]
-    return named or stale
+    return stale
 
 
 def live_task_job(c: Campaign, pid: str, spec: Json) -> bool:
