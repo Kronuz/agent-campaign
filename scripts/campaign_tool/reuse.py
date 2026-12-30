@@ -239,7 +239,7 @@ def own_code(repo: Path, main_head: str, commit: str) -> dict[str, str]:
     """The quest's own changes at COMMIT: the paths it changes against its merge base with main, with
     their blobs. Job-free: a reader keeps those that are code to its job (`job_code`)."""
     own: dict[str, str] = on_commits(("own", str(repo), main_head, commit), lambda: own_blobs(repo, main_head, commit))
-    return own
+    return {x: b for x, b in own.items() if not doc_path(x)}
 
 
 def docs_note(job: Json) -> str:
