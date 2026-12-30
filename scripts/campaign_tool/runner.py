@@ -76,6 +76,7 @@ from .jobs import (
     fails_without_miss,
     fails_without_shown,
     finish,
+    guards,
     holds,
     job_of,
     load_job,
@@ -760,18 +761,22 @@ def unqueued(spec: Json) -> str:
 def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
     """Why `job rerun` of JOB, a slot job that ended 125 without running, at SPEC (`rerun_aim`) would
     end 125 again: SPEC reads a build directory whose stamp does not hold its code (`refusal`) that no
-    build it runs after builds by name at its code, rerun with it (RERUN, by id: its aim) or queued or
-    running."""
+    build of its chain (`guards`: those it runs after, and theirs in turn) builds by name at its code,
+    rerun with it (RERUN, by id: its aim) or queued or running."""
     st, slot = job["state"], slot_of(spec)
     if not slot or (st.get("state"), st.get("exit")) != ("failed", 125) or deferred(spec):
         return ""
-    rebuilt: set[str] = set()
-    for x in spec.get("after", []):
+    ahead: dict[str, Json] = {}
+    todo = list(spec.get("after", []))
+    while todo:
+        x = todo.pop()
         b = rerun.get(x)
         if b is None and (j := job_of(x)) is not None and j["state"].get("state") in ("queued", "running"):
             b = j["spec"]
-        if b is not None and slot_of(b) == slot and at_code(spec, b):
-            rebuilt |= slot_dirs(b).builds
+        if b is not None and x not in ahead:
+            ahead[x] = {"id": x, "spec": b}
+            todo += b.get("after", [])
+    rebuilt = {d for b in guards(spec, ahead) for d in slot_dirs(b["spec"]).builds}
     return refused(spec, [v for v in refusal(spec, stamp_lines(slot), rebuilt) if v.d != ALL], AGAIN, job["id"])
 
 

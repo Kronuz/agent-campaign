@@ -224,11 +224,13 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     `--build`, and D exists. When the job runs `--after` a build that may write D (at its code, in
     its slot), the writer must be such a build: equal code is not enough, since a configuration
     (flags, environment, untracked inputs) is not code, so a job outside the chain that wrote D
-    moves it, at the job's code and complete too. A job that runs after no build of D names no
-    configuration and takes any complete build at its code. A job that builds D whole itself (its
-    `--build`, or the build its command begins with) asks no stamp of D. A job that names no
-    directory and runs after no build runs unchecked; one that names none after a build that left
-    none complete runs while no job at other code wrote in the slot since.
+    moves it, at the job's code and complete too. The chain is closed over `--after`: a build that a
+    build of the chain ran `--after`, writing a directory the job names at its code, is of it too, so
+    a job `--after` a suite that ran `--after` the build of D runs on that build's D. A job that runs
+    after no build of D names no configuration and takes any complete build at its code. A job that
+    builds D whole itself (its `--build`, or the build its command begins with) asks no stamp of D. A
+    job that names no directory and runs after no build runs unchecked; one that names none after a
+    build that left none complete runs while no job at other code wrote in the slot since.
   - A job at its code, queued or running ahead in its slot, that it runs `--after` or that may
     build D answers `job submit`'s check for D, D made yet or not: claim reads the stamp when the
     job runs.
@@ -243,7 +245,7 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     |---|---|
     | "slot moved: built at X by B; K at Y ran since": a build it runs `--after` held D, and a later job wrote it | `campaign job rerun JOB`, which builds B again; or the two below |
     | "slot moved: ... the slot holds no stamp of it" | `campaign job rerun JOB` |
-    | complete at its code by J, "which this job does not run --after as it does its own build of it" | submit it `--after J`; or the two below |
+    | complete at its code by J, "which is none of the builds this job runs --after, directly or through them, and none of those left it complete" | submit it `--after J`; or the two below |
     | never built, incomplete, at other code, its writer failed or gone from the store, or D is gone | submit it with a `--build` that builds D whole, ending `&& cmake --build D` (or `ninja -C D`, `make -C D`), or begin its command with that build; or submit it `--after` a new build of D at its code that leaves it complete |
     | any of these on a Makefiles tree | the job's own `--build` or leading build alone: no other build leaves the tree complete |
 

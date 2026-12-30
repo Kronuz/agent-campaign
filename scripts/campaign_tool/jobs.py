@@ -623,9 +623,17 @@ def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
 
 def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
     """The builds whose outputs SPEC runs on, its chain: those that write a build directory it names
-    (`shares`) at its code (`at_code`). A build at other code (a gate a mutant is ordered after), or of
-    directories it does not name, only orders it."""
-    return [b for b in slot_builds(spec, jobs) if shares(b["spec"], spec) and at_code(spec, b["spec"])]
+    (`shares`) at its code (`at_code`), which it runs --after or a build of its chain does, to any
+    depth JOBS holds (the closure: a build's configuration is that of the builds it ran on). A build at
+    other code (a gate a mutant is ordered after), or of directories it does not name, only orders it."""
+    found: dict[str, Json] = {}
+    todo = [spec]
+    while todo:
+        for b in slot_builds(todo.pop(), jobs):
+            if b["id"] not in found and shares(b["spec"], spec) and at_code(spec, b["spec"]):
+                found[b["id"]] = b
+                todo.append(b["spec"])
+    return list(found.values())
 
 
 ALL = "*"  # the build directories of a job that may write any
@@ -951,9 +959,17 @@ def outside_only(spec: Json) -> bool:
 
 
 def chain(spec: Json) -> list[Json]:
-    """Job SPEC's chain, the builds it runs on: those it runs --after in its slot at its code (`guards`).
-    The one chain: claim, submit and rerun (`runs_on`, `holds`, `chained`) and the worker's order read it."""
-    return guards(spec, {x: j for x in spec.get("after", []) if (j := job_of(x)) is not None})
+    """Job SPEC's chain, the builds it runs on: those it runs --after in its slot at its code, and
+    those they ran --after in turn (`guards`, over the store's jobs of its slot). The one chain: claim,
+    submit and rerun (`runs_on`, `holds`, `chained`) and the worker's order read it."""
+    jobs: dict[str, Json] = {}
+    slot, todo = slot_of(spec), list(spec.get("after", []))
+    while todo:
+        x = todo.pop()
+        if x not in jobs and (j := job_of(x)) is not None:
+            jobs[x] = j
+            todo += j["spec"].get("after", []) if slot_of(j["spec"]) == slot else []
+    return guards(spec, jobs)
 
 
 def own_builds(spec: Json) -> frozenset[str]:
@@ -1050,10 +1066,11 @@ def write_stamp(slot: str, jid: str, code: str, awaited: Collection[str], dirs: 
 
 
 def awaited(slot: str, jobs: list[Json]) -> set[str]:
-    """The jobs a queued or running job in SLOT runs --after: the stamp keeps their lines."""
+    """The jobs a queued or running job in SLOT runs --after, and the builds of its chain beyond them
+    (`guards`): the stamp keeps their lines."""
     by_id = {j["id"]: j for j in jobs}
     pending = [j for j in jobs if slot_of(j["spec"]) == slot and j["state"].get("state") in ("queued", "running")]
-    return {b["id"] for j in pending for b in slot_builds(j["spec"], by_id)}
+    return {b["id"] for j in pending for b in [*slot_builds(j["spec"], by_id), *guards(j["spec"], by_id)]}
 
 
 def job_of(jid: str) -> Json | None:
@@ -1064,7 +1081,10 @@ def job_of(jid: str) -> Json | None:
 
 DIRTY = " +"  # in a stamp line's code, before the digest of the slot's uncommitted changes: no job's code
 HELD, NEVER, INCOMPLETE, OTHER = "", "never", "incomplete", "other"  # a verdict's kind, by the stamp alone
-UNCHAINED = "unchained"  # complete at the job's code, by a job it does not run --after
+UNCHAINED = "unchained"  # complete at the job's code, by a job outside its chain, which left it complete nowhere
+UNCHAINED_WHY = (
+    "which is none of the builds this job runs --after, directly or through them, and none of those left it complete"
+)
 LOST, FAILED, GONE = "lost", "failed", "gone"  # the stamp holds; its writer or the directory is not there
 MOVED, UNSTAMPED = "moved", "unstamped"  # a build it runs --after built it and it holds no more; that build has no line
 NINJA, MAKE = "ninja", "make"  # a build directory's tool (`build_tool`)
@@ -1228,12 +1248,14 @@ def shown(jid: str, code: str) -> str:
 def moved_since(build: Json) -> str:
     """Why the slot no longer holds BUILD's outputs, by its stamp: no line of BUILD, or a later line
     moved, from a job running --after BUILD alone (`mover`), a directory BUILD left complete or, when
-    it left none, the whole slot. "" when the slot holds them."""
+    it left none, one its chain did (`chain`) or the whole slot. "" when the slot holds them."""
     reader, lines = {**build["spec"], "after": [build["id"]]}, stamp_lines(slot_of(build["spec"]))
     at = max((i for i, x in enumerate(lines) if x.job == build["id"]), default=-1)
     if at < 0:
         return UNSTAMPED_WHY
-    for d in sorted(lines[at].builds) or [ALL]:
+    ids = {b["id"] for b in chain(reader)}
+    theirs = {d for x in lines[:at] if x.job in ids for d in x.builds}
+    for d in sorted(lines[at].builds) or [*sorted(theirs), ALL]:
         m = mover(reader, lines, d, at)
         if m is not None:
             return f"{m.job} at {shown(m.job, m.code)} ran since"
@@ -1330,7 +1352,7 @@ def causes(spec: Json, found: list[Verdict]) -> str:
         elif v.kind == GONE:
             other.append(f"{named} is gone (last built at {coded(x)} by {x.job})")
         elif v.kind == UNCHAINED:
-            other.append(f"{named} is {stamp}, which this job does not run --after as it does its own build of it")
+            other.append(f"{named} is {stamp}, {UNCHAINED_WHY}")
         elif b is not None and m is not None:
             was = f"was built at {coded(b)} by {b.job}, then {m.job} at {coded(m)} may have written it"
             other.append(f"{named} {was} (it is {stamp})")

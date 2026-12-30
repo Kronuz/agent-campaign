@@ -300,6 +300,41 @@ class Truth(CampaignCase):
         self.assertIn(moved, claimed["note"])
         self.passed(self.run_in(self.c, read()))
 
+    def test_f7_a_jobs_chain_is_the_closure_of_its_after_builds(self) -> None:
+        """Round-3 F7 (record 261229-221128-b2193f): T runs after B, the build of `build`, on a command
+        naming no directory, so it may write any and writes none. A reader after T runs on B's `build`:
+        B is of its chain through T. A reader after a job that ran after no build is told no build of
+        its chain left `build` complete, and to run after the one that did. The closure keeps F6: a
+        same-code job outside it that rebuilds `build` moves it, at submit and at claim, and the
+        refused reader's rerun at its code builds B and T again and passes; the stamp keeps B's line
+        while the reader waits."""
+        b = self.built(self.c)
+        t = self.passed(self.run_in(self.c, HIDDEN, "--after", b))
+        x = self.passed(self.run_in(self.c, f"{read()}; true x", "--after", t))
+        jobs = importlib.import_module(self.tool().stamp_lines.__module__)
+        stored = [jobs.load_job(self.root / "jobs" / j) for j in (b, t, x)]
+        self.assertEqual(jobs.chained(stored[2]["spec"], "build"), {t, b})
+        self.assertEqual(jobs.awaited("s", [*stored[:2], {**stored[2], "state": {"state": "queued"}}]), {t, b})
+        lone = self.passed(self.run_in(self.c, f"{HIDDEN}; true lone"))
+        r = self.try_in(self.c, read(), "--after", lone)
+        self.assertIn(f"by {b}, complete, {jobs.UNCHAINED_WHY}", r.text)
+        self.assertIn(f"not queued: submit it --after {b}, whose build of build it then runs on", r.text)
+        other = self.passed(self.run_in(self.c, "echo Asserts > build/flags && ninja -C build"))
+        moved = f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c[:12]} ran since"
+        r = self.try_in(self.c, read(), "--after", t)
+        self.assertIn(moved, r.text)
+        self.assertIn("not queued", r.text)
+        claimed = self.run_in(self.c, f"{read()}; true claimed", "--after", t)
+        self.assertEqual((self.job(claimed)["state"], self.job(claimed)["exit"]), ("failed", 125), self.job(claimed))
+        self.assertIn(moved, self.job(claimed)["note"])
+        r = self.run_cli(self.home, "job", "rerun", claimed, "--commit", self.c)
+        self.assertEqual(r.code, 0, r.text)
+        self.assertIn(f"rerunning {t} too", r.out)
+        self.assertIn(f"rerunning {b} too", r.out)
+        again = r.out.strip().splitlines()[-1].split()[0].rstrip(":")
+        self.run_cli(self.home, "wait", again, "--timeout", "60")
+        self.passed(again)
+
     def test_r1_the_time_fallback_asks_the_same_mover(self) -> None:
         """Design R2-1: with the build's line gone from the stamp, the race reading asks `jobs.mover` of
         the runs between, by what they may write: a writer of `build` at code a doc apart is the same
