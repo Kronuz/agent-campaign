@@ -582,11 +582,10 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
     again, and theirs in turn: all of them when the rerun moves it to new code, else those whose outputs
     the slot no longer holds (`moved_since`: the stamp's one rule, `mover`). Reuse then builds each afresh."""
     spec = specs[jid]
-    aim = rerun_aim(c, spec, at, found)[0]
+    moving = not at_code(spec, rerun_aim(c, spec, at, found)[0])  # a docs-only move keeps its builds
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
-        # each build by its own reads: a docs-only move keeps a build only if that build reads no doc it changed
-        why = "it moves to new code" if not at_code(b["spec"], aim) else moved_since(b)
+        why = "it moves to new code" if moving else moved_since(b)
         if why:
             found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
             print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")
