@@ -1168,7 +1168,7 @@ def docs_apart(spec: Json, other: Json) -> bool:
         if p.returncode:
             return False
         paths = p.stdout.splitlines()
-        if any(not is_meta(x) and (reads(x) or not _reuse.doc_path(x, cmd, tested, cwd)) for x in paths):
+        if any(not is_meta(x) and not _reuse.doc_path(x, cmd, tested, cwd) for x in paths):
             return False
     return True
 

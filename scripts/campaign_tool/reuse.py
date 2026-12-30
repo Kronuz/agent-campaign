@@ -177,7 +177,7 @@ def carried_ancestors(
     merges, newer = 0, commit
     for older in line[1:]:
         paths = [x for x in changed(repo, older, newer) if not is_meta(x)]
-        code = [x for x in paths if reads(x) or not doc_path(x, cmd, tested, cwd)]
+        code = [x for x in paths if not doc_path(x, cmd, tested, cwd)]
         if merged and from_main(repo, newer, main_head):
             if any(touches(x) for x in code):
                 break
