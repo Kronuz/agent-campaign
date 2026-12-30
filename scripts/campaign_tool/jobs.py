@@ -158,7 +158,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
     `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
     entered = entered_folders(cmd, cwd)
-    named = [x for x in named_paths(cmd, cwd) if x not in entered] + ([] if globs else list(entered))
+    named = named_paths(cmd, cwd)
     beside = () if globs else script_folders(cmd, cwd)
 
     def reads(path: str) -> bool:
