@@ -625,7 +625,7 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
     """The builds whose outputs SPEC runs on, its chain: those that write a build directory it names
     (`shares`) at its code (`at_code`). A build at other code (a gate a mutant is ordered after), or of
     directories it does not name, only orders it."""
-    return [b for b in slot_builds(spec, jobs) if shares(b["spec"], spec) and at_code(spec, b["spec"])]
+    return [b for b in slot_builds(spec, jobs) if shares(b["spec"], spec) and slot_code(b["spec"]) == slot_code(spec)]
 
 
 ALL = "*"  # the build directories of a job that may write any
