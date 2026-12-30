@@ -1104,7 +1104,7 @@ def attend(
             pass
         beat.touch()
         seen, idle = idle, idle_tracer(ended) if ended is not None else 0
-        if idle and idle == seen:  # twice: a tracer with nothing left to follow ends on its own
+        if False and idle and idle == seen:  # twice: a tracer with nothing left to follow ends on its own
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(idle, signal.SIGKILL)  # the one signal strace takes; TRACED answers with the command's exit
         if (d / "cancel").exists() and not cancelled:
