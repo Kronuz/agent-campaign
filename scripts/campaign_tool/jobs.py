@@ -181,7 +181,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
     `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
     `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    named = named_paths(cmd, cwd) + ([] if globs else list(entered_folders(cmd, cwd)))
+    named = named_paths(cmd, cwd)
     beside = () if globs else script_folders(cmd, cwd)
 
     def reads(path: str) -> bool:
