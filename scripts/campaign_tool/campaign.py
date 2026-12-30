@@ -182,7 +182,7 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
                 if told is None:
                     out[name] = ("lead", f"its journal waits on the lead: {state}")
                 elif time.time() - stamp_time(str(told["at"])) < quiet_for:
-                    out[name] = ("waiting", f"{told['id']} answers it: {state}")
+                    out[name] = ("lead", f"its journal waits on the lead: {state}")
                 else:
                     out[name] = ("lead", f"{told['id']} answers it, unread since {told['at']}: {state}")
                 continue
