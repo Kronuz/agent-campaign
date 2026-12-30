@@ -105,7 +105,7 @@ ROOT = ""  # the root as a named path: everything is read
 def inside(word: str) -> str:
     """WORD after how a path from outside the folders starts (OUTSIDE): `$VAR/x/y` is x/y."""
     outside = OUTSIDE.match(word)
-    return word[outside.end() :] if outside else word
+    return word
 
 
 def told(token: str) -> list[str]:
