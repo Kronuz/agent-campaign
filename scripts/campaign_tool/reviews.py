@@ -17,6 +17,7 @@ from .ci import check_evidence, ci_carried, ci_covers, ci_gate
 from .core import (
     CI_CHECK,
     FAILED,
+    LENSES,
     CampaignError,
     Json,
     csv,
@@ -664,6 +665,17 @@ def newest_read(c: Campaign, pid: str, lens: str) -> Json | None:
     return None
 
 
+def bound_lenses(c: Campaign, pid: str) -> list[str]:
+    """The quest's lenses, then each other lens whose written review binds: its newest round says CHANGES
+    or REJECT, or its rounds are out of order. It binds as an owed lens does, until accepted or approved."""
+    lenses: list[str] = c.quests[pid]["lenses"]
+    written = [x for x in LENSES if x not in lenses and review_path(c, pid, x).exists()]
+    return [
+        *lenses,
+        *(x for x in written if (r := newest_read(c, pid, x)) is None or r["verdict"] in ("CHANGES", "REJECT")),
+    ]
+
+
 def hunt_candidates(c: Campaign, pid: str, lens: str) -> list[str]:
     """The newest round's findings marked Introduced main: they block nothing, and each is a hunt row."""
     r = newest_read(c, pid, lens)
@@ -872,12 +884,14 @@ def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]
     need = lens_floor(p["risk"], p["lenses"])
     if need:
         gaps.append(f"{p['risk']} risk needs {' and '.join(need)}: `campaign set {pid} lenses=...`")
-    for lens in p["lenses"]:
+    for lens in bound_lenses(c, pid):
         acc = p.get("accepted", {}).get(lens)
         if not acc:
             hunt = hunt_candidates(c, pid, lens)
+            rel = review_path(c, pid, lens).relative_to(c.home)
+            written = "" if lens in p["lenses"] else f" ({rel} binds, though {lens} is not among its lenses)"
             gaps.append(
-                f"{lens} review not accepted: {review_step(verdict(c, pid, lens), pid, lens)}"
+                f"{lens} review not accepted{written}: {review_step(verdict(c, pid, lens), pid, lens)}"
                 + (f"; hunt candidates (Introduced main): {', '.join(hunt)}: a hunt.md row each" if hunt else "")
             )
         elif acc.get("criteria") != criteria_hash(c, pid):
