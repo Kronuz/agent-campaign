@@ -91,7 +91,8 @@ class MergeKeeps(CampaignCase):
         tool = campaign_module()
         reads = tool.job_reads(tool.read_scope(self.spec(bench)))
         self.assertEqual([reads(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, False, False])
-        beside = tool.job_reads(tool.read_scope({**self.spec(bench), "inputs": []}))  # --inputs replace its siblings
+        light = {**self.spec(bench), "inputs": None, "level": "light"}  # declared --inputs replace its siblings
+        beside = tool.job_reads(tool.read_scope(light))
         self.assertEqual([beside(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, True, False])
         self.commit(self.home, {"src/alloc.c": "slow\n"})  # outside the file set and the command, built from
         refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
