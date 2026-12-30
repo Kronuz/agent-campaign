@@ -177,7 +177,7 @@ def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
 
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
-    scope = json.dumps(list(read_scope(spec)))
+    scope = json.dumps([spec.get("inputs") or [], spec["cmd"], spec.get("cwd", "")])
     tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name: the job's read scope
     digest: str = on_commits(
         (tag, str(repo), commit),
