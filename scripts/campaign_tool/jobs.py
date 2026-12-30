@@ -159,7 +159,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
     entered = entered_folders(cmd, cwd)
     named = [x for x in named_paths(cmd, cwd) if x not in entered] + ([] if globs else list(entered))
-    beside = () if globs else script_folders(cmd, cwd)
+    beside = script_folders(cmd, cwd)
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
