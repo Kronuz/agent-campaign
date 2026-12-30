@@ -226,8 +226,6 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
     named, entered = walk(cmd, cwd)
     if ROOT in named or path in named:
         return True
-    if path.rsplit("/", 1)[-1] in cmd and (path in cmd or any(seen_from(x, path) in cmd for x in entered)):
-        return True
     if not path.endswith(".py"):
         return False
     parts = path[:-3].split("/")
