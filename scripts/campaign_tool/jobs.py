@@ -1296,7 +1296,7 @@ def remedies(v: Verdict, where: str = CLAIM) -> tuple[str, ...]:
     found = REMEDIES.get(v.kind, ())
     if v.d == ALL:
         found = tuple(r for r in found if r == RERUN)
-    elif v.tool == MAKE:
+    elif v.tool == MAKE and not found:
         found = tuple(r for r in found if r == BUILD)
     return tuple(r for r in found if r != RERUN or where in RERUNS)
 
