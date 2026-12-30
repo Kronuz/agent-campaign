@@ -129,7 +129,7 @@ def set_at_head(states: list[State], found: str) -> bool:
     return bool(states) and any(s != states[0][1] for s in [found, *(x[1] for x in states)])
 
 
-READY = "evidence round"  # the journal State that opens a round: its evidence runs then
+READY = "ready for review"  # the journal State that opens a round: its evidence runs then
 
 
 def journal_of(p: Json, pid: str, task: str = "") -> tuple[str, str]:
