@@ -874,6 +874,13 @@ def plan(
                 if v["spec"].get("level") != "none" and float(v["state"].get("started") or math.inf) < ready_at
             ]
             could = min(could, max([ready_at, *ran]))
+        spans = sorted(
+            (float(v["state"]["started"]), float(v["state"].get("ended") or math.inf))
+            for v in jobs
+            if v["spec"].get("level") != "none" and v["state"].get("started")
+        )
+        for begun, end in spans:
+            could = max(could, end) if begun <= could else could
         runs = {v.get("job", v)["id"] for v in jobs if v.get("job", v)["state"].get("state") == "running"}
         ours = {f"job-{x}{part}" for x in runs for part in ("", "-build")}
         outside = [h for h in quiet_holds() if h["name"] not in ours and float(h["start"]) < could]
