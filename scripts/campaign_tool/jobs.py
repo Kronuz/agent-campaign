@@ -124,8 +124,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         return (
-            names_path(cmd, cwd, path)
-            or any(path == x or path.startswith(x + "/") for x in code)
+            any(path == x or path.startswith(x + "/") for x in code)
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
         )
