@@ -78,7 +78,7 @@ if TYPE_CHECKING:  # annotations only: they import this module, so importing the
     from .campaign import Campaign
 
 
-ROUND_END = re.compile(r"(?:evidence round|waiting on jobs|ready for review)\b", re.I)
+ROUND_END = re.compile(r"(?:waiting on jobs|ready for review)\b", re.I)
 
 
 def ready(state: str) -> bool:
