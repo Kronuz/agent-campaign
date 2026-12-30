@@ -59,12 +59,14 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
   `tests/` and `bench/`, never a build file or `requirements*.txt`) the job does not read
-  (`job_reads`: its command does not name it, a named path naming its folder too, since a script
-  reads its siblings, and its `--inputs` do not match it) and no `tested_docs` glob matches;
+  (`job_reads`: its command names neither it nor a folder above it, and its `--inputs` do not
+  match it; a script reads its code siblings, not the prose beside it) and no `tested_docs` glob
+  matches;
   scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
   whose changes touch none of the quest's files or own changes nor a file the job reads
-  (`job_reads`: what its command names and those paths' folders, its `--inputs`, the build files),
-  with or without `--inputs`; a strict or exclusive job without `--inputs` crosses only main's
+  (`job_reads`: what its command names and what lies under it, the code beside it unless the job
+  declares `--inputs`, which replace that, its `--inputs`, the build files), with or without
+  `--inputs`; a strict or exclusive job without `--inputs` crosses only main's
   documentation. The build-test, a gate check without `--inputs`, counts by neither read set nor
   merges unless `ci=github`, whose run at the exact head tests the merge. Upgrading `campaign` can
   change keys: run `campaign verify` again. What the key does not see is the submitter's to name:
@@ -93,7 +95,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   job keeps whole-tree identity.
 - **Input-scoped checks.** `campaign new|set ID --inputs NAME=GLOBS` scopes the quest check NAME
   (an empty GLOBS clears it): its jobs' code is then the blobs matching GLOBS, the build files
-  (`BUILD_FILES`) and every path or folder its command names, so a job at an older commit with the
+  (`BUILD_FILES`) and every path or folder its command names, a module it runs by id too
+  (`run.py test_x`), not the rest of its script's folder; so a job at an older commit with the
   same inputs is the same job (`verify`: "its inputs are unchanged since ..."). Adding or narrowing
   inputs needs `--weaken`, and a quest keeps the build-test, a gate check without them. GLOBS name
   everything the command executes: a binary the job builds, by its sources.

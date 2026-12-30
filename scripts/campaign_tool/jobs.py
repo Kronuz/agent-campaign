@@ -81,28 +81,28 @@ def named_paths(cmd: str, cwd: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=1 << 12)
-def named_code(cmd: str, cwd: str) -> tuple[str, ...]:
-    """The paths a command run in CWD makes code, each with what lies under it: every path it names
-    (named_paths) and that path's folder below the root (a script there reads its siblings)."""
-    out: list[str] = []
-    for x in named_paths(cmd, cwd):
-        out += [x, *([x.rsplit("/", 1)[0]] if "/" in x else [])]
-    return tuple(dict.fromkeys(out))
+def script_folders(cmd: str, cwd: str) -> tuple[str, ...]:
+    """The folders below the root of the paths a command run in CWD names (named_paths): a script
+    there reads its siblings."""
+    return tuple(dict.fromkeys(x.rsplit("/", 1)[0] for x in named_paths(cmd, cwd) if "/" in x))
 
 
 DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
+SCRIPT_ARGS = re.compile(r"\.py((?:[ \t]+[^\s;|&()<>\"'`]+)*)")  # a Python script's arguments: run.py test_x
 
 
 @functools.lru_cache(maxsize=1 << 12)
-def dotted_ids(cmd: str) -> tuple[str, ...]:
-    """The dotted ids a command holds, file names aside: `tests.test_x`, `test_x.Case.test_y`."""
-    return tuple(x for x in DOTTED.findall(cmd) if not x.endswith(".py"))
+def module_ids(cmd: str) -> tuple[str, ...]:
+    """The module ids a command holds, file names aside: dotted ones (`tests.test_x`,
+    `test_x.Case.test_y`), and a Python script's bare arguments (`run.py test_x`)."""
+    bare = [x for args in SCRIPT_ARGS.findall(cmd) for x in args.split() if x.isidentifier()]
+    return tuple(dict.fromkeys([*(x for x in DOTTED.findall(cmd) if not x.endswith(".py")), *bare]))
 
 
 def names_path(cmd: str, cwd: str, path: str) -> bool:
     """Whether command CMD, run in CWD, names the root-relative PATH: its text holds PATH, whole or
-    relative to CWD, or the dotted module id of the Python file PATH (`-m tools.check`,
-    `run.py test_x.Case.test_y`: an id that starts with the module's dotted path or a tail of it).
+    relative to CWD, or the module id of the Python file PATH (`module_ids`: `-m tools.check`,
+    `run.py test_x`, `run.py test_x.Case.test_y`: an id that starts with its dotted path or a tail of it).
     The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
     if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd):
         return True
@@ -110,22 +110,25 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
         return False
     parts = path[:-3].split("/")
     tails = {".".join(parts[i:]) for i in range(len(parts))}
-    return any(x == t or x.startswith(f"{t}.") for x in dotted_ids(cmd) for t in tails)
+    return any(x == t or x.startswith(f"{t}.") for x in module_ids(cmd) for t in tails)
 
 
 def job_reads(spec: Json) -> Callable[[str], bool]:
     """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
-    or makes code (`named_code`), what its --inputs globs match, and the build files (BUILD_FILES).
-    The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
-    and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
+    and what lies under a path it names; without --inputs, the code beside one (`script_folders`; prose
+    there, `reuse.prose`, only by name); what its --inputs globs match; and the build files (BUILD_FILES).
+    Declared --inputs replace the siblings: they say what the job reads. The one definition:
+    `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
+    `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    code = named_code(cmd, cwd)
+    named, beside = named_paths(cmd, cwd), () if globs else script_folders(cmd, cwd)
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         return (
             names_path(cmd, cwd, path)
-            or any(path == x or path.startswith(x + "/") for x in code)
+            or any(path == x or path.startswith(x + "/") for x in named)
+            or (any(path.startswith(x + "/") for x in beside) and not _reuse.prose(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
         )
@@ -150,9 +153,12 @@ def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(x, g) for x in listing if x and not is_meta(x) for g in globs)
 
 
+READS_RULE = 2  # `job_reads`' version: digests on disk (`on_commits`) under another are not asked
+
+
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
-    scope = json.dumps([spec["inputs"], spec["cmd"], spec.get("cwd", "")])
+    scope = json.dumps([READS_RULE, spec["inputs"], spec["cmd"], spec.get("cwd", "")])
     tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name for `job_reads`' rule
     digest: str = on_commits(
         (tag, str(repo), commit),
