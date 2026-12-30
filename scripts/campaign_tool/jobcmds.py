@@ -586,7 +586,7 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
         # each build by its own reads: a docs-only move keeps a build only if that build reads no doc it changed
-        why = "it moves to new code" if not at_code(b["spec"], aim) else moved_since(b)
+        why = "it moves to new code" if slot_code(aim) != slot_code(b["spec"]) else moved_since(b)
         if why:
             found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
             print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")
