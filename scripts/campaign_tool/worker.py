@@ -1064,7 +1064,7 @@ def plan(
 
 
 IDLE_BEAT = 60.0  # seconds an unchanged cause goes unwritten in idle.log; a reader counts a line for two at most
-IDLE_SIZE = 1 << 20  # bytes idle.log may reach before its lines over a day old are dropped
+IDLE_SIZE = 1 << 20  # bytes idle.log may reach before it is cut to its newest half
 IDLE_WHAT = {  # each cause in idle.log, as `campaign status` words it
     "drain": "while a drain held the machine",
     "quiet": "while quiet kept an admitted drain waiting",
@@ -1114,7 +1114,8 @@ def note_idle(cause: Json, last: Json, now: float) -> Json:
     """Appends CAUSE (`idle_cause`'s; {} when no drain keeps a light slot idle) to idle.log as one JSON
     line, stamped, when what holds the slots (cause, drain, on) differs from LAST, the line before it, or
     LAST is IDLE_BEAT old: a line stands until the next, two IDLE_BEAT at most, so a dead worker's last
-    one ends. Nothing follows a line that names no cause. Returns the last line written."""
+    one ends. Nothing follows a line that names no cause. Past IDLE_SIZE the file keeps its newest lines,
+    half of IDLE_SIZE in bytes. Returns the last line written."""
     key = ("cause", "drain", "on")
     same = [cause.get(k) for k in key] == [last.get(k) for k in key]
     if same and (not cause or now - float(last.get("at") or 0) < IDLE_BEAT):
@@ -1123,22 +1124,30 @@ def note_idle(cause: Json, last: Json, now: float) -> Json:
     path = jobs_dir() / "idle.log"
     with contextlib.suppress(OSError):
         if path.stat().st_size > IDLE_SIZE:
-            atomic_write(path, "".join(json.dumps(x) + "\n" for x in idle_lines(now - 86400)))
+            newest = path.read_bytes()[-(IDLE_SIZE // 2) :]
+            atomic_write(path, newest[newest.find(b"\n") + 1 :])  # from its first whole line
     with contextlib.suppress(OSError), open(path, "a") as fh:
         fh.write(json.dumps(line) + "\n")
     return line
 
 
 def idle_lines(since: float) -> list[Json]:
-    """idle.log's lines from SINCE on, with the last one before it: the cause standing at SINCE."""
+    """idle.log's lines from SINCE on, with the last one before it: the cause standing at SINCE. Each has
+    its time (at, a float), cause (a str, "" for none) and free slots (an int); a line that is not such a
+    record (not UTF-8, not JSON, a field of another type) is skipped."""
     out: list[Json] = []
-    with contextlib.suppress(OSError), open(jobs_dir() / "idle.log") as fh:
-        for text in fh:
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                line = json.loads(text)
-                if float(line["at"]) < since:
-                    out = []
-                out.append(line)
+    data = b""
+    with contextlib.suppress(OSError):
+        data = (jobs_dir() / "idle.log").read_bytes()
+    for raw in data.splitlines():
+        with contextlib.suppress(ValueError, KeyError, TypeError, ArithmeticError, RecursionError):
+            line = json.loads(raw.decode())
+            at, free, cause = float(line["at"]), int(line.get("free") or 0), line.get("cause") or ""
+            if not isinstance(cause, str):
+                continue
+            if at < since:
+                out = []
+            out.append({**line, "at": at, "free": free, "cause": cause})
     return out
 
 
@@ -1148,14 +1157,14 @@ def idle_kept(since: float, now: float) -> dict[str, list[float]]:
     lines = idle_lines(since)
     out: dict[str, list[float]] = {}
     for line, after in zip(lines, [*lines[1:], {"at": now}]):
-        if not line.get("cause"):
+        if not line["cause"]:
             continue
-        start = max(since, float(line["at"]))
-        minutes = (min(float(after["at"]), float(line["at"]) + 2 * IDLE_BEAT, now) - start) / 60
+        start = max(since, line["at"])
+        minutes = (min(after["at"], line["at"] + 2 * IDLE_BEAT, now) - start) / 60
         if minutes > 0:
-            kept = out.setdefault(str(line["cause"]), [0.0, 0.0])
+            kept = out.setdefault(line["cause"], [0.0, 0.0])
             kept[0] += minutes
-            kept[1] += minutes * int(line.get("free") or 0)
+            kept[1] += minutes * line["free"]
     return out
 
 

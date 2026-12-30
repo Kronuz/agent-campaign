@@ -277,6 +277,44 @@ class DrainIdleTrace(unittest.TestCase):
         self.assertEqual(m.queue_health([], NOW)["kept"], {})
         self.assertFalse(any("kept light slots idle" in x for x in m.health_lines(m.queue_health([], NOW))))
 
+    def test_a_corrupt_log_stops_neither_status_nor_the_worker(self) -> None:
+        """F1: a line that is not a record is skipped, whoever reads it. Of three lines in the hour (bytes
+        that are not UTF-8, a record whose free slots are "abc", a valid one) `campaign status` counts the
+        valid one; a JSON line that is no object, a cause that is no string and a time that is none read
+        the same. Past IDLE_SIZE `note_idle` cuts the file to its newest lines, half of IDLE_SIZE at most,
+        from a whole line, corrupt lines and all, and appends."""
+        m = self.module
+        log = self.store / "idle.log"
+        valid = {"at": NOW - 600, "cause": "backfill", "free": 6}
+        bad = [
+            b'{"at": 1799999000.0, "cause": "light", "free": 2, "on": "\xff\xfe"}',
+            json.dumps({"at": NOW - 900, "cause": "build", "free": "abc"}).encode(),
+            json.dumps(valid).encode(),
+        ]
+        log.write_bytes(b"\n".join(bad) + b"\n")
+        self.assertEqual(m.idle_kept(NOW - 3600, NOW), {"backfill": [2.0, 12.0]})
+        said = m.health_lines(m.queue_health([], NOW))
+        want = f"a drain kept light slots idle, last hour: 2 min behind backfill (12 slot-minutes): {log}"
+        self.assertEqual(said[2], want)
+        more = [b"[1, 2]", b'"at"', b"7", b'{"at": "soon", "cause": "light"}', b'{"at": 1e999, "free": 1e999}']
+        more += [json.dumps({"at": NOW - 800, "cause": ["light"], "free": 1}).encode(), b"[" * 100_000]
+        log.write_bytes(b"\n".join([*more, *bad]) + b"\n")
+        self.assertEqual(m.idle_kept(NOW - 3600, NOW), {"backfill": [2.0, 12.0]})
+        # past IDLE_SIZE: the newest half, by bytes, from a whole line
+        old = json.dumps({"at": NOW - 7200, "cause": "drain", "free": 4, "pad": "x" * 200}).encode()
+        count = m.IDLE_SIZE // len(old) + 2
+        log.write_bytes(b"\n".join([*[old] * count, *bad]) + b"\n")
+        self.assertGreater(log.stat().st_size, m.IDLE_SIZE)
+        line = m.note_idle({"cause": "drain", "drain": "d1", "on": "d1", "free": 4}, {}, NOW)
+        kept = log.read_bytes().split(b"\n")
+        self.assertLessEqual(log.stat().st_size, m.IDLE_SIZE // 2 + len(json.dumps(line)) + 1)
+        self.assertGreater(log.stat().st_size, m.IDLE_SIZE // 2 - len(old))
+        self.assertEqual(kept[0], old)  # no line cut in two
+        self.assertEqual(kept[-5:], [*bad, json.dumps(line).encode(), b""])
+        self.assertEqual(m.note_idle({"cause": "drain", "drain": "d1", "on": "d2"}, line, NOW + 1)["at"], NOW + 1)
+        self.assertLess(log.stat().st_size, m.IDLE_SIZE // 2 + 1000)  # under IDLE_SIZE: appended, not cut again
+        self.assertEqual(set(m.idle_kept(NOW - 3600, NOW + 60)), {"backfill", "drain"})
+
 
 class WorkerWritesIdleLog(CampaignCase):
     """One real worker tick over a store: an admitted drain, quiet keeping its request waiting, and a
