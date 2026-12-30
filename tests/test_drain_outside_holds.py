@@ -1,14 +1,15 @@
 """A due drain whose hold would also wait behind light holds the worker did not start (another session's
 quiet light) backfills by them: the queued work expected to end by the earliest of their deadlines starts
 beside it, by drain-backfill's order and bounds, while the drain stays out of quiet's queue (quiet keeps
-every new light hold out behind a waiting drain); past that deadline, backfill ends within DRAIN_SLACK.
-Only holds granted before the drain could first take its hold count, and with none it plans as
-drain-backfill does."""
+every new light hold out behind a waiting drain). A hold counts as quiet counts it (`quiet.live`), never
+past its deadline, and only one granted before the drain could first take its hold (when the work running
+as it fell due ends, backfill since aside); with none, it plans as drain-backfill does."""
 
 from __future__ import annotations
 
 import os
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from typing import Any
@@ -190,6 +191,12 @@ class DrainOutsideHolds(unittest.TestCase):
         """A light hold of quiet's, as `light_holds` reads it: granted at START, its deadline UNTIL."""
         return {"name": name, "start": start, "until": until}
 
+    @staticmethod
+    def quiet_at(d: Path, now: float) -> Any:
+        """quiet reading its records from D with the clock at NOW: a hold's deadline is against NOW."""
+        clock = types.SimpleNamespace(time=lambda: now, strftime=quiet.time.strftime)
+        return mock.patch.multiple(quiet, DIR=d, time=clock)
+
     def plan(self, jobs: list[Any], holds: list[Any] | None, now: float = NOW) -> dict[str, Any]:
         """What the tick starts, by id: each job's state."""
         reader = None if holds is None else lambda: holds
@@ -236,19 +243,24 @@ class DrainOutsideHolds(unittest.TestCase):
         self.assertEqual({drain["id"]}, set(got))
         self.assertNotEqual(got[drain["id"]].get("phase"), "built")
 
-    def test_past_the_deadline_backfill_ends_within_the_slack(self) -> None:
-        """A2: the outside hold the drain waits on is past its deadline (NOW - 100) and its holder still runs:
-        quiet never stops a light command at its deadline. Work expected to end within DRAIN_SLACK (600 s)
-        starts, measured (15 s, 590 s) or declared 5 minutes; work past it waits, measured (610 s) or
-        declared 30 minutes."""
+    def test_a_hold_past_its_deadline_is_not_waited_on(self) -> None:
+        """A2: quiet counts a light hold past its deadline as gone, its holder running or not, and lets a
+        waiting drain take its hold. Read from quiet's record, such a hold keeps no drain out: the plan is
+        drain-backfill's, the drain admitted and nothing started beside it. Before its deadline, the same
+        record backfills a 590 s job."""
         drain = self.drain()
-        fits = [self.job("light", cmd, NOW - 200) for cmd in ("quick", "mid")]
-        fits.append(self.job("light", "new", NOW - 200, minutes=5))
-        late = [self.job("light", cmd, NOW - 200) for cmd in ("long", "unknown")]
-        history = [self.ran(cmd, s) for cmd, s in (("quick", 15), ("mid", 590), ("long", 610))]
-        got = self.plan([*history, drain, *fits, *late], [self.hold(NOW - 3700, NOW - 100)])
-        self.assertEqual(got.get(drain["id"], {}).get("phase"), "built", got)
-        self.assertEqual({j["id"] for j in fits} | {drain["id"]}, set(got))
+        mid = self.job("light", "mid", NOW - 200)
+        jobs = [self.ran("mid", 590), drain, mid]
+        for until, backfills in ((NOW - 100, False), (NOW + 1000, True)):
+            with self.subTest(until=until):
+                with tempfile.TemporaryDirectory() as d, self.quiet_at(Path(d), NOW):
+                    (Path(d) / "outside").write_text(f"until={int(until)}\npid={os.getpid()}\nlevel=light\n")
+                    os.utime(Path(d) / "outside", (NOW - 3700, NOW - 3700))
+                    start, _, _ = self.module.plan(jobs, NOW, {}, None, self.module.light_holds)
+                got = {j["id"]: j["state"] for j in start}
+                self.assertEqual(backfills, mid["id"] in got, got)
+                if not backfills:
+                    self.assertEqual(self.plan(jobs, None), got)
 
     def test_no_outside_hold_plans_as_drain_backfill(self) -> None:
         """A2: with no light hold outside the worker (none on record, or only its own jobs' job-ID and
@@ -294,16 +306,16 @@ class DrainOutsideHolds(unittest.TestCase):
 
     def test_the_drain_takes_its_hold_within_the_deadline(self) -> None:
         """A2, tick by tick (30 s), each job running its measured length except where it overruns, the drain
-        due at NOW - 300 behind an outside hold (deadline NOW + 1000) whose holder runs to NOW + HELD: the
-        jobs queued at NOW that end by the deadline start at NOW; a job queued at NOW + 1050 starts only
-        while the hold overruns, and only if it ends within DRAIN_SLACK; the drain is admitted at the first
-        tick with no light job of the worker's running that starts none, by the deadline plus DRAIN_SLACK
-        and its backfill's own overrun."""
+        due at NOW - 300 behind an outside hold (deadline NOW + 1000) whose holder runs to NOW + HELD, which
+        quiet counts until the earlier of the two: the jobs queued at NOW that end by the deadline start at
+        NOW; past the deadline the hold is gone, so a job queued at NOW + 1050 waits for the drain, which
+        waits only for its backfill's overrun; the drain is admitted at the first tick with no light job of
+        the worker's running that starts none."""
         lengths = {"a": 100.0, "b": 900.0, "c": 1500.0, "quick": 15.0, "big": 700.0}
         cases = (  # the hold's holder ends, b's run this time, what starts when, the drain's admission
             (600.0, 900.0, {"a": NOW, "b": NOW}, 900.0),
             (1300.0, 900.0, {"a": NOW, "b": NOW}, 900.0),
-            (1300.0, 1100.0, {"a": NOW, "b": NOW, "quick": NOW + 1050}, 1110.0),
+            (1300.0, 1100.0, {"a": NOW, "b": NOW}, 1110.0),
         )
         for held, b_run, want, admit in cases:
             with self.subTest(held=held, b=b_run):
@@ -324,7 +336,7 @@ class DrainOutsideHolds(unittest.TestCase):
                         st = j["state"]
                         if j is not drain and st["state"] == "running" and st["started"] + runs[j["spec"]["cmd"]] <= t:
                             j["state"] = {**st, "state": "done", "ended": st["started"] + runs[j["spec"]["cmd"]]}
-                    holds = [self.hold(NOW - 900, NOW + 1000)] if t < NOW + held else []
+                    holds = [self.hold(NOW - 900, NOW + 1000)] if t < NOW + min(held, 1000.0) else []
                     for jid, state in self.plan(list(jobs.values()), holds, t).items():
                         j = {**jobs[jid], "state": state}
                         if j["id"] == drain["id"] and j["state"].get("phase") != "built":
@@ -340,14 +352,58 @@ class DrainOutsideHolds(unittest.TestCase):
                     self.assertLess(t, NOW + 3 * 3600)
                 self.assertEqual(want, {jobs[k]["spec"]["cmd"]: v for k, v in starts.items()})
                 self.assertEqual(NOW + admit, admitted)
-                self.assertLessEqual(admitted, NOW + max(1000.0, held) + 600 + 30)
+                self.assertLessEqual(admitted, NOW + 1000 + 600 + 30)
+
+    def test_backfill_since_the_due_never_extends_the_holds_waited_on(self) -> None:
+        """A2 (F1), tick by tick (30 s): the drain falls due at NOW - 300 while the worker's suite runs (it ends
+        at NOW + 1000, W), with 1000 queued jobs of 300 s for 8 slots, so backfill overlaps without a gap,
+        and outside light holds keep coming, each with a 1200 s deadline: a stream granted every 600 s
+        whose holders run 1100 s, or one session's back-to-back holds of 1000 s each. Only the holds
+        granted before W are waited on: the drain is admitted by max(W, the earliest deadline among the
+        holds granted before W and live then) + DRAIN_SLACK + one tick, never chained on by the holds
+        that the backfill's own wait let in."""
+        for name, every, held in (("overlapping stream", 600.0, 1100.0), ("back to back", 1000.0, 1000.0)):
+            with self.subTest(name):
+                self.n = 0
+                drain = self.drain()
+                suite = self.job("light", "suite", NOW - 700, 120, state="running", started=NOW - 600)
+                history = [self.ran("suite", 1600), self.ran("q", 300)]
+                queued = [self.job("light", "q", NOW - 200) for _ in range(1000)]
+                jobs = {j["id"]: j for j in (*history, drain, suite, *queued)}
+                runs = {"suite": 1600.0, "q": 300.0}
+                grants = [NOW - 900 + k * every for k in range(40)]
+
+                def holds(t: float, grants: list[float] = grants, held: float = held) -> list[Any]:
+                    """The holds quiet counts at T: granted, holder running, deadline ahead."""
+                    return [self.hold(g, g + 1200, f"outside-{g}") for g in grants if g <= t < g + min(held, 1200)]
+
+                w = NOW + 1000
+                bound = max(w, min(h["until"] for h in holds(w) if h["start"] < w)) + 600 + 30
+                admitted = 0.0
+                t = NOW
+                while not admitted and t < NOW + 6 * 3600:
+                    for j in jobs.values():
+                        st = j["state"]
+                        if j is not drain and st["state"] == "running" and st["started"] + runs[j["spec"]["cmd"]] <= t:
+                            j["state"] = {**st, "state": "done", "ended": st["started"] + runs[j["spec"]["cmd"]]}
+                    for jid, state in self.plan(list(jobs.values()), holds(t), t).items():
+                        if jid == drain["id"] and state.get("phase") != "built":
+                            admitted = t
+                        elif jid == drain["id"]:
+                            jobs[jid] = drain = {**drain, "state": {**state, "state": "running", "claimed": t}}
+                        else:
+                            jobs[jid] = {**jobs[jid], "state": {**state, "state": "running", "started": t}}
+                    t += 30.0
+                self.assertTrue(admitted, "the drain was never admitted")
+                self.assertLessEqual(admitted, bound)
 
     def test_light_holds_reads_quiets_records(self) -> None:
-        """The contract: `light_holds` reads quiet's records with quiet's own reader. A light hold whose
-        holder runs counts, past its deadline too; a strict hold, a waiting strict request, a record whose
-        holder is gone and a record without a deadline do not. Its grant is its file's write time."""
+        """The contract: `light_holds` reads quiet's records with quiet's own reader, and a hold counts as
+        `quiet.live` counts it. A light hold whose holder runs, its deadline ahead, counts; one past its
+        deadline, a strict hold, a waiting strict request, a record whose holder is gone and a record
+        without a deadline do not. Its grant is its file's write time."""
         me, gone = os.getpid(), 2**22 + 12345
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(quiet, "DIR", Path(d)):
+        with tempfile.TemporaryDirectory() as d, self.quiet_at(Path(d), NOW):
             records = {
                 "build": f"until={int(NOW) + 600}\npid={me}\nlevel=light\n",
                 "late": f"until={int(NOW) - 600}\npid={me}\nlevel=light\n",
@@ -360,17 +416,18 @@ class DrainOutsideHolds(unittest.TestCase):
                 (Path(d) / name).write_text(text)
                 os.utime(Path(d) / name, (NOW - 300, NOW - 300))
             got = {h["name"]: (h["start"], h["until"]) for h in self.module.light_holds()}
-        self.assertEqual({"build": (NOW - 300, NOW + 600), "late": (NOW - 300, NOW - 600)}, got)
+        self.assertEqual({"build": (NOW - 300, NOW + 600)}, got)
 
     def test_the_live_stall_backfills(self) -> None:
         """A4: replayed on the live records at 05:00, the strict drain cbc57a (built 04:32:39, due since long
-        before) waits on no light work of the worker's, which last ran to 04:57:11, and on Xapiand's hold
+        before) waits on no light work of the worker's (24ddac, running when it was built, ran to 04:57:04) and
+        on Xapiand's hold
         linearizable-get-rejected, granted 04:45 with its deadline at 05:45, read from its quiet record.
         The plan starts light work that ends by 05:45 (31113a, cdf808, 23f80f) and keeps the drain
         unadmitted; drain-backfill alone, without the record, admits the drain and starts no light job."""
         records = live_records()
         light = {j["id"] for j in records if j["spec"]["level"] == "light"}
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(quiet, "DIR", Path(d)):
+        with tempfile.TemporaryDirectory() as d, self.quiet_at(Path(d), LIVE_T0):
             path = Path(d) / "linearizable-get-rejected"
             path.write_text(LIVE_HOLD.format(pid=os.getpid()))
             os.utime(path, (LIVE_GRANT, LIVE_GRANT))

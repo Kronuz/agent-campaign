@@ -627,19 +627,14 @@ def slot_dependents(jobs: list[Json]) -> set[str]:
 
 
 def light_holds() -> list[Json]:
-    """quiet's light holds whose holder runs, read with quiet's own reader: each one's name, start (when
-    its file was written) and deadline. One past its deadline counts while its holder runs: quiet never
-    stops a light command at its deadline."""
+    """quiet's live light holds (`quiet.live`: holder running, deadline ahead), read with quiet's own
+    reader: each one's name, start (when its file was written) and deadline."""
     out: list[Json] = []
     for path in quiet.entries():
         info = quiet.read(path)
         start = quiet.mtime(path)
-        try:
-            until, pid = int(quiet.get(info, "until")), int(quiet.get(info, "pid") or "0")
-        except ValueError:
-            continue
-        if quiet.get(info, "level") == "light" and start is not None and (pid == 0 or quiet.alive(pid)):
-            out.append({"name": path.name, "start": start, "until": float(until)})
+        if quiet.get(info, "level") == "light" and start is not None and quiet.live(info):
+            out.append({"name": path.name, "start": start, "until": float(quiet.get(info, "until"))})
     return out
 
 
@@ -670,15 +665,15 @@ def plan(
     fell due (at D, or when a window made it due) overruns E, short of its --minutes, backfill is work
     expected to end within DRAIN_SLACK of now. A job's expectation is what its command's runs measured,
     at most its --minutes; with no run, its --minutes, where it is killed: no job backfills on a guess,
-    and work at its --minutes is ending, not overrunning. A light hold the worker did not start (another
-    session's quiet) that a due drain's hold would also wait behind is work it waits on when it started
-    before the drain could first take its hold (the first moment from its due and its build's end when
-    none of the worker's own work ran): E is then also the earliest of those holds' deadlines, and past it
-    backfill ends within DRAIN_SLACK. While one holds, the drain stays unadmitted, since quiet keeps every
-    new light hold out behind a waiting drain, backfill too; it is admitted at a tick that starts no light
-    work. The two ceilings:
-    - a due drain waits at most for the work running at D, and the outside holds it waits on, to end
-      (an outside hold by its deadline, or while it overruns that), plus DRAIN_SLACK for backfill started
+    and work at its --minutes is ending, not overrunning. A live light hold the worker did not start
+    (another session's quiet) that a due drain's hold would also wait behind is work it waits on when it
+    started before the drain could first take its hold: when the work running as it fell due and was
+    built ends, backfill since aside. E is then also the earliest deadline among those holds; quiet counts
+    none past its deadline. While one holds, the drain stays unadmitted, since quiet keeps every new light
+    hold out behind a waiting drain, backfill too; it is admitted at a tick that starts no light work. The
+    two ceilings:
+    - a due drain waits at most for the work running at D, and the outside holds granted before it ends,
+      to end (an outside hold by its deadline), plus DRAIN_SLACK for backfill started
       while that work overran E, plus what a backfill overruns its own expectation by, after the due
       drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
       batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes
@@ -860,7 +855,7 @@ def plan(
     waited_on = [r for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
     # the light holds a due drain ready for its hold also waits on: quiet's, not the worker's (job-ID, and
     # job-ID-build), granted before the drain could first take its hold. One granted since got in only while
-    # the drain stayed out of quiet's queue for backfill: like backfill, it opens no slack and holds no one
+    # the drain stayed out of quiet's queue for backfill: it keeps no drain out
     ready_for_hold = [
         d
         for d in ready_drains
@@ -868,24 +863,23 @@ def plan(
     ]
     outside: list[Json] = []
     if quiet_holds is not None and ready_for_hold:
-        # the first moment from a drain's due and its build's end when none of the worker's own work ran
-        could = min(max(fall_due(d), float((d["state"].get("build") or {}).get("ended") or 0)) for d in ready_for_hold)
-        spans: list[tuple[float, float]] = []
-        for v in jobs:
-            st = v["state"]
-            if v["spec"].get("level") != "none" and st.get("started"):
-                end = float(st.get("ended") or (math.inf if states[v["id"]] == "running" else 0))
-                spans += [(float(st["started"]), end)] if end > could else []
-        for begun, end in sorted(spans):
-            if begun > could:
-                break
-            could = max(could, end)
+        # when it could first take its hold: once the work running when it was due and built ends; never
+        # through backfill started since, whose overlap would carry it on for as long as the queue lasts
+        could = math.inf
+        for d in ready_for_hold:
+            ready_at = max(fall_due(d), float((d["state"].get("build") or {}).get("ended") or 0))
+            ran = [
+                float(v["state"].get("ended") or (math.inf if states[v["id"]] == "running" else 0))
+                for v in jobs
+                if v["spec"].get("level") != "none" and float(v["state"].get("started") or math.inf) < ready_at
+            ]
+            could = min(could, max([ready_at, *ran]))
         runs = {v.get("job", v)["id"] for v in jobs if v.get("job", v)["state"].get("state") == "running"}
         ours = {f"job-{x}{part}" for x in runs for part in ("", "-build")}
         outside = [h for h in quiet_holds() if h["name"] not in ours and float(h["start"]) < could]
     out_by = min((float(h["until"]) for h in outside), default=math.inf)  # the earliest deadline
     overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
-    slack = drain_slack if overruns or out_by <= now else 0.0
+    slack = drain_slack if overruns else 0.0
     if outside:
         free_at = max(free_at, out_by)
     # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
