@@ -635,13 +635,14 @@ def plan(
     by max(D, E), E the expected end of the work running. From D no light job that has not started goes
     ahead of a due drain; while it waits on running light work, queued work whose length runs have
     measured and that is expected to end by E starts beside it as backfill, shortest first, within the
-    free light slots and the fair share. Work no run has measured never backfills, and once E passes
-    none starts. The two ceilings:
-    - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
-      by), after the due drains ahead of it in drain order, plus one batch cap's yield per full batch
-      ahead of it: after a batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one
-      tick starts goes first, ahead of the drains' builds, each job expected to end by max(now, E) +
-      YIELD_SECONDS (2 h);
+    free light slots and the fair share. Once the light work running since before D (or its turn opened)
+    overruns E, backfill is work expected to end within DRAIN_SLACK of now. Work no run has measured
+    never backfills. The two ceilings:
+    - a due drain waits at most for the work running at D to end, plus DRAIN_SLACK for backfill started
+      while that work overran E, plus what a backfill overruns its own expectation by, after the due
+      drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
+      batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes
+      first, ahead of the drains' builds, each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
     - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
       run of back-to-back drains, and the light work queued before them starts then."""
     claimed = [j for j in jobs if drains(j) and j["state"].get("state") == "running"]
@@ -808,11 +809,19 @@ def plan(
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
         window = True
 
+    # the work a due drain waits on is the light work running since before it fell due (or its turn opened);
+    # what started since is backfill. Once that work overruns its expectation, backfill may end DRAIN_SLACK
+    # past now instead of by its end: never on a backfill's own overrun, so backfill can't chain past it
+    fell_due = min([float(turn.get("opened") or now), *(due_at(j) for j in ready_drains if j["id"] in overdue)])
+    waited_on = [ends(r) for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
+    slack = drain_slack if waited_on and max(waited_on) <= now else 0.0
+
     def ends_by(j: Json) -> float:
         """When work J started now must end: by the due of a ready drain that became ready before it, or now
-        once any drain is due, or the running work's end, whichever is later; inf when no drain bounds it."""
+        (plus `slack`) once any drain is due, or the running work's end, whichever is later; inf when no drain
+        bounds it."""
         if overdue:
-            return max(now, free_at)
+            return max(now + slack, free_at)
         dues = [due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
         return max(min(dues), free_at) if dues else math.inf
 

@@ -1,6 +1,7 @@
 """A due drain backfills: while it waits on running light work, the queued work whose length runs have
 measured and that is expected to end by E (the running work's expected end) starts beside it, shortest
-first; work no run has measured, and anything once E passes, waits for the drain."""
+first; once the work it waits on overruns E, backfill is work expected to end within DRAIN_SLACK of now.
+Work no run has measured waits for the drain."""
 
 from __future__ import annotations
 
@@ -15,6 +16,90 @@ from harness import campaign_module
 
 NOW = 1_800_000_000.0
 DAY = 86_400.0
+
+
+# 2026-12-30 02:24 from the host's job records (261230-014826-21b4ed's window): the jobs running and the
+# queued jobs ready to run then, with the last three done runs of each one's command, as (record id,
+# campaign d(etent), x(apiand) or c(ampaign-v3), level, priority, minutes, submitted, command, build
+# command, slot, state, claimed, started, ended, phase, (build started, build ended)), times in seconds
+# from 02:00:00 (LIVE_T0), commands as labels. Left out: 112 queued jobs whose --after jobs had not run
+# (they wait, and plan's choice is the same without them), and fields plan does not read.
+LIVE_T0 = 1_798_617_600.0
+LIVE_TURN = {"until": LIVE_T0 + 4135.25, "for": "drain turn", "opened": LIVE_T0 + 535.25, "since": LIVE_T0 + 535.25}
+# fmt: off
+LIVE = (
+    ('261226-174227-46963a', 'x', 'light', 2, 60, -289052.0, 'k0', None, 'xapiand-query-fixed-cost', 'done', -288492.5, -288492.4, -287551.9, None, None),
+    ('261227-033449-9078d7', 'x', 'light', 2, 60, -253510.5, 'k0', None, 'xapiand-master-rows-red', 'done', -253147.5, -253147.4, -252139.9, None, None),
+    ('261227-050406-0346a5', 'x', 'light', 2, 120, -248153.8, 'k1', None, 'xapiand-cert-ca-replace', 'done', -248063.8, -248063.6, -246702.2, None, None),
+    ('261227-070704-36eef5', 'x', 'light', 2, 120, -240775.9, 'k1', None, 'xapiand-cert-ca-replace', 'done', -239512.7, -239512.5, -238142.0, None, None),
+    ('261227-114044-7fa7df', 'x', 'light', 2, 120, -224355.2, 'k1', None, 'xapiand-cert-ca-replace', 'done', -222951.1, -222950.9, -221687.2, None, None),
+    ('261229-212157-fe0030', 'x', 'light', 2, 30, -16682.7, 'k0', None, 'xapiand-footprint-regression', 'done', -14629.8, -14629.4, -13211.7, None, None),
+    ('261229-213659-ac254b', 'd', 'strict', 0, 10, -15780.6, 'k2', 'k3', 'detent-rc2-first-read-repeat', 'done', -12425.1, -12424.7, -12328.2, 'run', (-15752.9, -15456.6)),
+    ('261229-235500-f772ef', 'x', 'light', 1, 30, -7499.9, 'k4', 'k5', 'xapiand-routing-504-window', 'queued', None, None, None, None, None),
+    ('261229-235502-31113a', 'x', 'light', 1, 30, -7497.4, 'k4', 'k5', 'xapiand-routing-504-window', 'queued', None, None, None, None, None),
+    ('261229-235510-6a4fca', 'x', 'light', 2, 30, -7489.8, 'k0', None, 'xapiand-routing-504-window', 'queued', None, None, None, None, None),
+    ('261230-003926-11b6ac', 'x', 'light', 1, 30, -4833.3, 'k6', None, '', 'queued', None, None, None, None, None),
+    ('261230-004319-9546ae', 'd', 'strict', -1, 10, -4600.4, 'k7', None, 'detent-reader-switch-thread-identity', 'queued', None, None, None, None, None),
+    ('261230-004422-5d40eb', 'x', 'light', -1, 30, -4537.9, 'k8', None, '', 'queued', None, None, None, None, None),
+    ('261230-004423-b069ef', 'x', 'light', -1, 30, -4536.1, 'k9', None, '', 'queued', None, None, None, None, None),
+    ('261230-004504-60cad8', 'x', 'light', 1, 30, -4496.0, 'k10', None, '', 'queued', None, None, None, None, None),
+    ('261230-004929-38064d', 'c', 'light', 1, 30, -4231.0, 'k11', None, 'campaign-v3-live-work', 'done', -3993.0, -3992.8, -3977.3, None, None),
+    ('261230-004931-979763', 'c', 'light', 1, 30, -4228.5, 'k11', None, 'campaign-v3-live-work', 'done', -3975.6, -3975.4, -3960.2, None, None),
+    ('261230-005624-c651c4', 'x', 'light', -1, 30, -3815.7, 'k12', None, '', 'queued', None, None, None, None, None),
+    ('261230-005625-754f14', 'x', 'light', -1, 30, -3814.8, 'k13', None, '', 'queued', None, None, None, None, None),
+    ('261230-010311-07a688', 'x', 'light', 1, 30, -3408.1, 'k14', 'k15', 'xapiand-root-close-answers-pending', 'queued', None, None, None, None, None),
+    ('261230-010625-b4daf7', 'x', 'light', -1, 720, -3214.3, 'k16', None, 'xapiand-root-close-answers-pending', 'queued', None, None, None, None, None),
+    ('261230-010627-71257d', 'x', 'light', 2, 120, -3212.0, 'k1', None, 'xapiand-root-close-answers-pending', 'running', -1196.2, -1196.0, None, None, None),
+    ('261230-011145-0e5d77', 'x', 'light', 1, 20, -2894.3, 'k17', 'k18', 'xapiand-msgpack-map-pool-footprint', 'done', -2059.8, -2059.6, -2047.3, None, (-2058.6, -2048.4)),
+    ('261230-011150-2d5dbd', 'x', 'light', 1, 20, -2889.1, 'k17', 'k18', 'xapiand-msgpack-map-pool-footprint', 'done', -1894.4, -1894.3, -1881.3, None, (-1893.1, -1882.7)),
+    ('261230-011834-76319b', 'c', 'light', 1, 45, -2485.3, 'k19', None, 'campaign-v3-job-code-identity', 'queued', None, None, None, None, None),
+    ('261230-012512-5b63c0', 'd', 'light', 1, 30, -2087.1, 'k20', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012514-3e1cc1', 'd', 'light', 1, 30, -2085.3, 'k21', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012516-0eb54e', 'd', 'light', 1, 30, -2083.4, 'k22', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012518-9c1d25', 'd', 'light', 1, 30, -2081.6, 'k23', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012520-ed5014', 'd', 'light', 1, 30, -2079.7, 'k24', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012522-580941', 'd', 'light', 1, 30, -2077.7, 'k25', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012524-80342e', 'd', 'light', 1, 30, -2075.9, 'k26', None, 'detent-hunt-faultlab-barrier-mark', 'queued', None, None, None, None, None),
+    ('261230-012815-22f44f', 'd', 'light', 1, 25, -1904.4, 'k27', 'k28', 'detent-namespace-s9-image-writer', 'queued', None, None, None, None, None),
+    ('261230-012817-09f43d', 'd', 'light', 1, 25, -1902.2, 'k27', 'k28', 'detent-namespace-s9-image-writer', 'queued', None, None, None, None, None),
+    ('261230-013416-75e22f', 'x', 'light', 1, 20, -1543.9, 'k17', 'k29', 'xapiand-msgpack-map-pool-footprint', 'done', -195.1, -194.9, -7.9, None, (-192.6, -11.0)),
+    ('261230-013418-1af90e', 'x', 'light', 1, 20, -1541.1, 'k17', 'k29', 'xapiand-msgpack-map-pool-footprint', 'queued', None, None, None, None, None),
+    ('261230-014826-21b4ed', 'd', 'strict', 0, 10, -693.3, 'k2', 'k3', 'detent-rc2-first-read-repeat', 'running', -689.5, None, None, 'built', (-689.2, -255.1)),
+    ('261230-015426-b0842c', 'x', 'light', 2, 120, -334.0, 'k1', None, 'xapiand-root-close-answers-pending', 'queued', None, None, None, None, None),
+    ('261230-015546-1208bc', 'x', 'light', -1, 720, -253.2, 'k30', None, 'xapiand-root-close-answers-pending', 'queued', None, None, None, None, None),
+    ('261230-021444-d77b23', 'x', 'light', 1, 60, 884.0, 'k31', None, 'footprint-residue-exp', 'queued', None, None, None, None, None),
+    ('261230-022330-c8f23c', 'c', 'light', 1, 30, 1410.9, 'k32', None, 'campaign-v3-live-work', 'queued', None, None, None, None, None),
+    ('261230-022333-f9a86e', 'c', 'light', 1, 30, 1414.0, 'k11', None, 'campaign-v3-live-work', 'queued', None, None, None, None, None),
+    ('261230-022337-4a9bf8', 'c', 'light', 1, 30, 1417.0, 'k11', None, 'campaign-v3-live-work', 'queued', None, None, None, None, None),
+)
+# fmt: on
+
+
+def live_records(at: float) -> list[Any]:
+    """LIVE as job records, the jobs submitted by AT seconds after LIVE_T0."""
+    camps = {"d": "detent", "x": "xapiand", "c": "campaign-v3"}
+    out: list[Any] = []
+    for rid, c, level, priority, minutes, submitted, cmd, build, slot, state, claimed, started, ended, phase, b in LIVE:
+        if submitted > at:
+            continue
+        after: list[str] = []
+        spec: dict[str, Any] = {"level": level, "minutes": minutes, "priority": priority}
+        spec["submitted"] = LIVE_T0 + submitted
+        spec.update(
+            after=after, cmd=cmd, cwd="", repo="", campaign=camps[c], slot=slot, commit="c0ffee" if slot else ""
+        )
+        if build:
+            spec["build"] = build
+        st: dict[str, Any] = {"state": state}
+        for key, value in (("claimed", claimed), ("started", started), ("ended", ended)):
+            if value is not None:
+                st[key] = LIVE_T0 + value
+        if phase:
+            st["phase"] = phase
+        if b:
+            st["build"] = {"started": LIVE_T0 + b[0], "ended": LIVE_T0 + b[1], "exit": 0}
+        out.append({"id": rid, "spec": spec, "state": st})
+    return out
 
 
 class DrainBackfill(unittest.TestCase):
@@ -47,8 +132,9 @@ class DrainBackfill(unittest.TestCase):
     def running(self, cmd: str, started: float) -> Any:
         return self.job("light", cmd, started - 60, state="running", claimed=started, started=started)
 
-    def drain(self) -> Any:
-        return self.job("exclusive", "bench", NOW - 7200, camp="d")
+    def drain(self, submitted: float = NOW - 1500) -> Any:
+        """A drain due at its submit plus DRAIN_WAIT (1200 s): by default at NOW - 300."""
+        return self.job("exclusive", "bench", submitted, camp="d")
 
     def started(self, jobs: list[Any], now: float = NOW) -> dict[str, Any]:
         return {j["id"]: j["state"] for j in self.module.plan(jobs, now, {})[0]}
@@ -89,39 +175,63 @@ class DrainBackfill(unittest.TestCase):
         self.assertNotIn(new["id"], self.started(jobs))
         self.assertIn(new["id"], self.started([*jobs, self.ran("new", 240)]))
 
-    def test_no_backfill_starts_once_E_passes(self) -> None:
-        """A2: the suite overruns its expectation (E was NOW - 400): a 15-second job waits for the drain, and
-        the drain waits for the suite."""
+    def test_past_E_backfill_ends_within_the_slack(self) -> None:
+        """A2: the suite the drain waits on (running since before the drain fell due at NOW - 1800)
+        overruns its expectation (E was NOW - 400): measured work expected to end within DRAIN_SLACK (600 s)
+        of now starts, work expected to end past it and work no run has measured wait for the drain."""
         suite = self.running("suite", NOW - 2000)
-        drain = self.drain()
-        quick = self.job("light", "quick", NOW - 300)
-        got = self.started([self.ran("suite", 1600), self.ran("quick", 15), suite, drain, quick])
-        self.assertEqual({drain["id"]: "built"}, {k: v.get("phase") for k, v in got.items()})
+        drain = self.drain(NOW - 3000)
+        fits = [self.job("light", cmd, NOW - 300) for cmd in ("quick", "mid")]
+        late = self.job("light", "long", NOW - 300)
+        new = self.job("light", "new", NOW - 300, minutes=5)
+        history = [self.ran(cmd, s) for cmd, s in (("suite", 1600), ("quick", 15), ("mid", 590), ("long", 610))]
+        got = self.started([*history, suite, drain, *fits, late, new])
+        self.assertEqual(got.get(drain["id"], {}).get("phase"), "built", got)
+        self.assertEqual({j["id"] for j in fits} | {drain["id"]}, set(got))
 
-    def test_the_drain_takes_its_hold_at_the_next_tick(self) -> None:
-        """A2, tick by tick (30 s), each job running its measured length except where it overruns: the
-        backfill started beside the drain ends by E, nothing starts after E, and the drain is admitted at
-        the first tick with no light job running, which is E's own tick, or a backfill's overrun later."""
-        for overrun in (0.0, 200.0):
-            with self.subTest(overrun=overrun):
+    def test_a_backfills_overrun_opens_no_slack(self) -> None:
+        """A2: only backfill runs (started after the drain fell due), past its own expectation: the drain
+        waits for it, and nothing new starts beside it, so backfill never chains past the slack."""
+        backfill = self.running("mid", NOW - 400)  # the drain fell due at NOW - 500
+        quick = self.job("light", "quick", NOW - 300)
+        got = self.started([self.ran("mid", 300), self.ran("quick", 15), backfill, self.drain(NOW - 1700), quick])
+        self.assertNotIn(quick["id"], got)
+
+    def test_the_drain_takes_its_hold_within_the_slack(self) -> None:
+        """A2, tick by tick (30 s), each job running its measured length except where it overruns, the drain
+        due at NOW - 300 and the suite it waits on expected to end at NOW + 1000 (E): backfill before E ends
+        by E; jobs queued at NOW + 1050 start only while the suite overruns, and only those expected to end
+        within DRAIN_SLACK; a backfill's own overrun opens no slack; the drain is admitted at the first tick
+        with no light job running, at most DRAIN_SLACK after the suite ends."""
+        lengths = {"suite": 1600.0, "a": 100.0, "b": 900.0, "c": 1500.0, "quick": 15.0, "mid": 500.0, "big": 700.0}
+        cases = (  # the suite's and b's runs this time, what starts when, the drain's admission
+            (1600.0, 900.0, {"a": NOW, "b": NOW}, 1020.0),
+            (1600.0, 1100.0, {"a": NOW, "b": NOW}, 1110.0),
+            (2400.0, 900.0, {"a": NOW, "b": NOW, "quick": NOW + 1050, "mid": NOW + 1050}, 1800.0),
+            (2400.0, 1100.0, {"a": NOW, "b": NOW, "quick": NOW + 1050, "mid": NOW + 1050}, 1800.0),
+        )
+        for suite_run, b_run, want, admit in cases:
+            with self.subTest(suite=suite_run, b=b_run):
                 self.n = 0
-                suite = self.running("suite", NOW - 600)  # E = NOW + 1000
+                suite = self.running("suite", NOW - 600)
                 drain = self.drain()
-                lengths = {"suite": 1600.0, "a": 100.0, "b": 900.0, "c": 1500.0, "quick": 15.0}
                 history = [self.ran(cmd, s) for cmd, s in lengths.items()]
                 queued = [self.job("light", cmd, NOW - 300) for cmd in ("a", "b", "c")]
                 jobs = {j["id"]: j for j in (*history, suite, drain, *queued)}
-                runs = {**lengths, "b": lengths["b"] + overrun}  # what each command takes this time
+                runs = {**lengths, "suite": suite_run, "b": b_run}
                 starts: dict[str, float] = {}
                 admitted = 0.0
                 t = NOW
                 while not admitted:
-                    if t >= NOW + 1050:  # a job queued once E passed, short as it is, waits for the drain
-                        jobs.setdefault("quick", {**self.job("light", "quick", t), "id": "quick"})
+                    if t >= NOW + 1050:
+                        for cmd in ("quick", "mid", "big"):
+                            jobs.setdefault(cmd, {**self.job("light", cmd, t), "id": cmd})
                     for j in jobs.values():
                         st = j["state"]
-                        if j is not drain and st["state"] == "running" and st["started"] + runs[j["spec"]["cmd"]] <= t:
-                            j["state"] = {**st, "state": "done", "ended": st["started"] + runs[j["spec"]["cmd"]]}
+                        if j is drain or st["state"] != "running":
+                            continue
+                        if (end := st["started"] + runs[j["spec"]["cmd"]]) <= t:
+                            j["state"] = {**st, "state": "done", "ended": end}
                     for j in self.module.plan(list(jobs.values()), t, {})[0]:
                         if j["id"] == drain["id"] and j["state"]["state"] == "running":
                             admitted = t
@@ -137,10 +247,22 @@ class DrainBackfill(unittest.TestCase):
                     t += 30.0
                     self.assertLess(t, NOW + 3 * 3600)
                 cmds = {jobs[k]["spec"]["cmd"]: v for k, v in starts.items()}
-                self.assertEqual({"a": NOW, "b": NOW}, cmds)  # c and quick wait for the drain
-                self.assertTrue(all(v + lengths[c] <= NOW + 1000 for c, v in cmds.items()))  # each expected by E
-                # the first tick past the suite's end (NOW + 1000), or past b's overrun end (NOW + 1100)
-                self.assertEqual(NOW + (1110.0 if overrun else 1020.0), admitted)
+                self.assertEqual(want, cmds)
+                # each expected by E, or past E within the slack
+                self.assertTrue(all(v + lengths[c] <= max(NOW + 1000, v + 600) for c, v in cmds.items()))
+                self.assertEqual(NOW + admit, admitted)
+                self.assertLessEqual(admitted, NOW - 600 + suite_run + 600 + 30)
+
+    def test_the_live_stall_backfills(self) -> None:
+        """A4: replayed on the live records, the strict drain 21b4ed (due 02:08:26) waits on xapiand's
+        build-test 71257d (started 01:40:04, expected 1370 s, so E was 02:02:54; it ran to 02:35:20). At
+        02:22 the plan starts 1af90e (measured 187 s), and at 02:24 f9a86e (15 s); 4a9bf8 shares its slot."""
+        for minute, want in ((22, "261230-013418-1af90e"), (24, "261230-022333-f9a86e")):
+            with self.subTest(at=f"02:{minute}"):
+                now = LIVE_T0 + 60 * minute
+                start, _, _ = self.module.plan(live_records(60 * minute), now, dict(LIVE_TURN))
+                self.assertIn(want, [j["id"] for j in start])
+                self.assertNotIn("261230-014826-21b4ed", [j["id"] for j in start])  # it waits for 71257d
 
 
 if __name__ == "__main__":
