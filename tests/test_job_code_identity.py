@@ -8,6 +8,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import harness  # first: it puts the tools' directory on sys.path
 import test_superseded_cancel as sc
@@ -301,7 +302,11 @@ class Names(unittest.TestCase):
         self.assertFalse(names_path("sh tests/check.sh", "", "tests/other.sh"), "a sibling is read, not named")
 
     def test_f6_a_job_reads_what_it_names_and_what_its_command_makes_code(self) -> None:
-        job_reads = campaign_module().job_reads
+        tool = campaign_module()
+
+        def job_reads(spec: dict[str, Any]) -> Any:
+            return tool.job_reads(tool.read_scope(spec))
+
         reads = job_reads({"cmd": "sh tests/check.sh --files a.md,docs/b.md && python3 -m tools.check"})
         for path in ("tests/check.sh", "tests/other.sh", "docs/b.md", "tools/check.py", "sub/CMakeLists.txt"):
             self.assertTrue(reads(path), path)

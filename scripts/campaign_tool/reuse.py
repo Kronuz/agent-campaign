@@ -36,6 +36,7 @@ from .core import (
 from .jobs import (
     ALL,
     Line,
+    ReadScope,
     _jobs,
     all_jobs,
     ask,
@@ -49,6 +50,7 @@ from .jobs import (
     moved_since,
     mover,
     outside_only,
+    read_scope,
     read_stamp,
     runs_on,
     shown,
@@ -112,13 +114,13 @@ def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> 
     """Whether PATH is documentation that the command CMD, run in CWD, does not read (`job_reads`:
     what it names or makes code, and the build files), and that no TESTED glob (config `tested_docs`:
     docs that tests execute) matches."""
-    return docs_unnamed(path, cmd, tuple(tested), cwd)
+    return docs_unnamed(path, read_scope({"cmd": cmd, "cwd": cwd}), tuple(tested))
 
 
 @functools.lru_cache(maxsize=1 << 16)
-def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool:
+def docs_unnamed(path: str, scope: ReadScope, tested: tuple[str, ...]) -> bool:
     parts = path.split("/")
-    if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
+    if job_reads(scope)(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
@@ -129,7 +131,7 @@ def job_code(spec: Json, tested: Sequence[str]) -> Callable[[str], bool]:
     """The paths that are code to job SPEC, as a test of a root-relative path: what it reads
     (`job_reads`), and every other path but the documentation `doc_path` finds. The one test:
     evidence carries across, and a script-made mutant holds across, changes to none."""
-    reads, cmd, cwd = job_reads(spec), spec["cmd"], spec.get("cwd") or ""
+    reads, cmd, cwd = job_reads(read_scope(spec)), spec["cmd"], spec.get("cwd") or ""
     return lambda path: reads(path) or not doc_path(path, cmd, tested, cwd)
 
 
@@ -167,7 +169,7 @@ def carried_ancestors(
     job does not read (`job_code`: no code to it), or, with MERGED, brings main's changes that touch
     none of the quest's FILES (its file set and own changes) nor a file the job reads (`job_reads`),
     whatever its level: a check's job and an evidence job carry by this one rule."""
-    cmd, cwd, reads, code_to = spec["cmd"], spec.get("cwd", ""), job_reads(spec), job_code(spec, tested)
+    cmd, cwd, reads, code_to = spec["cmd"], spec.get("cwd", ""), job_reads(read_scope(spec)), job_code(spec, tested)
     line = on_commits(
         ("first-parents", str(repo), commit),
         lambda: git(repo, "rev-list", "--first-parent", f"--max-count={CARRY_DEPTH + 1}", commit).split(),

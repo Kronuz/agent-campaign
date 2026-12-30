@@ -86,7 +86,8 @@ class MergeKeeps(CampaignCase):
         self.commit(self.home, {"src/alloc.c": "fast\n"})
         build = ("--level", "strict", "--minutes", "1", "--inputs", "b/**", "--build", "cat src/alloc.c > /dev/null")
         _, (bench,) = self.ready((*build, "cat b/util.py"))
-        reads = campaign_module().job_reads(self.spec(bench))
+        tool = campaign_module()
+        reads = tool.job_reads(tool.read_scope(self.spec(bench)))
         self.assertEqual([reads(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, True, False])
         self.commit(self.home, {"src/alloc.c": "slow\n"})  # outside the file set and the command, built from
         refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
@@ -103,7 +104,8 @@ class MergeKeeps(CampaignCase):
             ("--for", "A2", *build),
             criteria="- A1 the bench holds: a timing\n- A2 the test passes: a probe",
         )
-        reads = campaign_module().job_reads(self.spec(bench))
+        tool = campaign_module()
+        reads = tool.job_reads(tool.read_scope(self.spec(bench)))
         self.assertEqual([reads(x) for x in ("src/core.c", "README.md", "docs/a.md")], [True, False, False])
         self.commit(self.home, {"src/core.c": "1\n", "README.md": "app, said otherwise\n"})
         refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
@@ -193,6 +195,47 @@ class ScriptMutants(CampaignCase):
         spec = {"repo": str(self.home), "commit": self.fixed, "cmd": "sh .scratch/b/mutant.sh", "cwd": ""}
         prose = self.prose()
         self.assertEqual(self.moved(spec, prose), [".scratch/b/probe.txt"])
+
+
+class ReadScopes(CampaignCase):
+    """Review F6: what a job reads, and every cache of it, keys on `read_scope`: two jobs of one scope
+    read the same files, and a change to any one scope field is a new digest, asked after the other."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        files = {"b/util.py": "X = 2\n", "src/alloc.c": "fast\n", "docs/a.md": "how\n"}
+        self.head = self.commit(self.home, files)
+
+    def digest(self, spec: dict[str, Any]) -> str:
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            found: str = tool.input_digest(self.home, self.head, {"repo": str(self.home), "commit": self.head, **spec})
+        return found
+
+    def test_f6_jobs_of_one_read_scope_read_the_same_files(self) -> None:
+        tool = campaign_module()
+        one = {"cmd": "cat util.py", "cwd": "lib", "inputs": ["b/**"], "build": "cc src/alloc.c", "level": "strict"}
+        other = {**one, "level": "exclusive", "env": {"SEED": "2"}, "minutes": 9, "what": "another run"}
+        self.assertEqual(tool.read_scope(one), tool.read_scope(other))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            files = [tool.input_files(self.home, self.head, x) for x in (one, other)]
+        self.assertEqual(files[0], files[1])
+        self.assertEqual(sorted(x.split()[-1] for x in files[0]), ["b/util.py", "lib/util.py", "src/alloc.c"])
+        self.assertEqual(self.digest(one), self.digest(other))
+
+    def test_f6_a_change_to_any_scope_field_is_a_new_digest(self) -> None:
+        base = {"cmd": "cat util.py", "cwd": "", "inputs": ["b/**"], "build": "", "level": "light"}
+        heavy = {**base, "inputs": [], "build": "make"}  # with --inputs a level reads nothing more
+        rows = {
+            "inputs": (base, {**base, "inputs": ["b/**", "lib/**"]}),
+            "cmd": (base, {**base, "cmd": "cat util.py src/alloc.c"}),
+            "cwd": (base, {**base, "cwd": "lib"}),
+            "build": (base, {**base, "build": "cc src/alloc.c"}),
+            "level": (heavy, {**heavy, "level": "strict"}),
+        }
+        for field, (one, other) in rows.items():
+            first = self.digest(one)  # asked first: a cache keyed on fewer fields hands it to the other
+            self.assertNotEqual(first, self.digest(other), field)
 
 
 class ScratchIsCode(CampaignCase):

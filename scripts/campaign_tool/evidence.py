@@ -42,6 +42,7 @@ from .jobs import (
     job_reads,
     load_job,
     names_path,
+    read_scope,
     resolve_job,
 )
 from .journals import decisions, state_of
@@ -730,7 +731,7 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
       command does not show (a script, a binary) moves with any change to the quest's code.
     - Any other run at main's code lacks the whole fix, which the head's own runs test."""
     repo, commit, cmd, cwd = Path(spec["repo"]), spec["commit"], spec["cmd"], spec.get("cwd") or ""
-    code_to, reads = job_code(spec, tested_docs(spec)), job_reads(spec)
+    code_to, reads = job_code(spec, tested_docs(spec)), job_reads(read_scope(spec))
 
     def named(paths: Collection[str]) -> list[str]:
         return [x for x in paths if names_path(cmd, cwd, x)]

@@ -114,17 +114,36 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
     return any(x == t or x.startswith(f"{t}.") for x in dotted_ids(cmd) for t in tails)
 
 
-def job_reads(spec: Json) -> Callable[[str], bool]:
-    """The files job SPEC reads, as a test of a root-relative path: what its command or its --build
-    names (`names_path`) or makes code (`named_code`), what its --inputs globs match, and the build
-    files (BUILD_FILES); a strict or exclusive job with --build and no --inputs reads every path but
-    documentation (`reuse.doc_path`), as any compiled change can move a measurement.
+class ReadScope(NamedTuple):
+    """The only fields of a job that `job_reads` reads (`read_scope`): every cache of what a job reads
+    keys on it, so no field the rule reads is missing from its key."""
+
+    inputs: tuple[str, ...]
+    cmd: str
+    cwd: str
+    build: str
+    heavy: bool  # strict or exclusive
+
+
+def read_scope(spec: Json) -> ReadScope:
+    """Job SPEC's read scope: its --inputs, command, directory, --build, and whether it is heavy."""
+    inputs = spec.get("inputs") or ()
+    return ReadScope(
+        tuple(inputs), spec["cmd"], spec.get("cwd") or "", spec.get("build") or "", spec.get("level") in HEAVY
+    )
+
+
+def job_reads(scope: ReadScope) -> Callable[[str], bool]:
+    """The files a job of read SCOPE (`read_scope`) reads, as a test of a root-relative path: what its
+    command or its --build names (`names_path`) or makes code (`named_code`), what its --inputs globs
+    match, and the build files (BUILD_FILES); a strict or exclusive job with --build and no --inputs
+    reads every path but documentation (`reuse.doc_path`), as any compiled change can move a measurement.
     The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
     and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
-    globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    texts = [x for x in (cmd, spec.get("build") or "") if x]
+    globs, cmd, cwd = scope.inputs, scope.cmd, scope.cwd
+    texts = [x for x in (cmd, scope.build) if x]
     code = [x for t in texts for x in named_code(t, cwd)]
-    whole = spec.get("level") in HEAVY and bool(spec.get("build")) and not globs
+    whole = scope.heavy and bool(scope.build) and not globs
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
@@ -142,7 +161,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
 def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
     """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: the files it
     reads (`job_reads`), campaign files aside."""
-    reads = job_reads(spec)
+    reads = job_reads(read_scope(spec))
     listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
     return [
         f"{meta.split()[0]} {meta.split()[2]} {path}"
@@ -158,8 +177,8 @@ def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
 
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
-    scope = json.dumps([spec["inputs"], spec["cmd"], spec.get("cwd", "")])
-    tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name for `job_reads`' rule
+    scope = json.dumps(list(read_scope(spec)))
+    tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name: the job's read scope
     digest: str = on_commits(
         (tag, str(repo), commit),
         lambda: hashlib.sha256("\n".join(input_files(repo, commit, spec)).encode()).hexdigest(),
