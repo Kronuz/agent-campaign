@@ -210,8 +210,13 @@ def unmarked_env() -> dict[str, str]:
     """This environment without the marks (`job_mark`) of jobs in the store it serves: a worker or
     runner a job starts for its own store serves every job there, never that job alone. A mark of
     another store's job stays: a suite's private store dies with the job that runs the suite."""
-    store = str(jobs_dir())
-    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and v == store)}
+    store = store_key()
+    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and os.path.realpath(v) == store)}
+
+
+def store_key() -> str:
+    """The job store a mark names: its real path, so a symlinked spelling of it (/tmp, /private/tmp) is one store."""
+    return os.path.realpath(jobs_dir())
 
 
 def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
@@ -1276,7 +1281,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         QUIET_BESIDE=str(ad / "beside"),
     )
     mark = job_mark(d.name)
-    env[mark] = str(jobs_dir())  # what its processes carry wherever they go: its end stops them all (`sweep`)
+    env[mark] = store_key()  # what its processes carry wherever they go: its end stops them all (`sweep`)
     if spec.get("fails_without", 0) >= FAILS_WITHOUT:
         env["QUIET_EXPECT"] = "fail"  # its failing is its passing: no failure notice
     for name in spec.get("refs", {}):

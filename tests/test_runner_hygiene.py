@@ -15,7 +15,9 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -347,3 +349,20 @@ class BuildRoot(CampaignCase):
         s = self.job(plain)
         self.assertEqual((s["state"], s.get("exit")), ("failed", 125), s)
         self.assertIn("its --cwd nowhere is missing: no directory ", s.get("note", ""))
+
+
+class StoreKey(unittest.TestCase):
+    """Review N5: a mark names its store by real path, so a symlinked spelling of the store is the same store."""
+
+    def test_n5_a_symlinked_store_strips_its_own_marks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp).resolve() / "jobs"
+            real.mkdir()
+            link = Path(tmp).resolve() / "link"
+            link.symlink_to(real)
+            tool = campaign_module()
+            env = {"CAMPAIGN_JOBS": str(link), "CAMPAIGN_JOB_X": str(real), "CAMPAIGN_JOB_Y": "/elsewhere/jobs"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                kept = tool.runner.unmarked_env()
+            self.assertNotIn("CAMPAIGN_JOB_X", kept)
+            self.assertIn("CAMPAIGN_JOB_Y", kept)
