@@ -177,8 +177,8 @@ job passing at the exact commit; it queues no local job.
    light slots. A quest is launchable when it is planned, its `needs` are met and its file set is
    free in its repository; `campaign status` lists them, critical path first.
 2. A contributor builds its task, iterating in its worktree under `quiet light`, and submits evidence
-   once per round: commit the code, commit State `ready for review`, submit the round, then commit
-   State `waiting on jobs <ids>`. Until a State set at the head releases them, `job submit --for`,
+   once per round: commit the code, commit State `evidence round at <sha>`, submit the round, then
+   commit State `waiting on jobs <ids>`. Until a State set at the head releases them, `job submit --for`,
    `job rerun` and `verify` queue nothing new (the table: `references/host.md`); probes queue. A
    passed `--fails-without` job holds until the code its mutation reverts changes; `status`, `check`
    and `brief` flag a quest whose rounds churn. The lead merges it and starts what it unblocked.
@@ -317,12 +317,13 @@ Jobs run at their submitted commit, a quest's in its build slot, with the submit
 `--build CMD` builds there under light first. A result is reused for identical code
 (without `.campaign/`), command, directory, level, `--env`, host and toolchain, by read sets, and
 across prose-only commits and merges from `main` touching neither the quest's files nor a file the
-job reads (what its command and `--build` name and their folders, its `--inputs GLOBS`, build
-files; a strict or exclusive job with `--build` and no `--inputs`: all code), at any level. Name a
-mutable input with `--env`; rerun with `--force` what depends on more. A strict or exclusive job
-lasts at most 10 minutes, a light fuzz or soak 30, each stopped at its deadline (`--long REASON`
-lifts it, deferred). Declare the `--minutes` a job needs: drains and the shortest-first order plan
-by it until the job has run once.
+job reads (what its command and `--build` name or enter (`cd`, `--cwd`), the files beside a named
+script or an entered folder but write-ups (declared `--inputs GLOBS` replace the entered folders and
+those files), the GLOBS, build files; a strict or exclusive job with `--build` and no `--inputs`:
+all code), at any level. Name a mutable input with `--env`; rerun with `--force` what depends on
+more. A strict or exclusive job lasts at most 10 minutes, a light fuzz or soak 30, each stopped at
+its deadline (`--long REASON` lifts it, deferred). Declare the `--minutes` a job needs: drains and
+the shortest-first order plan by it until the job has run once.
 `campaign job rerun J... [--commit REF] [--minutes N]` resubmits jobs at the quest's
 head, keeping their command, level, directory, `--env`, tags and other repositories; `--minutes`
 gives a timed-out job the time it needs. Every process a job starts dies with it; long local work is a job, never a

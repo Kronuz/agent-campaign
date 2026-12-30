@@ -14,6 +14,7 @@ from typing import Any
 from unittest import mock
 
 from harness import CampaignCase, campaign_module
+from test_check_inputs import FOLDER_READS
 
 QUEST_FILES = ["b/**", "tests/**", ".scratch/b/**"]
 PROSE = {"b/NOTES.md": "how b works\n", ".scratch/b/probe.txt": "a probe's capture\n"}
@@ -89,7 +90,9 @@ class MergeKeeps(CampaignCase):
         _, (bench,) = self.ready((*build, "cat b/util.py"))
         tool = campaign_module()
         reads = tool.job_reads(tool.read_scope(self.spec(bench)))
-        self.assertEqual([reads(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, True, False])
+        self.assertEqual([reads(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, False, False])
+        beside = tool.job_reads(tool.read_scope({**self.spec(bench), "inputs": []}))  # --inputs replace its siblings
+        self.assertEqual([beside(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, True, False])
         self.commit(self.home, {"src/alloc.c": "slow\n"})  # outside the file set and the command, built from
         refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
         (rerun,) = self.queued(refused.text)
@@ -237,6 +240,28 @@ class ReadScopes(CampaignCase):
         for field, (one, other) in rows.items():
             first = self.digest(one)  # asked first: a cache keyed on fewer fields hands it to the other
             self.assertNotEqual(first, self.digest(other), field)
+
+
+class BuildText(unittest.TestCase):
+    """One resolver for both texts of a job: its --build reads what the same text reads as a command
+    (`jobs.walk` and the text floor; test_check_inputs' FOLDER_READS is the table), and `job_code`,
+    the one per-job test, asks the job's whole scope."""
+
+    def test_a_build_reads_what_its_text_reads_as_a_command(self) -> None:
+        tool = campaign_module()
+        for text, cwd, inputs, path, read in FOLDER_READS:
+            with self.subTest(build=text, cwd=cwd, inputs=inputs, path=path):
+                spec = {"cmd": "true", "build": text, "cwd": cwd, "inputs": inputs}
+                self.assertEqual(tool.job_reads(tool.read_scope(spec))(path), read)
+
+    def test_declared_inputs_replace_an_entered_folder_s_prose_in_the_code_test_too(self) -> None:
+        tool = campaign_module()
+        entered = {"cmd": "sh run.sh", "cwd": "docs/perf"}
+        for path in ("docs/perf/n.md", "docs/a.txt"):  # in the folder it enters, and beside that folder
+            self.assertTrue(tool.reuse.doc_path(path), path)
+            self.assertTrue(tool.reuse.job_code(entered, ())(path), path)  # read: code to the job
+            self.assertFalse(tool.reuse.job_code({**entered, "inputs": ["src/**"]}, ())(path), path)
+        self.assertTrue(tool.reuse.job_code({**entered, "inputs": ["src/**"]}, ())("docs/perf/run.sh"))  # named
 
 
 class JobFreeDocs(CampaignCase):

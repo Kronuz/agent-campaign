@@ -236,7 +236,8 @@ IN_A_TOKEN = "echo x,docs/page.md | cut -d, -f2 | xargs cat | grep -q ok"  # rea
 
 class NamedReads(Reruns):
     """Review F6: a job reads every path its command names (`names_path`): one its text holds inside
-    a token, and a Python file it runs by its module id, as well as the paths `named_code` finds."""
+    a token, and a Python file it runs by its module id, as well as what lies under and beside the
+    paths it names (`job_reads`)."""
 
     def setUp(self) -> None:
         super().setUp()

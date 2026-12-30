@@ -25,8 +25,8 @@ A mechanical edit needs the suite and CI; a behavior change needs these.
 
 ### When evidence runs
 
-A round is one quest head's evidence: commit the code, commit State `ready for review`, submit the
-round, then commit State `waiting on jobs <ids>`; what queues when is `references/host.md`, "When
+A round is one quest head's evidence: commit the code, commit State `evidence round at <sha>`,
+submit the round, then commit State `waiting on jobs <ids>`; what queues when is `references/host.md`, "When
 evidence runs".
 
 ### Concurrency claims

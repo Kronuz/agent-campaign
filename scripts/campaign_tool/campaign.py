@@ -31,13 +31,14 @@ from .core import (
     read_json,
     section,
     stamp,
+    stamp_time,
     table_cells,
     write_json,
 )
 from .evidence import JOB_ID
 from .jobs import all_jobs, quest_jobs
 from .journals import decisions, journal_place, journal_text, milestone_groups, state_of
-from .mail import recorded_lead, settle_mail
+from .mail import inbox, recorded_lead, settle_mail
 from .repo import ancestor, code_tree, common_dir, frozen, has_ref, main_branch, on_commits, rev, toplevel
 from .state import (
     branches,
@@ -159,10 +160,11 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
     last job ended: a contributor at work), "waiting" (only a live waiter moves it: a job of its, or
     one its State names, queued or running, or CI running at its head; or it says ready and only a
     dependency not yet landed holds it, since `after` orders the landing, never the work) or "lead"
-    (nothing moves it unless the lead does: a journal that says it waits on the lead, whatever runs;
-    else, with no waiter, one that waits on the owner (the lead parks it), one that says it waits on
-    jobs or CI (they ended, or one is queued or unanswered past QUEUE_LIMIT, and nothing changed
-    since) or one untouched), each with why."""
+    (nothing moves it unless the lead does: a journal that says it waits on the lead, whatever runs,
+    unless the lead answered it (`lead_answer`): then "waiting" on its contributor, the lead's again
+    once that answer stays unread past CAMPAIGN_IDLE; else, with no waiter, one that waits on the
+    owner (the lead parks it), one that says it waits on jobs or CI (they ended, or one is queued or
+    unanswered past QUEUE_LIMIT, and nothing changed since) or one untouched), each with why."""
     live = [
         j for j in jobs if j["spec"].get("campaign") == c.ident and j["state"].get("state") in ("queued", "running")
     ]
@@ -176,7 +178,13 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
         for name, branch, _, _ in branches(c, k) or [(k, p.get("branch", ""), "", "")]:
             state = state_of(journal_text(c, name, branch))
             if LEAD_WAIT.match(state):
-                out[name] = ("lead", f"its journal waits on the lead: {state}")
+                told = lead_answer(c, k, branch) if name == k else None
+                if told is None:
+                    out[name] = ("lead", f"its journal waits on the lead: {state}")
+                elif time.time() - stamp_time(str(told["at"])) < quiet_for:
+                    out[name] = ("waiting", f"{told['id']} answers it: {state}")
+                else:
+                    out[name] = ("lead", f"{told['id']} answers it, unread since {told['at']}: {state}")
                 continue
             age = min(journal_age(c, x) for x in (names if name == k else [name]))  # a task at work moves its quest
             own = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
@@ -307,6 +315,18 @@ def touched(c: Campaign, name: str, branch: str, jobs: list[Json], idle: float) 
     return last > since and now - last < idle
 
 
+def lead_answer(c: Campaign, pid: str, branch: str) -> Json | None:
+    """The newest open message to quest PID left after its journal's last commit on BRANCH: the lead's
+    answer to a journal that waits on it, its contributor's to read; None when there is none."""
+    mail = inbox(c, pid)
+    if not mail or not branch:
+        return None
+    path = f"{c.meta}/journal/{pid}.md"
+    last = git(c.home, "log", "-1", "--format=%ct", branch, "--", path, check=False).strip()
+    since = float(last) if last.isdigit() else float("-inf")
+    return next((m for m in reversed(mail) if stamp_time(str(m["at"])) > since), None)
+
+
 def commit_time(repo: Path, sha: str) -> float:
     """When commit SHA was made: asked of git once, then remembered (`on_commits`)."""
     stamp = on_commits(("ctime", str(repo), sha), lambda: git(repo, "log", "-1", "--format=%ct", sha, check=False))
@@ -352,7 +372,7 @@ def journal_age(c: Campaign, name: str) -> float:
     return time.time() - float(stamp) if stamp.isdigit() else float("inf")
 
 
-READY = re.compile(r"(?:ready|done)\b", re.I)
+READY = re.compile(r"(?:ready|done|evidence round)\b", re.I)  # a State past its work: only landings move it
 OWNER_WAIT = re.compile(r"\b(?:blocked on|waiting on|waits on|waiting for|waits for) (?:the )?owner\b", re.I)
 LEAD_WAIT = re.compile(r"(?:blocked on|waiting on|waits on) (?:the )?(?:owner (?:and|or) (?:the )?)?lead\b", re.I)
 JOB_WAIT = re.compile(r"(?:waiting on|waits on) (?:the )?(?:jobs?|ci|queue)\b", re.I)

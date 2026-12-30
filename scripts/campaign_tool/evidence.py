@@ -81,12 +81,13 @@ if TYPE_CHECKING:  # annotations only: they import this module, so importing the
     from .campaign import Campaign
 
 
-ROUND_END = re.compile(r"(?:ready for review|waiting on jobs)\b", re.I)
+ROUND_END = re.compile(r"(?:evidence round|waiting on jobs|ready for review)\b", re.I)
 
 
 def ready(state: str) -> bool:
-    """A journal State that ends a round, the table's two: "ready for review" or "waiting on jobs",
-    each with any detail after it."""
+    """A journal State that queues a round, the table's three: "evidence round" opens it, "waiting on
+    jobs" follows its submit, "ready for review" is a journal's older round; each with any detail after
+    it."""
     return bool(ROUND_END.match(state))
 
 
@@ -131,7 +132,7 @@ def set_at_head(states: list[State], found: str) -> bool:
     return bool(states) and any(s != states[0][1] for s in [found, *(x[1] for x in states)])
 
 
-READY = "ready for review"  # the journal State that ends a round: its evidence runs then
+READY = "evidence round"  # the journal State that opens a round: its evidence runs then
 
 
 def journal_of(p: Json, pid: str, task: str = "") -> tuple[str, str]:
