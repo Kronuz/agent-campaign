@@ -56,7 +56,7 @@ from .jobs import (
     job_of,
     load_job,
     matches_inputs,
-    outsider,
+    moved_since,
     resolve_job,
     slot_code,
     slot_of,
@@ -579,12 +579,12 @@ def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
 def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
     """Adds to FOUND and SPECS the passed slot builds JID runs on (`guards`) that its rerun must build
     again, and theirs in turn: all of them when the rerun moves it to new code, else those whose outputs
-    the slot no longer holds (`outsider`: the stamp's one predicate). Reuse then builds each afresh."""
+    the slot no longer holds (`moved_since`: the stamp's one rule, `mover`). Reuse then builds each afresh."""
     spec = specs[jid]
     moving = slot_code(rerun_aim(c, spec, at, found)[0]) != slot_code(spec)
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
-        why = "it moves to new code" if moving else outsider(b)
+        why = "it moves to new code" if moving else moved_since(b)
         if why:
             found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
             print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")

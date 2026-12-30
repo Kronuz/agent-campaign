@@ -557,7 +557,7 @@ class Stamp(CampaignCase):
         self.wait(blocker, reader, writer)
         self.passed(reader)
         self.passed(writer)
-        self.chain_holds(b, reader, writer)
+        self.chain_holds(b, reader, writer, stale=True)  # the writer's own build of `build` is the slot's now
 
     def test_a2_a_same_code_sibling_naming_no_directory_leaves_the_chain_running(self) -> None:
         """Xapiand 261214-070656-9a0153: B builds `build` at C; its dependent U at C names no directory (a
@@ -571,7 +571,7 @@ class Stamp(CampaignCase):
         self.assertEqual([x for x in self.ran()], [r, plain])
         self.chain_holds(b, u, r)
 
-    def chain_holds(self, b: str, *dependents: str) -> None:
+    def chain_holds(self, b: str, *dependents: str, stale: bool = False) -> None:
         """Every reader of the stamp that judges a passed slot job sees B's chain whole: neither
         dependent raced (by the stamp, or by start times once the stamp lost B's line), B no stale build,
         and a rerun at B's code builds B again for neither."""
@@ -587,9 +587,9 @@ class Stamp(CampaignCase):
                 with self.subTest("rerun's builds", job=jid):
                     found = {jid: jobs[jid]}
                     module.builds(jid, found, {jid: dict(jobs[jid]["spec"])}, None, self.c)
-                    self.assertEqual(sorted(found), [jid])
+                    self.assertEqual(sorted(found), sorted([b, jid]) if stale else [jid])
             with self.subTest("stale build"):
-                self.assertFalse(module.stale_build(jobs[b]))
+                self.assertEqual(module.stale_build(jobs[b]), stale)
 
     # A3: an outside job writing the chain's directory still moves it
 
@@ -616,10 +616,7 @@ class Stamp(CampaignCase):
                 out = self.run_in(commit, f"{cmd}; true {name}", "--sync", *args)
                 go.touch()
                 self.wait(blocker, dependent)
-                if name == "same code":  # a job at B's code moves nothing (slot-truth A1, msg-705)
-                    self.passed(dependent)
-                else:
-                    self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {out} at ")
+                self.refused(dependent, f"slot moved: built at {self.c[:12]} by {b}; {out} at ")  # at B's code too
 
     # A4: docs-only differences are the job's code; msg-542's shape runs
 
@@ -655,7 +652,7 @@ class Stamp(CampaignCase):
         self.assertIn(
             f"{reader} would end 125 again, its command not run: build directory build in slot s is stamped", r.err
         )
-        self.assertIn("To run it, submit it again with a --build that builds each such directory", r.err)
+        self.assertIn("To run it, submit it again with a --build that builds build whole", r.err)
         self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir() if not x.name.startswith(".")), before)
         r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c2)
         self.assertEqual(r.code, 0, r.text)
@@ -712,12 +709,13 @@ class Stamp(CampaignCase):
         the directory gone) logs the remedy, and each resubmission it names runs: with a --build that
         builds the directory, or --after a new build of it at C. --after the old build refuses again."""
         module = campaign_module()
+        remedy = "; ".join(module.FIXES.values()).format(d="build", job="J")
         for named in (
-            "with a --build that builds each such directory, ending `&& cmake --build D`",
-            "--after a new such build",
+            "with a --build that builds build whole, ending `&& cmake --build build`",
+            "--after a new build of build",
         ):
-            self.assertIn(named, module.UNBUILT_REMEDY)
-        self.assertNotIn("a passing build", module.UNBUILT_REMEDY)
+            self.assertIn(named, remedy)
+        self.assertNotIn("a passing build", remedy)
 
         def setups(d: str) -> dict[str, Callable[[], object]]:
             return {
@@ -738,7 +736,9 @@ class Stamp(CampaignCase):
                     setups(d)[name]()
                     reader = self.run_in(self.c, read(d), "--sync")
                     self.assertEqual(self.job(reader)["exit"], 125, self.log(reader))
-                    self.assertIn(f"The command did not run: {module.UNBUILT_REMEDY}", self.log(reader))
+                    self.assertIn(
+                        "The command did not run: " + module.FIXES[module.BUILD].format(d="build"), self.log(reader)
+                    )
                     if old:
                         stale = self.run_in(self.c, f"{read(d)}; true stale", "--after", old, "--sync")
                         self.assertEqual(self.job(stale)["exit"], 125, self.log(stale))

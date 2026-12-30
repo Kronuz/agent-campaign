@@ -35,6 +35,7 @@ from .core import (
 )
 from .jobs import (
     BUILD_FILES,
+    Line,
     _jobs,
     all_jobs,
     ask,
@@ -44,8 +45,10 @@ from .jobs import (
     job_of,
     key_links,
     load_job,
+    moved_since,
+    mover,
     named_code,
-    outsider,
+    outside_only,
     read_stamp,
     runs_on,
     shown,
@@ -397,17 +400,21 @@ def dependents(job: Json) -> list[Json]:
 
 def stale_build(job: Json) -> bool:
     """Whether JOB is a passed slot build (a job in its slot runs --after it) whose outputs its slot no
-    longer holds (`outsider`): asking for it again builds it again. A slot job no job runs after is
+    longer holds (`moved_since`): asking for it again builds it again. A slot job no job runs after is
     reused whatever ran since: its result is what it gives, not the slot's outputs."""
     if job["state"].get("state") != "done" or not dependents(job):
         return False
-    return bool(outsider(job))
+    return bool(moved_since(job))
 
 
 def other_build(spec: Json, twin: Json) -> bool:
-    """Whether SPEC runs on a slot build (`guards`) TWIN did not run after: the twin's result came from
-    other outputs, whatever files it read (a suite `job rerun` moves to new code with its build)."""
+    """Whether SPEC runs on a slot build (`guards`) TWIN did not run after, or one of them declared its
+    inputs outside the slot (`outside_only`) and so ran on none of its directories: the twin's result
+    came from other outputs, whatever files it read (a suite `job rerun` moves to new code with its
+    build; a read set lists the checkout's files, not a build directory's)."""
     found = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
+    if outside_only(spec) != outside_only(twin["spec"]):
+        return True
     return any(b["id"] not in twin["spec"].get("after", []) for b in guards(spec, found))
 
 
@@ -464,11 +471,11 @@ def race_of(job: Json, slot: str) -> str:
 def slot_races(
     job: Json, jobs: Mapping[str, Json], lines: Sequence[tuple[str, str]]
 ) -> list[tuple[str, list[tuple[str, str]] | None]]:
-    """For slot job JOB, each job it runs --after in its slot with the runs (job, code) at other code
-    than that job's the slot saw after it and before JOB started, JOB's prerequisites aside; None for
-    one JOBS lost. The slot's stamp LINES bearing on JOB (`read_stamp`) answer while they hold both jobs'
+    """For slot job JOB, each job it runs --after in its slot with the runs (job, code) that moved a
+    directory JOB runs on (`jobs.mover`) after it and before JOB started, JOB's prerequisites aside; None
+    for one JOBS lost. The slot's stamp LINES bearing on JOB (`read_stamp`) answer while they hold both jobs'
     lines; else the start and end times in JOBS do, of the jobs that may write a build directory JOB
-    runs on (`runs_on`; a job that began its command or build). The predicate of every reader that
+    runs on (`runs_on`; a job that began its command or build), a writer at JOB's code being none. The predicate of every reader that
     takes a passed slot job as a result (`raced`) and of docs/v3/slot-race-scan.py."""
     spec, slot = job["spec"], slot_of(job["spec"])
     ids = [x for x, _ in lines]
@@ -486,10 +493,9 @@ def slot_races(
     for bid in spec.get("after", []):
         b = jobs.get(bid)
         stamped = [i for i in range(max(mine, 0)) if ids[i] == bid]
-        if stamped:
-            code = lines[stamped[-1]][1]
+        if stamped:  # the lines bearing on JOB between them: its movers (`jobs.bearing`)
             between = lines[stamped[-1] + 1 : mine]
-            out.append((bid, [(x, c) for x, c in between if c != code and x not in prerequisites]))
+            out.append((bid, [(x, c) for x, c in between if x not in (job["id"], *prerequisites)]))
         elif b is None:
             out.append((bid, None))
         elif slot_of(b["spec"]) == slot and b["state"].get("ended"):
@@ -502,13 +508,18 @@ def slot_races(
                 and ran(x["state"])
                 and touches(job_dirs(x["spec"]).writes, dirs)
             )
+            # A line per run, of what it may write, as if left complete, asked as a job with no chain: claim
+            # ruled on what each run did write, so a prediction voids a run only for a writer at other code.
             between = [
-                (x, slot_code(jobs[x]["spec"]))
+                Line(
+                    x, slot_code(jobs[x]["spec"]), may := frozenset(job_dirs(jobs[x]["spec"]).writes), frozenset(), may
+                )
                 for start, x in runs
                 if ended <= start < began and x not in (job["id"], *prerequisites)
             ]
-            code = slot_code(b["spec"])
-            out.append((bid, [(x, c) for x, c in between if c != code]))
+            plain: Json = {**spec, "after": list[str]()}
+            moved = [x for i, x in enumerate(between) if any(mover(plain, between, d, i - 1) is x for d in dirs)]
+            out.append((bid, [(x.job, x.code) for x in moved]))
     return out
 
 

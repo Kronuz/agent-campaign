@@ -1,4 +1,4 @@
-"""The slot's one rule (`jobs.runs_on`, `jobs.held`): a stamp per build directory, measured at each
+"""The slot's one rule (`jobs.runs_on`, `jobs.holds`, `jobs.mover`): a stamp per build directory, measured at each
 writer's end (the slot's source tree, and whether the build tool has work left); a job runs when each
 directory it runs on is stamped complete at its code. One test per criterion of the slot-truth quest,
 each from a lead's report, and one per blocking finding of its first review (the stamp model is in
@@ -6,7 +6,10 @@ the slot-truth journal)."""
 
 from __future__ import annotations
 
+import importlib
+import json
 import os
+import subprocess
 from typing import Any
 from unittest import mock
 
@@ -226,13 +229,16 @@ class Truth(CampaignCase):
         self.assertIn(f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c3[:12]} ran since", r.text)
 
     def test_d1_claim_and_the_race_reading_agree_on_a_docs_apart_writer(self) -> None:
-        """A job at code a doc apart rebuilds `build` whole between B and its dependent J: claim runs J
-        (the same code), and the race reading, the same predicate in hindsight, does not void it."""
+        """A job at code a doc apart, outside the chain, rebuilds `build` whole after B: B's dependent J
+        that ran before it is no race, and the one after it is refused, by the one rule (`jobs.mover`):
+        the same code is not the chain's build."""
         docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
         b = self.built(self.c3)
-        self.built(docs)
         j = self.passed(self.run_in(self.c3, "true the reader", "--after", b))
+        w = self.built(docs)
         self.assertEqual(self.raced(j), "")
+        r = self.try_in(self.c3, "true the next reader", "--after", b)
+        self.assertIn(f"slot moved: built at {self.c3[:12]} by {b}; {w} at {docs[:12]} ran since", r.text)
 
     def test_d2_one_refusal_gives_each_directorys_verdict_and_remedy(self) -> None:
         """J reads `build`, moved since its chain built it, and build-x, never built: one refusal names
@@ -255,3 +261,146 @@ class Truth(CampaignCase):
         r = self.try_in(self.c, f"{HIDDEN}; true the twin", "--after", b2)
         self.assertIn(f"slot moved: built at {self.c[:12]} by {b2}; {other} at {self.c2[:12]} ran since", r.text)
         self.assertIn("not queued", r.text)
+
+    def test_f6_a_same_code_job_outside_the_chain_moves_the_directory(self) -> None:
+        """Round-2 F6 (record 261221-180638-ce5d28): a job at B's code, outside the reader's chain, sets
+        other flags in `build` and builds it whole. `build` is complete at the reader's code, on another
+        configuration: B's dependent is refused at submit and at claim. A reader that runs after no build
+        of `build` names no configuration, and runs on the directory as stamped."""
+        flags = "mkdir -p build && echo Release > build/flags && ninja -C build"
+        b = self.passed(self.run_in(self.c, "true release", "--build", flags, "--force"))
+        other = self.passed(self.run_in(self.c, "echo Asserts > build/flags && ninja -C build"))
+        check = 'test "$(cat build/flags)" = Release'
+        moved = f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c[:12]} ran since"
+        r = self.try_in(self.c, check, "--after", b)
+        self.assertIn(moved, r.text)
+        self.assertIn("not queued", r.text)
+        claimed = self.job(self.run_in(self.c, f"{check}; true claimed", "--after", b))
+        self.assertEqual((claimed["state"], claimed["exit"]), ("failed", 125), claimed)
+        self.assertIn(moved, claimed["note"])
+        self.passed(self.run_in(self.c, read()))
+
+    def test_r1_the_time_fallback_asks_the_same_mover(self) -> None:
+        """Design R2-1: with the build's line gone from the stamp, the race reading asks `jobs.mover` of
+        the runs between, by what they may write: a writer of `build` at code a doc apart is the same
+        code, as at claim, and no race; one at other code is; one writing another directory is none."""
+        docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
+        b = self.built(self.c3)
+        j = self.passed(self.run_in(self.c3, read(), "--after", b))
+        same, other, y = self.built(docs), self.built(self.c2), self.built(self.c2, "build-y")
+        tool = self.tool()
+        jobs = {x: tool.load_job(self.root / "jobs" / x) for x in (b, j, same, other, y)}
+        ended, began = float(jobs[b]["state"]["ended"]), tool.slot_start(jobs[j]["state"])
+        for x in (same, other, y):
+            at = {"started": (ended + began) / 2}
+            jobs[x]["state"] = {**jobs[x]["state"], **at, "build": {**jobs[x]["state"]["build"], **at}}
+        self.assertEqual(tool.slot_races(jobs[j], jobs, []), [(b, [(other, tool.slot_code(jobs[other]["spec"]))])])
+
+    def test_r2_every_verdicts_listed_remedy_makes_the_job_run(self) -> None:
+        """The one remedy table (`jobs.REMEDIES`; design R2-2, R2-3): each kind of verdict, made on this
+        slot's stamp, lists only remedies after which the predicate accepts the job, each applied here
+        as the tool would record it. A Makefiles tree, which no build leaves complete, lists the job's
+        own build alone, and its refusal names the directory and says so."""
+        b = self.built(self.c)
+        reader = self.passed(self.run_in(self.c, read(), "--after", b))
+        failed, new, b2 = self.built(self.c), self.built(self.c), self.built(self.c2)
+        state = self.root / "jobs" / failed / "state.json"
+        data = json.loads(state.read_text())
+        state.write_text(json.dumps({**data, "build": {**(data.get("build") or {}), "exit": 1}}))
+        (self.slot / "build-make").mkdir()
+        (self.slot / "build-make" / "Makefile").write_text("all: FORCE\n\t@true\nFORCE:\n")
+        whole = self.tool()  # by module: the package has more than one Line
+        tool = importlib.import_module(whole.stamp_lines.__module__)
+        runner = importlib.import_module(whole.refused_again.__module__)
+        base = tool.load_job(self.root / "jobs" / reader)["spec"]
+        code, code2 = tool.slot_code(base), tool.slot_code(tool.load_job(self.root / "jobs" / b2)["spec"])
+        none: frozenset[str] = frozenset()
+
+        def line(job: str, d: str, done: bool = True, at: str = code) -> Any:
+            return tool.Line(job, at, frozenset({d}), none, frozenset({d}) if done else none)
+
+        def spec(d: str, *after: str) -> dict[str, Any]:
+            return {**base, "cmd": "./unknown" if d == tool.ALL else f"{d}/check", "after": list(after)}
+
+        def build(d: str) -> frozenset[str]:
+            """A new build of D: what it leaves complete, as the stamp would record it."""
+            if d == tool.ALL:
+                return none
+            if tool.build_tool("s", d) != tool.MAKE:
+                subprocess.run(["ninja", "-C", d], cwd=self.slot, env=self.env, check=True)
+            return frozenset({d}) if runner.complete(base, d) else none
+
+        def apply(r: str, v: Any, s: dict[str, Any], lines: list[Any]) -> tuple[dict[str, Any], list[Any]]:
+            """Job S and its slot's stamp after remedy R of verdict V."""
+            if r == tool.BUILD:
+                return {**s, "build": f"ninja -C {v.d}"}, lines
+            if r == tool.ADOPT:
+                return {**s, "after": [*s["after"], v.line.job]}, lines
+            after = [new] if r == tool.RERUN else [*s["after"], new]  # the build again, or a new one
+            writes = frozenset({"." if v.d == tool.ALL else v.d})
+            return {**s, "after": after}, [*lines, tool.Line(new, code, writes, none, build(v.d))]
+
+        rest = frozenset({"."})
+        cases: list[
+            tuple[str, str, dict[str, Any], list[Any]]
+        ] = [  # the verdict's kind, its directory, the reader, its slot's stamp
+            (tool.NEVER, "build-never", spec("build-never", b), [line(b, "build")]),
+            (tool.INCOMPLETE, "build", spec("build", b), [line(b, "build", False)]),
+            (tool.INCOMPLETE, "build-make", spec("build-make", b), [line(b, "build-make", False)]),
+            (tool.OTHER, "build", spec("build", b2), [line(b2, "build", at=code2)]),
+            (tool.UNCHAINED, "build", spec("build", new), [line(b, "build")]),
+            (tool.LOST, "build", spec("build", "gone"), [line("gone", "build")]),
+            (tool.FAILED, "build", spec("build", failed), [line(failed, "build")]),
+            (tool.GONE, "build-gone", spec("build-gone", b), [line(b, "build-gone")]),
+            (tool.MOVED, "build", spec("build", b), [line(b, "build"), line(reader, "build")]),
+            (
+                tool.MOVED,
+                tool.ALL,
+                spec(tool.ALL, b),
+                [tool.Line(b, code, rest, none, none), tool.Line(b2, code2, rest, none, none)],
+            ),
+            (tool.UNSTAMPED, tool.ALL, spec(tool.ALL, b), []),
+        ]
+        for kind, d, s, lines in cases:
+            with self.subTest(kind=kind, d=d):
+                found = runner.refusal(s, lines)
+                self.assertEqual([(v.kind, v.d) for v in found], [(kind, d)])
+                listed = tool.remedies(found[0], tool.SUBMIT)
+                self.assertTrue(listed)
+                text = tool.refused(s, found, tool.SUBMIT)
+                self.assertIn(
+                    "the slot holds no stamp" if kind == tool.UNSTAMPED else "ran since" if d == tool.ALL else d, text
+                )
+                for r in listed:
+                    self.assertEqual(runner.refusal(*apply(r, found[0], s, lines)), [], r)
+                if d == "build-make":
+                    self.assertEqual(listed, (tool.BUILD,))
+                    self.assertIn("build directory build-make in slot s is stamped", text)
+                    self.assertIn("a Makefiles tree", text)
+                    self.assertIn("a --build that builds build-make whole", text)
+                    self.assertNotIn("--after a new build", text)
+                    still = runner.refusal(*apply(tool.AFTER, found[0], s, lines))  # why it is not listed
+                    self.assertEqual([v.kind for v in still], [tool.INCOMPLETE])
+        self.assertEqual({kind for kind, *_ in cases}, set(tool.REMEDIES))
+        r = self.try_in(self.c, "build-make/check")  # the same at submit: no stamp line writes it
+        self.assertIn("not queued", r.text)
+        self.assertIn("a --build that builds build-make whole", r.text)
+        self.assertNotIn("--after a new build", r.text)
+
+    def test_a4_a_read_twin_that_declared_outside_inputs_stands_for_no_job_on_the_slot(self) -> None:
+        """CI at 9597ed9 (Linux, where strace records a run's reads): J, which declared its inputs
+        outside the slot, has a complete read set, so it is the read twin of the same command without
+        --inputs. That job runs on its chain's `build`, which J never did: J does not stand for it,
+        and it is refused as claim would refuse it."""
+        binary = self.root / "bins" / self.c[:12] / "measure"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        b = self.built(self.c)
+        other = self.built(self.c3)
+        j = self.passed(self.run_in(self.c, f"{binary} 3 runs", "--inputs", str(binary), "--after", b))
+        tool = self.tool()
+        tool.save_reads(tool.load_job(self.root / "jobs" / j), {"complete": True, "why": [], "reads": {}})
+        r = self.try_in(self.c, f"{binary} 3 runs", "--after", b)
+        self.assertNotIn(f"reused {j}", r.text)
+        self.assertIn(f"slot moved: built at {self.c[:12]} by {b}; {other} at {self.c3[:12]} ran since", r.text)

@@ -52,16 +52,14 @@ from .core import (
     write_json,
 )
 from .jobs import (
+    AGAIN,
     ALL,
+    CLAIM,
     DIRTY,
-    FAILED,
     FAILS_WITHOUT,
-    GONE,
-    LOST,
-    MOVED,
-    NEVER,
-    UNSTAMPED,
-    UNSTAMPED_WHY,
+    MAKE,
+    NINJA,
+    SUBMIT,
     Dirs,
     Line,
     Verdict,
@@ -69,15 +67,18 @@ from .jobs import (
     attempt_dir,
     awaited,
     build_dir,
+    build_tool,
     campaign_env,
+    causes,
     claim,
     docs_apart,
     fails_without_miss,
     fails_without_shown,
     finish,
-    held,
+    holds,
     job_of,
     load_job,
+    refused,
     runs_on,
     shell_dirs,
     shown,
@@ -502,7 +503,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
     lines = stamp_lines(slot)
     dirs = slot_dirs(spec)
     found = [] if deferred(spec) else refusal(spec, [x for x in lines if x.job != jid])
-    why = said(spec, found)
+    why = causes(spec, found)
     with open(log, "a") as note:
         last = (
             f"stamped at {shown(lines[-1].job, lines[-1].code)} by {lines[-1].job} ({len(lines)} kept)"
@@ -511,7 +512,7 @@ def restamp(spec: Json, jid: str, log: Path) -> str:
         )
         print(f"campaign: slot {slot} {last}", file=note)
         if why:
-            print(f"campaign: {why}. The command did not run: {remedy(found, jid)}", file=note)
+            print(f"campaign: {refused(spec, found, CLAIM, jid)}", file=note)
     if not why:  # a runner that dies leaves it ALL
         write_stamp(slot, jid, slot_code(spec), awaited(slot, all_jobs()))
         _watched[slot] = (_watched[slot][0], dirs)
@@ -533,13 +534,10 @@ def complete(spec: Json, d: str) -> bool:
     """Whether build directory D of job SPEC's slot is complete now: its build tool reports nothing left
     to do, `ninja -C D -n` printing "no work to do" or `make -q -C D` exiting 0, on the slot's sources
     as they are. A directory with neither a build.ninja nor a Makefile is never complete."""
-    root = jobs_dir() / "slots" / spec["slot"]
-    if (root / d / "build.ninja").is_file():
-        argv = ["ninja", "-C", str(root / d), "-n"]
-    elif (root / d / "Makefile").is_file():
-        argv = ["make", "-q", "-C", str(root / d)]
-    else:
+    root, tool = jobs_dir() / "slots" / spec["slot"], build_tool(spec["slot"], d)
+    if not tool:
         return False
+    argv = ["ninja", "-C", str(root / d), "-n"] if tool == NINJA else ["make", "-q", "-C", str(root / d)]
     env = {**os.environ, "PATH": str(spec.get("path") or os.environ.get("PATH", ""))}
     try:
         p = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=DRY_RUN, check=False)
@@ -578,35 +576,11 @@ def produced(spec: Json, jid: str, before: Mapping[str, str] | None, log: Path) 
     mine = Line(jid, slot_code(spec), wrote, frozenset(), made)
     lines = [*(x for x in stamp_lines(slot) if x.job != jid), mine]
     found = refusal(spec, lines, made | (dirs.builds if dirs else frozenset()))  # those it created too
-    why = said(spec, found)
+    why = causes(spec, found)
     if why:
         with open(log, "a") as note:
-            print(f"campaign: {why}. The command did not run: {remedy(found, jid)}", file=note)
+            print(f"campaign: {refused(spec, found, CLAIM, jid)}", file=note)
     return why
-
-
-def remedy(found: list[Verdict], jid: str) -> str:
-    """What runs job JID after the verdicts FOUND, by kind: `job rerun` builds a moved chain's builds
-    again; a directory whose stamp is not complete at its code needs a build of its own (a rerun finds
-    the same stamp)."""
-    moved = {v.kind in (MOVED, UNSTAMPED) for v in found}
-    rerun = f"`campaign job rerun {jid}`"
-    if moved == {True}:
-        return rerun
-    return (
-        UNBUILT_REMEDY
-        if moved == {False}
-        else f"{rerun}, and for each directory it does not build again, {UNBUILT_REMEDY}"
-    )
-
-
-UNBUILT_REMEDY = (
-    "submit it again with a --build that builds each such directory, ending `&& cmake --build D` (or `ninja -C D`, "
-    "`make -C D`; simple commands joined by && alone vouch), in the slot, or begin its command with that build, or "
-    "submit it --after a new such build at its code: only a build that leaves the directory complete (`ninja -C D "
-    "-n` reports no work, `make -q -C D` exits 0) makes the stamp hold it"
-)
-RULE = "a job runs on a build directory only when its stamp is complete at the job's own code"
 
 
 OUTSIDE = "none"  # the code of a stamp line for writes no job's line holds: every reader's other code
@@ -741,9 +715,6 @@ def observe(spec: Json, jid: str) -> None:
     atomic_write(digests_file(slot), json.dumps(now, sort_keys=True))
 
 
-SLOT_MOVED = "slot moved: "  # how the refusal of a job whose chain's build no longer holds begins
-
-
 def deferred(spec: Json) -> bool:
     """Whether job SPEC's --build runs a program the grammar does not know (a script): what it builds is
     read from the slot once it ran (`produced`), so the job's check waits for it."""
@@ -751,76 +722,37 @@ def deferred(spec: Json) -> bool:
 
 
 def refusal(spec: Json, lines: list[Line], built: Collection[str] = ()) -> list[Verdict]:
-    """Why job SPEC must not run on its slot as LINES stamp it: the verdict (`held`) of each directory it
-    runs on (`runs_on`, BUILT aside) that does not hold its code; none when it may run. Claim
-    (`restamp`, `produced`), submit (`unqueued`) and rerun (`refused_again`) ask it."""
-    return [v for d in sorted(runs_on(spec, lines, built)) if (v := held(spec, lines, d)).kind]
-
-
-def at(x: Line) -> str:
-    """Stamp line X's commits as a refusal shows them, a patched tree named as one."""
-    return shown(x.job, x.code) + (" (patched)" if DIRTY in x.code else "")
-
-
-def said(spec: Json, found: list[Verdict]) -> str:
-    """The exit-125 text of the verdicts FOUND for job SPEC: each directory, its stamp (the code, by
-    which job, complete or not) and why it does not hold SPEC's code, those a rerun builds again first.
-    "" for none."""
-    moved: list[str] = []
-    other: list[str] = []
-    for v in found:
-        x, b, m = v.line, v.build, v.mover
-        named = f"build directory {v.d} in slot {spec['slot']}"
-        stamp = f"stamped at {at(x)} by {x.job}, {'complete' if v.d in x.builds else 'incomplete'}" if x else ""
-        if v.kind == UNSTAMPED and b is not None:
-            moved.append(f"{SLOT_MOVED}built at {at(b)} by {b.job}; {UNSTAMPED_WHY}")
-        elif v.kind == MOVED and b is not None and m is not None:
-            now = f" ({named} is {stamp})" if v.d != ALL else ""
-            moved.append(f"{SLOT_MOVED}built at {at(b)} by {b.job}; {m.job} at {at(m)} ran since{now}")
-        elif v.kind == NEVER or x is None:
-            other.append(f"{named} was never built there (no stamp line writes it)")
-        elif v.kind == LOST:
-            other.append(f"{named} was last built at {at(x)} by {x.job}, which is gone from the store")
-        elif v.kind == FAILED:
-            other.append(f"{named} was last built at {at(x)} by {x.job}, which did not pass")
-        elif v.kind == GONE:
-            other.append(f"{named} is gone (last built at {at(x)} by {x.job})")
-        elif b is not None and m is not None:
-            was = f"was built at {at(b)} by {b.job}, then {m.job} at {at(m)} may have written it"
-            other.append(f"{named} {was} (it is {stamp})")
-        else:
-            other.append(f"{named} is {stamp}")
-    text = "; ".join(moved + other)
-    return f"{text}: {RULE}" if other else text
+    """Why job SPEC must not run on its slot as LINES stamp it: the verdict (`holds`) of each directory
+    it runs on (`runs_on`, BUILT aside) that is not its to run on; none when it may run. Claim
+    (`restamp`, `produced`), submit (`unqueued`) and rerun (`refused_again`) ask it, and say it with
+    `jobs.refused`."""
+    return [v for d in sorted(runs_on(spec, lines, built)) if (v := holds(spec, lines, d)).kind]
 
 
 def unqueued(spec: Json) -> str:
     """Why `job submit` must not queue job SPEC: claim would refuse it on its slot's stamp as it stands
-    (`refusal`), with what runs it. "" when it would run, when its check waits for its own build
-    (`deferred`), or while a job at its code is queued or running in the slot that it runs --after or
-    that may write a directory it runs on: that one may yet build it. A pending job's own line, a
-    prediction, is not read."""
+    (`refusal`), with what runs it (`jobs.refused`). "" when it would run, when its check waits for
+    its own build (`deferred`), or while a job at its code is queued or running in the slot that it runs
+    --after, or whose build of what it may write would make this one run (`refusal`, on the stamp with
+    that line): that one may yet build it, a Makefiles tree aside, which no build leaves complete. A
+    pending job's own line, a prediction, is not read."""
     slot = slot_of(spec)
     if not slot or deferred(spec):
         return ""
     pending = [j for j in all_jobs() if j["state"].get("state") in ("queued", "running") and slot_of(j["spec"]) == slot]
     ids = {j["id"] for j in pending}
     lines = [x for x in stamp_lines(slot) if x.job not in ids]
-    code, dirs, after = slot_code(spec), runs_on(spec, lines), spec.get("after") or []
-    mine = [j for j in pending if slot_code(j["spec"]) == code]
-    if any(j["id"] in after or touches(slot_dirs(j["spec"]).writes, dirs) for j in mine):
-        return ""
     found = refusal(spec, lines)
-    again = "run that build again and submit this job --after the new one"
-    moved = {v.kind in (MOVED, UNSTAMPED) for v in found}
-    fix = (
-        again
-        if moved == {True}
-        else UNBUILT_REMEDY
-        if moved == {False}
-        else f"{again}; for the others, {UNBUILT_REMEDY}"
-    )
-    return f"{said(spec, found)}. Claim would refuse it, so it is not queued: {fix}" if found else ""
+    code, dirs, after = slot_code(spec), runs_on(spec, lines), spec.get("after") or []
+
+    def builds(j: Json) -> bool:
+        may = frozenset(d for d in dirs if touches(slot_dirs(j["spec"]).writes, {d}))
+        return bool(may) and not refusal(spec, [*lines, Line(j["id"], code, may, frozenset(), may)])
+
+    mine = [j for j in pending if slot_code(j["spec"]) == code]
+    if not any(v.tool == MAKE for v in found) and any(j["id"] in after or builds(j) for j in mine):
+        return ""
+    return refused(spec, found, SUBMIT)
 
 
 def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
@@ -838,8 +770,7 @@ def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
             b = j["spec"]
         if b is not None and slot_of(b) == slot and (slot_code(b) == slot_code(spec) or docs_apart(spec, b)):
             rebuilt |= slot_dirs(b).builds
-    why = said(spec, [v for v in refusal(spec, stamp_lines(slot), rebuilt) if v.d != ALL])
-    return f"{job['id']} would end 125 again, its command not run: {why}. To run it, {UNBUILT_REMEDY}" if why else ""
+    return refused(spec, [v for v in refusal(spec, stamp_lines(slot), rebuilt) if v.d != ALL], AGAIN, job["id"])
 
 
 def checkout_refs(spec: Json, d: Path) -> None:
