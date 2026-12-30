@@ -122,6 +122,8 @@ def docs_only(path: str, tested: tuple[str, ...]) -> bool:
     parts = path.split("/")
     if any(fnmatch.fnmatchcase(path, g) for g in tested) or any(fnmatch.fnmatchcase(parts[-1], g) for g in BUILD_FILES):
         return False
+    if parts[0] == ".scratch":
+        return True
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
     return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
