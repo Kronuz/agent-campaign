@@ -152,7 +152,7 @@ def walk(cmd: str, cwd: str) -> tuple[frozenset[str], tuple[str, ...]]:
     for prev, w in zip([";", *found], found):
         if entering and not w.startswith("-"):
             entering, starts = False, starts and not UNTOLD.search(inside(w))
-            folders.update(dict.fromkeys(paths(w, list(folders))))
+            folders = dict.fromkeys(paths(w, list(folders)[-1:])) or folders
             if len(folders) > FOLDERS:
                 return frozenset([ROOT]), ()
         elif w in ENTERS:
