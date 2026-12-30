@@ -90,10 +90,12 @@ class Daemons(CampaignCase):
 
     def test_a1_a_worker_a_job_starts_for_its_own_store_outlives_it(self) -> None:
         """F2 (P2): job A, run with no worker up, submits job B to its own store and so starts the
-        worker; A's mark stays off that worker, so B's runner and command outlive A."""
+        worker; A's mark stays off that worker, so B's runner and command outlive A. B is submitted from
+        the home, not A's checkout, which A's end removes while B may still be building from it."""
         tool = f"{shlex.quote(sys.executable)} {shlex.quote(str(CAMPAIGN))}"
         inner = (
-            f'{tool} job submit --minutes 5 -- sleep 100 > "$JOB_OUT/b" && b=$(cut -d" " -f1 "$JOB_OUT/b" | head -1)'
+            f'(cd {shlex.quote(str(self.home))} && {tool} job submit --minutes 5 -- sleep 100) > "$JOB_OUT/b"'
+            ' && b=$(cut -d" " -f1 "$JOB_OUT/b" | head -1)'
             '; for i in $(seq 150); do grep -q \'"runner"\' "$CAMPAIGN_JOBS/$b/state.json" && break; sleep 0.2; done'
         )
         r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "5", "--", inner, timeout=180)
