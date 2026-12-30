@@ -141,7 +141,7 @@ def job_reads(scope: ReadScope) -> Callable[[str], bool]:
     The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
     and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = scope.inputs, scope.cmd, scope.cwd
-    texts = [x for x in (cmd, scope.build) if x]
+    texts = [cmd]
     code = [x for t in texts for x in named_code(t, cwd)]
     whole = scope.heavy and bool(scope.build) and not globs
 
