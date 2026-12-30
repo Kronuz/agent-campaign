@@ -756,8 +756,6 @@ def rerun_jobs(
         if lifted:
             spec["priority"] = max(int(spec["priority"]), LANDING_PRIORITY)
         new, reused = submit(spec, build=jid in builds_of)
-        if reused and new == jid and not at_code(found[jid]["spec"], spec):  # its own old run is at other code
-            new, reused = submit(spec, force=True, build=jid in builds_of)
         if lifted and reused:  # a rerun queued before the quest reached landing moves up with it
             lift_queued(new, int(spec["priority"]))
         for t in found[jid].get("tags", []):  # the rerun proves what the job proved

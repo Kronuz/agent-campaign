@@ -668,7 +668,7 @@ class Evidence(CampaignCase):
         unrunnable = self.submit(wt, *args, "--", "/etc/hosts")  # exit 126
         broken = self.submit(wt, *args, "--build", "exit 3", "--", "exit 1")
         self.run_cli(self.home, "wait", missing, unrunnable, broken, "--timeout", "60")
-        for jid, why in ((missing, "exit 127"), (unrunnable, "exit 126"), (broken, "its build failed")):
+        for jid, why in ((missing, "exit 127"), (unrunnable, "exit 126"), (broken, "the mutant did not build")):
             self.assertEqual(self.job(jid)["state"], "failed", jid)
             self.assertIn(why, self.job(jid)["note"])
         self.fails(self.home, "land", "fix", match="criteria without evidence")

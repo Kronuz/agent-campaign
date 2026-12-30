@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
+import harness  # first: it puts the tools' directory on sys.path
 import test_superseded_cancel as sc
 from harness import CampaignCase, campaign_module, scratch
 from test_job_rerun import stub_ninja
@@ -110,6 +110,8 @@ class PushedHead(sc.Superseded):
 
     def test_a3_a_journal_only_move_cancels_nothing(self) -> None:
         """msg-676: a commit of only the journal moved the head; the probe's code tree is the head's."""
+        if harness.APART:
+            self.skipTest(harness.ONLY)
         probe = self.queued("--", "python3 app.py")
         self.commit(self.fix, {".campaign/demo/journal/fix.md": "State: working\n"})
         self.worker_ticked()
