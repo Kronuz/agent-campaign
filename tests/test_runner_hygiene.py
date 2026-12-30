@@ -132,6 +132,31 @@ class Daemons(CampaignCase):
         self.assertLess(time.time() - began, 60, "it waited for its tracer")
         self.gone(int(left.read_text()))
 
+    def test_a1_a_traced_crash_ends_the_job_as_an_untraced_one_does(self) -> None:
+        """Linux CI at 0a10c0c: strace dies by the signal that killed its tracee, and the shell that ran
+        it reported exit 139 and its own "Segmentation fault" line, so a fails-without's note named that
+        line, not the crash. The stand-in tracer dies the same way; the job's exit and note match the
+        untraced job's."""
+        fake = self.root / "bin" / "fake-strace"
+        fake.parent.mkdir(exist_ok=True)
+        fake.write_text(
+            f"#!{sys.executable}\nimport os, signal, subprocess, sys\n"
+            "code = subprocess.run(sys.argv[sys.argv.index('--') + 1 :], check=False).returncode\n"
+            "if code < 0:\n    signal.signal(-code, signal.SIG_DFL)\n    os.kill(os.getpid(), -code)\n"
+            "sys.exit(code)\n"
+        )
+        fake.chmod(0o755)
+        tool, ends = campaign_module(), list[tuple[object, str]]()
+        for strace in (str(fake), ""):
+            self.env["CAMPAIGN_STRACE"] = strace
+            r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "1", "--", "kill -SEGV $$", timeout=180)
+            jid = r.out.split()[0]
+            code = self.job(jid).get("exit")
+            log = self.root / "jobs" / jid / "a1" / "log"
+            ends.append((code, tool.fails_without_shown(code, log)))
+        self.assertEqual(ends[0], ends[1], "traced, then untraced")
+        self.assertEqual(ends[0][1], "the test crashed: SIGSEGV")
+
     def test_a1_a_daemon_dies_when_reap_finds_its_runner_lost(self) -> None:
         jid = self.submit(self.home, "--", f"{DAEMON}; sleep 300")
         pid = self.daemon(jid)

@@ -1201,8 +1201,12 @@ def admit(job: Json) -> bool:
     return True
 
 
-# runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer
-TRACED = '"$@"; s=$?; read -r _ _ e 2>/dev/null < "$JOB_DIR/ended" && s=${e:-$s}; exit $s'
+# runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer;
+# a tracer that died by a signal (strace takes its tracee's) is re-raised, with no notice of the shell's
+TRACED = (
+    '{ "$@" 2>&3 3>&-; } 3>&2 2>/dev/null; s=$?; if read -r _ _ e 2>/dev/null < "$JOB_DIR/ended"; then '
+    'exit "${e:-$s}"; fi; [ "$s" -gt 128 ] && trap - $((s - 128)) && kill -$((s - 128)) $$; exit $s'
+)
 
 
 def cmd_run(a: argparse.Namespace) -> int:

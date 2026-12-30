@@ -31,7 +31,9 @@ and other jobs' runners included, and it ends only when they all have. Being tra
 The traced shell writes `ended` (its pid, its tracer's, the command's exit) when the command ends;
 `attend` then kills a tracer still running (`idle_tracer`, seen on two beats in a row), which
 detaches its tracees and leaves them running, and `sweep` stops the job's own as on any platform.
-The job's exit is the command's, read from `ended` by the shell that runs the tracer (`TRACED`). A
+The job's exit is the command's, read from `ended` by the shell that runs the tracer (`TRACED`); a
+command killed by a signal kills its tracer by the same one, which `TRACED` re-raises without the
+shell's notice, so a traced crash ends the job as an untraced one does (`crash`: SIGSEGV, ...). A
 trace cut this way is incomplete (`strace_paths`: "the trace ends before every process exits"), so
 the job keeps whole-tree identity.
 
