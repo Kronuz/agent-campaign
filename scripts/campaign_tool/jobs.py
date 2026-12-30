@@ -124,7 +124,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
     texts = [x for x in (cmd, spec.get("build") or "") if x]
     code = [x for t in texts for x in named_code(t, cwd)]
-    whole = spec.get("level") in HEAVY and bool(spec.get("build")) and not globs
+    whole = False
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
