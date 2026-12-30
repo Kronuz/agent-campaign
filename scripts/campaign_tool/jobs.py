@@ -127,7 +127,7 @@ def walk(cmd: str, cwd: str) -> tuple[frozenset[str], tuple[str, ...]]:
     for prev, w in zip([";", *found], found):
         if entering and not w.startswith("-"):
             entering, starts = False, starts and not UNTOLD.search(w)
-            folders.update((x, None) for t in PATH_WORD.split(w) for b in list(folders) if (x := repo_path(t, b)))
+            folders = dict.fromkeys(x for t in PATH_WORD.split(w) for b in list(folders)[-1:] if (x := repo_path(t, b))) or folders
             if len(folders) > FOLDERS:
                 return frozenset([ROOT]), ()
         elif w in ENTERS:
