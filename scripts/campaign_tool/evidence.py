@@ -40,6 +40,7 @@ from .jobs import (
     derived,
     fails_without_miss,
     load_job,
+    names_path,
     resolve_job,
 )
 from .journals import decisions, state_of
@@ -697,20 +698,6 @@ def ran_at(repo: Path, head: str, at: int) -> str:
     return git(repo, "rev-list", "-1", "--first-parent", f"--before={at}", head) if at else ""
 
 
-DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
-
-
-def module_named(path: str, cmd: str) -> bool:
-    """Whether CMD names the Python file PATH by its dotted module id (`run.py test_x.Case.test_y`,
-    `-m unittest tests.test_x`): the id starts with the module's dotted path or a tail of it."""
-    if not path.endswith(".py"):
-        return False
-    parts = path[:-3].split("/")
-    tails = {".".join(parts[i:]) for i in range(len(parts))}
-    ids = [x for x in DOTTED.findall(cmd) if not x.endswith(".py")]  # a file name is no module id
-    return any(x == t or x.startswith(f"{t}.") for x in ids for t in tails)
-
-
 def own_line(repo: Path, spec: Json, quest: Json | None, head: str) -> str:
     """The head of the line a job ran on: its task's branch while it lives, the head the task merged
     at after; HEAD for a quest's job."""
@@ -725,7 +712,8 @@ def own_line(repo: Path, spec: Json, quest: Json | None, head: str) -> str:
 def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
     """Where a fails-without job's evidence changed by HEAD: [] while its result holds.
     - A mutant or revert commit (off HEAD's history) reverts the lines its diff from its parent
-      changes; the files its command names (the test it ran) count whole, a rename as a change.
+      changes; the files its command names (`names_path`: the test it ran) count whole, a rename as
+      a change.
     - One whose change was the head's when it ran (the new test on its base, cut from the line it ran
       on: the quest's, or its task's, `own_line`), or a run at main's code with the quest's code from a
       ref, moves with any change to the quest's file set since it ran. One cut from another line is a
@@ -736,7 +724,7 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
     repo, commit, cmd, cwd = Path(spec["repo"]), spec["commit"], spec["cmd"], spec.get("cwd") or ""
 
     def named(paths: Collection[str]) -> list[str]:
-        return [x for x in paths if x in cmd or (cwd and os.path.relpath(x, cwd) in cmd) or module_named(x, cmd)]
+        return [x for x in paths if names_path(cmd, cwd, x)]
 
     if main_code(repo, commit, head, quest):
         cuts = [r["commit"] for r in spec.get("refs", {}).values() if same_repo(Path(r["repo"]), repo)]

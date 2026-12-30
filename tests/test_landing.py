@@ -83,11 +83,11 @@ class FeatureModel(CampaignCase):
     def test_land_merge_main_merges_and_lands_when_the_evidence_carries(self) -> None:
         self.ci_green()
         self.commit(self.home, {"notes/c.txt": "1\n2\n3\n", "notes/d.txt": "1\n2\n3\n"})
-        a = self.started("a", files="app.py")
+        a = self.started("a", files="tool.py")  # a file the others' check does not read
         b = self.started("b", files="lib/**")
         c = self.started("c", files="notes/c.txt")
         d = self.started("d", files="notes/d.txt")
-        self.commit(a, {"app.py": "print('a')\n"})
+        self.commit(a, {"tool.py": "print('a')\n"})
         self.commit(b, {"lib/util.py": "X = 2\n"})
         c_head = self.commit(c, {"notes/c.txt": "1 c\n2\n3\n"})
         self.commit(d, {"notes/d.txt": "1\n2\n3 d\n"})
