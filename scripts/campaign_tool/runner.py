@@ -726,7 +726,7 @@ def refusal(spec: Json, lines: list[Line], built: Collection[str] = ()) -> list[
     it runs on (`runs_on`, BUILT aside) that is not its to run on; none when it may run. Claim
     (`restamp`, `produced`), submit (`unqueued`) and rerun (`refused_again`) ask it, and say it with
     `jobs.refused`."""
-    return [v for d in sorted(runs_on(spec, lines, built)) if (v := holds(spec, lines, d)).kind]
+    return [v for d in sorted(runs_on(spec, lines, built)) if (v := holds(spec, lines, d)).kind][:1]
 
 
 def unqueued(spec: Json) -> str:
