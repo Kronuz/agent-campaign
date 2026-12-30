@@ -104,8 +104,6 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
     relative to CWD, or the dotted module id of the Python file PATH (`-m tools.check`,
     `run.py test_x.Case.test_y`: an id that starts with the module's dotted path or a tail of it).
     The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
-    if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd):
-        return True
     if not path.endswith(".py"):
         return False
     parts = path[:-3].split("/")
