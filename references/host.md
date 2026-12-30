@@ -58,14 +58,16 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   counts wherever every tracked file in its read set holds what it held, and across up to 40
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
-  `tests/` and `bench/`, never a build file or `requirements*.txt`; and scratch work under
-  `.scratch/`) the job does not read (`job_reads`: its command does not name it, a named path
-  naming its folder too, since a script reads its siblings, and its `--inputs` do not match it) and
-  no `tested_docs` glob matches;
+  `tests/` and `bench/`, never a build file or `requirements*.txt`) the job does not read
+  (`job_reads`: its command and its `--build` do not name it, a named path naming its folder too,
+  since a script reads its siblings, and its `--inputs` do not match it) and no `tested_docs` glob
+  matches;
   scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
   whose changes touch none of the quest's files or own changes nor a file the job reads
-  (`job_reads`: what its command names and those paths' folders, its `--inputs`, the build files),
-  with or without `--inputs`, at any level. The build-test, a gate check without `--inputs`,
+  (`job_reads`: what its command and `--build` name and those paths' folders, its `--inputs`, the
+  build files), with or without `--inputs`, at any level. A strict or exclusive job with `--build`
+  and no `--inputs` reads every path but documentation: nothing at the landed commit backs a
+  measurement, as CI backs a test, and any compiled change can move it. The build-test, a gate check without `--inputs`,
   counts by neither read set nor merges unless `ci=github`, whose run at the exact head tests the
   merge. Upgrading `campaign` can change keys: run `campaign verify` again. What the key does not
   see is the submitter's to name:

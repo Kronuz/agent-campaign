@@ -103,16 +103,15 @@ def build_test(check: Json) -> bool:
 
 # documentation, prose only: evidence outlives commits that change only these (.txt is often data)
 DOC_PATHS = ("*.md", "*.mdx", "*.rst", "docs/*.txt", "site/*.txt", "website/*.txt")
-SCRATCH = ".scratch"  # agents' scratch work (probes, captures, notes): no job's code unless it reads it
 DEPENDENCY_LISTS = ("requirements*.txt", "constraints*.txt")  # prose by extension, code by use
 CODE_DIRS = ("tests", "test", "bench", "benches")  # what lies under these runs, whatever its extension
 CARRY_DEPTH = 40  # how many first-parent commits back evidence is looked for (docs-only commits, merges from main)
 
 
 def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> bool:
-    """Whether PATH is documentation or scratch work (under `.scratch/`) that the command CMD, run in
-    CWD, does not read (`job_reads`: what it names or makes code, and the build files), and that no
-    TESTED glob (config `tested_docs`: docs that tests execute) matches."""
+    """Whether PATH is documentation that the command CMD, run in CWD, does not read (`job_reads`:
+    what it names or makes code, and the build files), and that no TESTED glob (config `tested_docs`:
+    docs that tests execute) matches."""
     return docs_unnamed(path, cmd, tuple(tested), cwd)
 
 
@@ -121,8 +120,6 @@ def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool
     parts = path.split("/")
     if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
-    if parts[0] == SCRATCH:
-        return True
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
     return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
@@ -130,8 +127,8 @@ def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool
 
 def job_code(spec: Json, tested: Sequence[str]) -> Callable[[str], bool]:
     """The paths that are code to job SPEC, as a test of a root-relative path: what it reads
-    (`job_reads`), and every other path but the documentation and scratch work `doc_path` finds. The
-    one test: evidence carries across, and a script-made mutant holds across, changes to none."""
+    (`job_reads`), and every other path but the documentation `doc_path` finds. The one test:
+    evidence carries across, and a script-made mutant holds across, changes to none."""
     reads, cmd, cwd = job_reads(spec), spec["cmd"], spec.get("cwd") or ""
     return lambda path: reads(path) or not doc_path(path, cmd, tested, cwd)
 

@@ -28,16 +28,17 @@ class MergeKeeps(CampaignCase):
         result: dict[str, Any] = json.loads((self.root / "jobs" / jid / "spec.json").read_text())
         return result
 
-    def ready(self, *jobs: tuple[str, ...]) -> tuple[Path, list[str]]:
-        """Quest b with A1 proven by JOBS (each its submit arguments before `--` and its command) and
-        its check green at its head."""
+    def ready(self, *jobs: tuple[str, ...], criteria: str = "- A1 the probe passes: a probe") -> tuple[Path, list[str]]:
+        """Quest b with CRITERIA (A1) proven by JOBS (each its submit arguments before `--`, `--for A1`
+        unless they say, and its command) and its check green at its head."""
         checks = ["--check", "unit=true", "--check", "inp=true", "--inputs", "inp=b/**"]  # inp carries; unit is exact
         self.ok(self.home, "new", "b", "--title", "b", "--risk", "low", "--files", "b/**", *checks)
         self.ok(self.home, "start", "b")
         wt = self.wt("b")
-        self.criteria("b", "- A1 the probe passes: a probe")
+        self.criteria("b", criteria)
         self.commit(wt, {"b/util.py": "X = 2\n"})
-        ids = [self.submit(wt, "--quest", "b", "--for", "A1", *args[:-1], "--", args[-1]) for args in jobs]
+        tagged = [args if "--for" in args else ("--for", "A1", *args) for args in jobs]
+        ids = [self.submit(wt, "--quest", "b", *args[:-1], "--", args[-1]) for args in tagged]
         self.ok(self.home, "wait", *ids)
         self.verified("b")
         return wt, ids
@@ -79,6 +80,37 @@ class MergeKeeps(CampaignCase):
         self.assertNotEqual(rerun, probe)
         self.assertEqual(self.spec(rerun)["cmd"], strict[-1])
         self.ok(self.home, "wait", rerun, "--timeout", "60")
+
+    def test_f1_a_bench_built_from_a_source_main_changes_is_rerun(self) -> None:
+        """Review F1: what a job's --build names is a file it reads, as its command's paths are."""
+        self.commit(self.home, {"src/alloc.c": "fast\n"})
+        build = ("--level", "strict", "--minutes", "1", "--inputs", "b/**", "--build", "cat src/alloc.c > /dev/null")
+        _, (bench,) = self.ready((*build, "cat b/util.py"))
+        reads = campaign_module().job_reads(self.spec(bench))
+        self.assertEqual([reads(x) for x in ("src/alloc.c", "src/other.c", "lib/util.py")], [True, True, False])
+        self.commit(self.home, {"src/alloc.c": "slow\n"})  # outside the file set and the command, built from
+        refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
+        (rerun,) = self.queued(refused.text)
+        self.assertEqual((self.spec(rerun)["cmd"], self.spec(rerun)["build"]), ("cat b/util.py", build[-1]))
+        self.ok(self.home, "wait", rerun, *self.queued(refused.text, "landing checks"), "--timeout", "60")
+
+    def test_f2_a_compiled_measurement_reads_every_code_path_a_test_does_not(self) -> None:
+        """Review F2: a strict job with --build and no --inputs reads the whole tree but its docs; a
+        light job with the same build reads what it names, so main's source elsewhere keeps it."""
+        build = ("--build", "true", "cat b/util.py")
+        _, (bench, test) = self.ready(
+            ("--for", "A1", "--level", "strict", "--minutes", "1", *build),
+            ("--for", "A2", *build),
+            criteria="- A1 the bench holds: a timing\n- A2 the test passes: a probe",
+        )
+        reads = campaign_module().job_reads(self.spec(bench))
+        self.assertEqual([reads(x) for x in ("src/core.c", "README.md", "docs/a.md")], [True, False, False])
+        self.commit(self.home, {"src/core.c": "1\n", "README.md": "app, said otherwise\n"})
+        refused = self.fails(self.home, "land", "b", "--merge-main", match="merged main into quest/demo/b at ")
+        (rerun,) = self.queued(refused.text)
+        self.assertEqual(self.spec(rerun)["level"], "strict")
+        self.assertNotIn(test, refused.text)  # the light run carries
+        self.ok(self.home, "wait", rerun, *self.queued(refused.text, "landing checks"), "--timeout", "60")
 
     def test_a2_a_landing_reruns_only_the_jobs_the_row_cites(self) -> None:
         """Two designs were tagged for A1; the journal's row cites the newer. A merge voiding both
@@ -161,6 +193,28 @@ class ScriptMutants(CampaignCase):
         spec = {"repo": str(self.home), "commit": self.fixed, "cmd": "sh .scratch/b/mutant.sh", "cwd": ""}
         prose = self.prose()
         self.assertEqual(self.moved(spec, prose), [".scratch/b/probe.txt"])
+
+
+class ScratchIsCode(CampaignCase):
+    """Review F3: outside a mutant, `.scratch/` is code to `doc_path`: a tree walker (`ruff check .`)
+    reads it, so CI's run before a commit adding `.scratch/p.py` never speaks for it."""
+
+    def test_f3_ci_does_not_carry_across_committed_scratch_code(self) -> None:
+        origin = self.root / "origin.git"
+        self.git(self.root, "init", "-q", "--bare", "-b", "main", str(origin))
+        self.git(self.home, "remote", "add", "origin", str(origin))
+        base = self.git(self.home, "rev-parse", "HEAD")
+        docs = self.commit(self.home, {"README.md": "app, documented\n"})
+        (self.home / ".scratch/q").mkdir(parents=True)
+        (self.home / ".scratch/q/p.py").write_text("import os\n")
+        self.git(self.home, "add", "-f", ".scratch/q/p.py")
+        probe = self.commit(self.home, {}, "a scratch probe")
+        self.git(self.home, "push", "-q", "origin", "main")
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertFalse(tool.reuse.doc_path(".scratch/q/p.py", ""))
+            self.assertEqual(tool.ci.ci_candidates(self.home, docs)[:2], [docs, base])  # docs carry
+            self.assertEqual(tool.ci.ci_candidates(self.home, probe), [probe])
 
 
 if __name__ == "__main__":

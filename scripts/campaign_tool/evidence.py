@@ -39,6 +39,7 @@ from .jobs import (
     attempt_dir,
     derived,
     fails_without_miss,
+    job_reads,
     load_job,
     names_path,
     resolve_job,
@@ -710,6 +711,12 @@ def own_line(repo: Path, spec: Json, quest: Json | None, head: str) -> str:
     return t.get("merged") or head
 
 
+def scratch(path: str) -> bool:
+    """Whether PATH is agents' scratch work (under `.scratch/`): a mutant's mutated code never, and
+    code to `doc_path` (CI, reviews and carries) still, as a tree walker reads it."""
+    return path.split("/", 1)[0] == ".scratch"
+
+
 def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
     """Where a fails-without job's evidence changed by HEAD: [] while its result holds.
     - A mutant or revert commit (off HEAD's history) reverts the lines its diff from its parent
@@ -723,13 +730,13 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
       command does not show (a script, a binary) moves with any change to the quest's code.
     - Any other run at main's code lacks the whole fix, which the head's own runs test."""
     repo, commit, cmd, cwd = Path(spec["repo"]), spec["commit"], spec["cmd"], spec.get("cwd") or ""
-    code_to = job_code(spec, tested_docs(spec))
+    code_to, reads = job_code(spec, tested_docs(spec)), job_reads(spec)
 
     def named(paths: Collection[str]) -> list[str]:
         return [x for x in paths if names_path(cmd, cwd, x)]
 
     def lapsed(since: str) -> list[str]:  # the quest's code: its file set, docs and scratch it does not read aside
-        return [x for x in set_moved(repo, since, head, quest) if code_to(x)]
+        return [x for x in set_moved(repo, since, head, quest) if reads(x) or (code_to(x) and not scratch(x))]
 
     if main_code(repo, commit, head, quest):
         cuts = [r["commit"] for r in spec.get("refs", {}).values() if same_repo(Path(r["repo"]), repo)]

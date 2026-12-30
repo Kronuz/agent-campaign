@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from .core import (
+    HEAVY,
     HOST,
     TERMINAL,
     CampaignError,
@@ -114,20 +115,25 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
 
 
 def job_reads(spec: Json) -> Callable[[str], bool]:
-    """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
-    or makes code (`named_code`), what its --inputs globs match, and the build files (BUILD_FILES).
+    """The files job SPEC reads, as a test of a root-relative path: what its command or its --build
+    names (`names_path`) or makes code (`named_code`), what its --inputs globs match, and the build
+    files (BUILD_FILES); a strict or exclusive job with --build and no --inputs reads every path but
+    documentation (`reuse.doc_path`), as any compiled change can move a measurement.
     The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
     and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    code = named_code(cmd, cwd)
+    texts = [x for x in (cmd, spec.get("build") or "") if x]
+    code = [x for t in texts for x in named_code(t, cwd)]
+    whole = spec.get("level") in HEAVY and bool(spec.get("build")) and not globs
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         return (
-            names_path(cmd, cwd, path)
+            any(names_path(t, cwd, path) for t in texts)
             or any(path == x or path.startswith(x + "/") for x in code)
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
+            or (whole and not _reuse.doc_path(path, cmd, (), cwd))
         )
 
     return reads
