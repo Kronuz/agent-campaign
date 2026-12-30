@@ -132,7 +132,7 @@ def tested_docs(spec: Json) -> list[str]:
     folder = spec.get("campaign")
     state = read_json_shared(Path(folder) / "state.json") if folder else None
     tested = list(state.get("tested_docs", [])) if isinstance(state, dict) else []
-    return [*tested, *(x for x in spec.get("inputs") or [] if x not in tested)]
+    return tested
 
 
 def quest_globs(spec: Json) -> list[str]:
@@ -162,7 +162,6 @@ def carried_ancestors(
     FILES (its file set and own changes) nor the job's inputs (as input_files reads them). A
     measurement (strict, exclusive) without --inputs crosses only main's documentation."""
     cmd, cwd, inputs = spec["cmd"], spec.get("cwd", ""), spec.get("inputs") or []
-    tested = (*tested, *inputs)  # what its --inputs match it reads, prose or not
     line = on_commits(
         ("first-parents", str(repo), commit),
         lambda: git(repo, "rev-list", "--first-parent", f"--max-count={CARRY_DEPTH + 1}", commit).split(),
