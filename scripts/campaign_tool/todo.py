@@ -4,6 +4,7 @@ mails it to the lead until each item is done (`lead_todo`)."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -477,6 +478,14 @@ def lasts(c: Campaign, record: Json, tokens: set[str]) -> bool:
 
 
 def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool:
+    """One look at C's to-do (`mail_pass`), one process at a time, on C's state as it stands once the
+    lock is held: a look that read it before another's mail or the lead's close never acts on it."""
+    with open(todo_mail_file(c).with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return mail_pass(Campaign(c.home, c.name), jobs, now, workspace)
+
+
+def mail_pass(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool:
     """One look at C's to-do for its live lead, whose cmux workspace is WORKSPACE: when an item is new
     or was last sent `repeat_seconds` ago, or the list differs from the one last sent (an item came
     or left, or its gap or command changed: `said`), every item goes in one message, critical path
