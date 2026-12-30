@@ -379,7 +379,7 @@ class Identity(CampaignCase):
         self.assertTrue(doc_path("docs/perf/lib/notes.md", "bash ./docs/perf/run.sh"))
         self.assertFalse(doc_path("docs/perf/rows.txt", "docs/perf/run.sh measure"))  # its data
         self.assertTrue(doc_path("scripts/template.md", "bash scripts/gen.sh"))  # read only if named or declared
-        self.assertTrue(doc_path("docs/perf/n.md", "bash run.sh", cwd="docs/perf"))
+        self.assertFalse(doc_path("docs/perf/n.md", "bash run.sh", cwd="docs/perf"))  # the folder it enters, whole
         self.assertFalse(doc_path("docs/perf/n.txt", "bash run.sh", cwd="docs/perf"))
         self.assertTrue(doc_path("docs/other/notes.md", "bash run.sh", cwd="docs/perf"))
         self.assertFalse(doc_path("website/lib/a.txt", "node --script=website/lib/b.js"))

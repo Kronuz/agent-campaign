@@ -71,14 +71,9 @@ INPUTS_HELP = (
 
 
 def named_paths(cmd: str, cwd: str) -> list[str]:
-    """The repository paths a command names (its scripts, and folders it enters), relative to the root."""
-    out: list[str] = []
-    for token in re.split(r"[\s;|&()<>=\"'`]+", cmd):
-        word = token[2:] if token.startswith("./") else token
-        if not word or word.startswith(("-", "/", "$", "~")) or set(word) & set("*?[") or word in (".", ".."):
-            continue
-        out += [os.path.normpath(os.path.join(cwd, word)).rstrip("/")] if cwd else [word.rstrip("/")]
-    return [x for x in dict.fromkeys(out) if x and not x.startswith("..")]
+    """The repository paths a command run in CWD names (its scripts, and what it reads by name),
+    relative to the root, each resolved where the shell runs it (`walk`)."""
+    return list(walk(cmd, cwd)[0])
 
 
 @functools.lru_cache(maxsize=1 << 12)
@@ -88,15 +83,43 @@ def script_folders(cmd: str, cwd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(x.rsplit("/", 1)[0] for x in named_paths(cmd, cwd) if "/" in x))
 
 
-ENTER = re.compile(r"(?:^|[;&|(\"'`])\s*(?:cd|pushd)\s+([^\s;&|()\"'`]+)")  # `cd X &&`: X is entered
+def entered_folders(cmd: str, cwd: str) -> tuple[str, ...]:
+    """The folders below the root a command run in CWD enters: CWD (`--cwd`) and each `cd` or `pushd`
+    target, however it is spelled, it reads whole (`walk`)."""
+    return walk(cmd, cwd)[1]
+
+
+PATH_WORD = re.compile(r"[\s;|&()<>=\"'`]+")  # what splits a word into the paths it may hold: --script=x
+
+
+def repo_path(token: str, here: str) -> str:
+    """TOKEN as a root-relative path, resolved in folder HERE; "" when it names none (a flag, an
+    absolute or variable path, a glob, one above the root)."""
+    word = token[2:] if token.startswith("./") else token
+    if not word or word.startswith(("-", "/", "$", "~")) or set(word) & set("*?[") or word in (".", ".."):
+        return ""
+    x = os.path.normpath(os.path.join(here, word)).rstrip("/") if here else word.rstrip("/")
+    return "" if x.startswith("..") else x
 
 
 @functools.lru_cache(maxsize=1 << 12)
-def entered_folders(cmd: str, cwd: str) -> tuple[str, ...]:
-    """The folders below the root a command run in CWD enters: CWD (`--cwd`) and each `cd` or `pushd`
-    target, however it is spelled, it reads whole."""
-    found = [x for word in ENTER.findall(cmd) for x in named_paths(word, cwd)]
-    return tuple(dict.fromkeys([*([os.path.normpath(cwd)] if cwd and cwd != "." else []), *found]))
+def walk(cmd: str, cwd: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The one resolver of a command's paths: (named, entered). Each word (`words`) resolves in the
+    folder the shell is in when it runs it: CWD (`--cwd`), then each `cd` or `pushd` target, which
+    is entered, not named (`cd harness && sh run.sh` names harness/run.sh)."""
+    here = os.path.normpath(cwd) if cwd and cwd != "." else ""
+    named: list[str] = []
+    entered = [here] if here else []
+    going = False
+    for w in words(cmd):
+        found = [x for t in PATH_WORD.split(w) if (x := repo_path(t, here))]
+        if going and not set(w) <= set(";&|()"):
+            here = found[0] if found else here
+            entered += found[:1]
+        elif w not in ("cd", "pushd"):
+            named += found
+        going = w in ("cd", "pushd")
+    return tuple(dict.fromkeys(named)), tuple(dict.fromkeys(entered))
 
 
 DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
@@ -136,10 +159,11 @@ def module_ids(cmd: str) -> tuple[str, ...]:
 
 def names_path(cmd: str, cwd: str, path: str) -> bool:
     """Whether command CMD, run in CWD, names the root-relative PATH: its text holds PATH, whole or
-    relative to CWD, or the module id of the Python file PATH (`module_ids`: `-m tools.check`,
-    `run.py test_x`, `run.py test_x.Case.test_y`: an id that starts with its dotted path or a tail of it).
+    relative to CWD or to a folder it enters (`walk`), or the module id of the Python file PATH
+    (`module_ids`: `-m tools.check`, `run.py test_x`, `run.py test_x.Case.test_y`: an id that starts
+    with its dotted path or a tail of it).
     The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
-    if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd):
+    if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd) or path in named_paths(cmd, cwd):
         return True
     if not path.endswith(".py"):
         return False
@@ -157,8 +181,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
     `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
     `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    entered = entered_folders(cmd, cwd)
-    named = [x for x in named_paths(cmd, cwd) if x not in entered] + ([] if globs else list(entered))
+    named = named_paths(cmd, cwd) + ([] if globs else list(entered_folders(cmd, cwd)))
     beside = () if globs else script_folders(cmd, cwd)
 
     def reads(path: str) -> bool:

@@ -65,8 +65,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   the siblings) and no `tested_docs` glob matches;
   scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
   whose changes touch none of the quest's files or own changes nor a file the job reads
-  (`job_reads`: what its command names and what lies under it, its siblings unless the job
-  declares `--inputs`, which replace them, its `--inputs`, the build files), with or without
+  (`job_reads`: what its command names and what lies under it, the folders it enters and its
+  siblings unless the job declares `--inputs`, which replace them, its `--inputs`, the build
+  files), with or without
   `--inputs`; a strict or exclusive job without `--inputs` crosses only main's
   documentation. The build-test, a gate check without `--inputs`, counts by neither read set nor
   merges unless `ci=github`, whose run at the exact head tests the merge. Upgrading `campaign` can
@@ -96,8 +97,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   job keeps whole-tree identity.
 - **Input-scoped checks.** `campaign new|set ID --inputs NAME=GLOBS` scopes the quest check NAME
   (an empty GLOBS clears it): its jobs' code is then the blobs matching GLOBS, the build files
-  (`BUILD_FILES`) and every path or folder its command names, a module it runs by id too
-  (`run.py test_x`), not the rest of its script's folder; so a job at an older commit with the
+  (`BUILD_FILES`) and every path or folder its command names, resolved in the folder it enters
+  (`cd harness && sh run.sh` names harness/run.sh), a module it runs by id too (`run.py test_x`),
+  not the rest of that folder or its script's; so a job at an older commit with the
   same inputs is the same job (`verify`: "its inputs are unchanged since ..."). Adding or narrowing
   inputs needs `--weaken`, and a quest keeps the build-test, a gate check without them. GLOBS name
   everything the command executes: a binary the job builds, by its sources, and the helpers beside
