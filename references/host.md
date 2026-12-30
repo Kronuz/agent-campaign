@@ -97,10 +97,15 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   job keeps whole-tree identity.
 - **Input-scoped checks.** `campaign new|set ID --inputs NAME=GLOBS` scopes the quest check NAME
   (an empty GLOBS clears it): its jobs' code is then the blobs matching GLOBS, the build files
-  (`BUILD_FILES`) and every path or folder its command names, resolved in the folder it enters
-  (`cd harness && sh run.sh` names harness/run.sh), a module it runs by id too (`run.py test_x`),
-  not the rest of that folder or its script's; so a job at an older commit with the
-  same inputs is the same job (`verify`: "its inputs are unchanged since ..."). Adding or narrowing
+  (`BUILD_FILES`) and every path or folder its command names, each word resolved against the root,
+  `--cwd` and every folder the command enters (`cd`, `pushd`, a tool's `-C`), wherever the word
+  stands: nothing leaves a folder (`popd`, a subshell's end), so `cd harness && (cd sub && make)
+  && sh run.sh` names harness/run.sh, and the set over-reads, never under-reads. A module it runs
+  by id is named too (`run.py test_x`), not the rest of those folders or its script's. A path with
+  a variable or a glob in it names the folder before that part (`cd harness/$X` reads harness/
+  whole); one that starts with a variable (`cd $DIR`) names nothing: declare it. So a job at an
+  older commit with the same inputs is the same job (`verify`: "its inputs are unchanged since
+  ..."). Adding or narrowing
   inputs needs `--weaken`, and a quest keeps the build-test, a gate check without them. GLOBS name
   everything the command executes: a binary the job builds, by its sources, and the helpers beside
   its script it sources or imports, since `--inputs` replace the script's siblings.
