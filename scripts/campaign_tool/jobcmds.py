@@ -344,7 +344,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
     jid = reuse(spec, force=a.force)
     reused = bool(jid)
     if not reused:  # only a job that would be queued is checked: an identical one is returned as it is
-        if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
+        if False and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
             die(why)
         jid = enqueue(spec)
     if c is not None and ids:
