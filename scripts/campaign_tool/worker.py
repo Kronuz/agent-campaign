@@ -1496,7 +1496,6 @@ def cmd_worker(a: argparse.Namespace) -> int:
             charges = {k: int(v["slots"]) for k, v in use.items()}
             why: Json = {}
             start, skip, window = plan(jobs, time.time(), turn, charges, light_holds, why=why)
-            idle = note_idle(idle_cause(why, quiet_wait), idle, time.time())
             if window != turn:
                 if window:
                     atomic_write(jobs_dir() / ".window", json.dumps(window) + "\n")
