@@ -152,11 +152,11 @@ class Truth(CampaignCase):
         the same reader with its own inline build is queued, and so is the plain one --after a pending
         job at its code, or while one that may build `build` is pending in the slot."""
         b = self.built(self.c)
-        before = sorted(x.name for x in (self.root / "jobs").iterdir())
+        before = sorted(x.name for x in (self.root / "jobs").iterdir() if not x.name.startswith("."))
         r = self.try_in(self.c2, read())
         self.assertNotEqual(r.code, 0, r.text)
         self.assertIn("not queued", r.text)
-        self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir()), before)
+        self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir() if not x.name.startswith(".")), before)
         claimed = self.job(self.run_in(self.c2, f"{read()}; true claimed"))  # --sync: claimed at once
         self.assertEqual((claimed["state"], claimed["exit"]), ("failed", 125))
         self.assertIn(f"build directory build in slot s is stamped at {self.c[:12]} by {b}", claimed["note"])
@@ -244,3 +244,14 @@ class Truth(CampaignCase):
         self.assertIn("build directory build-x in slot s was never built there", r.text)
         self.assertIn("run that build again and submit this job --after the new one", r.text)
         self.assertIn("submit it again with a --build", r.text)
+
+    def test_d3_submit_checks_exactly_the_jobs_it_would_queue(self) -> None:
+        """A done twin ran after B1. The same command after B2, `build` moved since, is another job
+        (`reuse.other_build`): submit asks its own reuse decision, finds none, and refuses it."""
+        b1 = self.built(self.c)
+        self.passed(self.run_in(self.c, f"{HIDDEN}; true the twin", "--after", b1))
+        b2 = self.built(self.c)
+        other = self.built(self.c2)
+        r = self.try_in(self.c, f"{HIDDEN}; true the twin", "--after", b2)
+        self.assertIn(f"slot moved: built at {self.c[:12]} by {b2}; {other} at {self.c2[:12]} ran since", r.text)
+        self.assertIn("not queued", r.text)

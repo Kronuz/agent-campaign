@@ -47,6 +47,7 @@ from .jobs import (
     named_code,
     outsider,
     read_stamp,
+    runs_on,
     shown,
     slot_code,
     slot_of,
@@ -283,10 +284,9 @@ def standing(spec: Json, build: bool = False) -> list[Json]:
     ]
 
 
-def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
-    """Queues a job, or returns an identical one, after the same jobs, that is pending or succeeded;
-    unless EXACT, also its read_twin. BUILD: a job in SPEC's slot runs after it (`reusable`)."""
-    jd = jobs_dir()
+def filed(spec: Json) -> tuple[str, Path]:
+    """Fills job SPEC's defaults; its key ("" for an unversioned job) and the link `enqueue` files it
+    under: one per set of jobs it runs after."""
     defaults: list[tuple[str, object]] = [("refs", {}), ("env", {}), ("after", [])]
     for key, default in (
         *defaults,
@@ -304,18 +304,31 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     # a job that runs after others is a different request: reusing one queued after other jobs
     # would inherit their ordering (and their failure)
     order = hashlib.sha256(json.dumps(sorted(spec["after"])).encode()).hexdigest()[:8] if spec["after"] else ""
-    link = jd / "keys" / (f"{key}-{order}" if order else key)
+    return key, jobs_dir() / "keys" / (f"{key}-{order}" if order else key)
+
+
+def reuse(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> str:
+    """The job that stands for SPEC's run, so none is queued: an identical one, after the same jobs,
+    that is pending or succeeded (`standing`); unless EXACT, also its read_twin. "" when SPEC needs a
+    job of its own (`enqueue`). BUILD: a job in SPEC's slot runs after it (`reusable`)."""
+    key, _ = filed(spec)
     for old in standing(spec, build) if key and not force else []:
         if jid := handed(old, spec):
-            return jid, True
+            return jid
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
     if twin is not None and not twin["state"].get("slimmed") and reusable(spec, twin, build):
-        return handed(twin, spec), True
+        return handed(twin, spec)
+    return ""
+
+
+def enqueue(spec: Json, build: bool = False) -> str:
+    """Queues job SPEC as a new job, filed under its key (`kept_link`: BUILD as in `reuse`): its id."""
+    key, link = filed(spec)
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
-    d = jd / jid
+    d = jobs_dir() / jid
     d.mkdir()
     spec.update(key=key, submitted=time.time(), fingerprint=fingerprint(), path=os.environ.get("PATH", ""))
     if key:
@@ -330,7 +343,14 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
             tmp.unlink()
         tmp.symlink_to(jid)
         os.replace(tmp, link)
-    return jid, False
+    return jid
+
+
+def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
+    """The job that stands for SPEC's run (`reuse`), else a new one (`enqueue`): its id, and whether it
+    was reused."""
+    jid = reuse(spec, force, exact, build)
+    return (jid, True) if jid else (enqueue(spec, build), False)
 
 
 def kept_link(link: Path, spec: Json, build: bool) -> bool:
@@ -381,7 +401,7 @@ def stale_build(job: Json) -> bool:
     reused whatever ran since: its result is what it gives, not the slot's outputs."""
     if job["state"].get("state") != "done" or not dependents(job):
         return False
-    return bool(outsider(job, read_stamp(slot_of(job["spec"]), job)))
+    return bool(outsider(job))
 
 
 def other_build(spec: Json, twin: Json) -> bool:
@@ -448,7 +468,7 @@ def slot_races(
     than that job's the slot saw after it and before JOB started, JOB's prerequisites aside; None for
     one JOBS lost. The slot's stamp LINES bearing on JOB (`read_stamp`) answer while they hold both jobs'
     lines; else the start and end times in JOBS do, of the jobs that may write a build directory JOB
-    names (a job that began its command or build). The predicate of every reader that
+    runs on (`runs_on`; a job that began its command or build). The predicate of every reader that
     takes a passed slot job as a result (`raced`) and of docs/v3/slot-race-scan.py."""
     spec, slot = job["spec"], slot_of(job["spec"])
     ids = [x for x, _ in lines]
@@ -461,7 +481,7 @@ def slot_races(
             prerequisites.add(jid)
             todo.extend((jobs.get(jid) or {"spec": {}})["spec"].get("after", []))
     began = slot_start(job["state"]) or 0.0
-    writes, reads = job_dirs(spec)[:2]
+    dirs = runs_on(spec, [])
     out: list[tuple[str, list[tuple[str, str]] | None]] = []
     for bid in spec.get("after", []):
         b = jobs.get(bid)
@@ -480,7 +500,7 @@ def slot_races(
                 if slot_of(x["spec"]) == slot
                 and (start := slot_start(x["state"]))
                 and ran(x["state"])
-                and touches(job_dirs(x["spec"]).writes, writes | reads)
+                and touches(job_dirs(x["spec"]).writes, dirs)
             )
             between = [
                 (x, slot_code(jobs[x]["spec"]))

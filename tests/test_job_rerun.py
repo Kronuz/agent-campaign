@@ -75,6 +75,14 @@ class RerunChain(CampaignCase):
     def test_a_rerun_after_a_rerun_slot_build_chains_after_its_newest_run(self) -> None:
         """Detent msg-714: the build reran since its dependent failed; the dependent's rerun runs after
         that newest run, whose outputs the slot holds, not after the original."""
+        self.rerun_after_newest_build()
+
+    def test_a_rerun_finds_the_newest_build_by_its_identity_not_its_stored_key(self) -> None:
+        """The build's stored key differs from the one its spec gives now (`reuse.keyed` recomputes
+        it): the rerun still finds the newest run filed under the build's identity."""
+        self.rerun_after_newest_build(stored_key="an-older-key")
+
+    def rerun_after_newest_build(self, stored_key: str = "") -> None:
         hold, flaky = self.root / "hold", self.root / "flaky"
         stub_ninja(self.root / "bin")  # a build tool: its dry run says when `build` is complete
         build = f"while [ -e {hold} ]; do sleep 0.1; done; mkdir -p build && echo x > build/out && ninja -C build"
@@ -93,6 +101,9 @@ class RerunChain(CampaignCase):
         hold.touch()
         again = self.submit(self.home, "--slot", "s", "--force", "--", build)
         self.assertNotEqual(again, built)
+        if stored_key:
+            path = self.root / "jobs" / built / "spec.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "key": stored_key}))
         out = self.ok(self.home, "job", "rerun", test).out
         self.assertIn(f"{test}: after {again}, the newest run of the slot build {built}", out)
         new = {old: new for new, old in RERUN.findall(out)}

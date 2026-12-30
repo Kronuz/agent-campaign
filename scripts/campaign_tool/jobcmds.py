@@ -54,7 +54,6 @@ from .jobs import (
     guards,
     job_dirs,
     job_of,
-    key_links,
     load_job,
     matches_inputs,
     outsider,
@@ -65,7 +64,7 @@ from .jobs import (
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
-from .reuse import job_with_key, raced, submit
+from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
 from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn, unqueued
 from .state import campaigns
@@ -342,12 +341,12 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec["campaign"] = ""
         with contextlib.suppress(CampaignError):
             spec["campaign"] = find_campaign(Path.cwd()).ident
-    if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
-        # an identical job that is pending or passed is returned, not queued
-        twin = None if a.force else job_with_key({"refs": {}, "env": {}, "after": [], **spec})
-        if twin is None or twin["state"].get("state") not in ("queued", "running", "done"):
+    jid = reuse(spec, force=a.force)
+    reused = bool(jid)
+    if not reused:  # only a job that would be queued is checked: an identical one is returned as it is
+        if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
             die(why)
-    jid, reused = submit(spec, force=a.force)
+        jid = enqueue(spec)
     if c is not None and ids:
         tag(jid, c.ident, a.quest, ids, a.fails_without)
     print(jid)  # only the id: scripts capture it
@@ -601,14 +600,12 @@ def newest_builds(jid: str, specs: dict[str, Json]) -> None:
         b = job_of(x)
         if x in specs or b is None or not slot_of(spec) or slot_of(b["spec"]) != slot_of(spec):
             continue
-        runs = [
+        runs = [  # `keyed` reads the key links: by the build's identity now, no raced pass
             j
-            for y in key_links(str(b["spec"].get("key") or ""))
-            if (j := job_of(y)) is not None
-            and slot_of(j["spec"]) == slot_of(spec)
+            for j in keyed(b["spec"])
+            if slot_of(j["spec"]) == slot_of(spec)
             and j["spec"].get("submitted", 0) > b["spec"].get("submitted", 0)
             and j["state"].get("state") in ("queued", "running", "done")
-            and not raced(j)
         ]
         if runs:
             after[i] = max(runs, key=lambda j: j["spec"]["submitted"])["id"]

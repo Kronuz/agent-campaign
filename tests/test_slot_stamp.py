@@ -649,14 +649,14 @@ class Stamp(CampaignCase):
         other = self.run_in(self.c2, "true built", *build(), "--sync")
         reader = self.run_in(self.c, read(), "--sync")
         self.unbuilt(reader, f"is stamped at {self.c2[:12]} by {other}")
-        before = sorted(x.name for x in (self.root / "jobs").iterdir())
+        before = sorted(x.name for x in (self.root / "jobs").iterdir() if not x.name.startswith("."))
         r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c)
         self.assertNotEqual(r.code, 0, r.text)
         self.assertIn(
             f"{reader} would end 125 again, its command not run: build directory build in slot s is stamped", r.err
         )
         self.assertIn("To run it, submit it again with a --build that builds each such directory", r.err)
-        self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir()), before)
+        self.assertEqual(sorted(x.name for x in (self.root / "jobs").iterdir() if not x.name.startswith(".")), before)
         r = self.run_cli(self.home, "job", "rerun", reader, "--commit", self.c2)
         self.assertEqual(r.code, 0, r.text)
         again = r.out.split()[0].rstrip(":")

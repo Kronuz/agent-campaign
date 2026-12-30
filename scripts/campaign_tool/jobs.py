@@ -1173,10 +1173,10 @@ def shown(jid: str, code: str) -> str:
     return " ".join([str(job["spec"].get("commit") or "")[:12], *refs])
 
 
-def outsider(build: Json, _lines: object = None) -> str:
+def outsider(build: Json) -> str:
     """Why the slot no longer holds BUILD's outputs, by its stamp: no line of BUILD, or a later line
     moved a directory BUILD left complete (`moves`) or, when it left none by name, wrote what it wrote
-    at other code. "" when the slot holds them. (_LINES: what `reuse.stale_build` still passes.)"""
+    at other code. "" when the slot holds them."""
     spec, lines = build["spec"], stamp_lines(slot_of(build["spec"]))
     at = max((i for i, x in enumerate(lines) if x.job == build["id"]), default=-1)
     if at < 0:
