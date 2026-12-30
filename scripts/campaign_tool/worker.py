@@ -1142,7 +1142,7 @@ def idle_lines(since: float) -> list[Json]:
     for raw in data.splitlines():
         with contextlib.suppress(ValueError, KeyError, TypeError, ArithmeticError, RecursionError):
             line = json.loads(raw.decode())
-            at, free, cause = float(line["at"]), int(line.get("free") or 0), line.get("cause") or ""
+            at, free, cause = float(line["at"]), line.get("free") or 0, line.get("cause") or ""
             if not isinstance(cause, str):
                 continue
             if at < since:
