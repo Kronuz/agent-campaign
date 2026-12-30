@@ -138,7 +138,7 @@ def job_reads(scope: ReadScope) -> Callable[[str], bool]:
     command or its --build names (`names_path`) or makes code (`named_code`), what its --inputs globs
     match, and the build files (BUILD_FILES); a strict or exclusive job with --build and no --inputs
     reads every path but documentation (`reuse.doc_path`), as any compiled change can move a measurement.
-    The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
+    The one definition: `input_files` lists them, `reuse.job_code` calls none of them documentation,
     and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = scope.inputs, scope.cmd, scope.cwd
     texts = [x for x in (cmd, scope.build) if x]
@@ -152,7 +152,7 @@ def job_reads(scope: ReadScope) -> Callable[[str], bool]:
             or any(path == x or path.startswith(x + "/") for x in code)
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
-            or (whole and not _reuse.doc_path(path, cmd, (), cwd))
+            or (whole and not _reuse.doc_path(path))
         )
 
     return reads

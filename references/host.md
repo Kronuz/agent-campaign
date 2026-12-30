@@ -61,16 +61,15 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   `tests/` and `bench/`, never a build file or `requirements*.txt`) the job does not read
   (`job_reads`: its command and its `--build` do not name it, a named path naming its folder too,
   since a script reads its siblings, and its `--inputs` do not match it) and no `tested_docs` glob
-  matches;
-  scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
-  whose changes touch none of the quest's files or own changes nor a file the job reads
-  (`job_reads`: what its command and `--build` name and those paths' folders, its `--inputs`, the
-  build files), with or without `--inputs`, at any level. A strict or exclusive job with `--build`
-  and no `--inputs` reads every path but documentation: nothing at the landed commit backs a
-  measurement, as CI backs a test, and any compiled change can move it. The build-test, a gate check without `--inputs`,
-  counts by neither read set nor merges unless `ci=github`, whose run at the exact head tests the
-  merge. Upgrading `campaign` can change keys: run `campaign verify` again. What the key does not
-  see is the submitter's to name:
+  matches (`job_code`); scripts, data and site source under `docs/` are code, or, for a quest, a
+  merge from main whose changes touch none of the quest's files or own changes nor a file the job
+  reads (`job_reads`: what its command and `--build` name and those paths' folders, its
+  `--inputs`, the build files), with or without `--inputs`, at any level. A strict or exclusive
+  job with `--build` and no `--inputs` reads every path but documentation: nothing at the landed
+  commit backs a measurement, as CI backs a test, and any compiled change can move it. The
+  build-test, a gate check without `--inputs`, counts by neither read set nor merges unless
+  `ci=github`, whose run at the exact head tests the merge. Upgrading `campaign` can change keys:
+  run `campaign verify` again. What the key does not see is the submitter's to name:
 
   | Input | How it enters the identity |
   |---|---|
@@ -83,15 +82,15 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   passing; a later run of the same job (same command, level, directory, environment) carries the
   tag, and `land` reads the newest that counts at the head. When a merge from main voids them,
   `land` reruns those the criterion's journal row cites (or a run of a cited job's command), every
-  tagged one when the row cites none. `--fails-without` marks a test run where the fix is missing
-  (a mutant, one commit on the head, or the base): the flag owns the inversion, so give the plain
-  test, not `! test`. The job counts only when its `--build` built and its log shows a test that
-  ran and failed (a line starting `FAIL` or `FAILED`, a runner's failed
-  test, a failed `CHECK(`, an assert, a sanitizer report, a crash); anything else, a timeout alone
-  included, reads "its log shows no failed test", so a harness prints `FAIL <what>` first on its
-  line for a check that fails. Jobs recorded before the flag inverted keep
-  their rule (command exits 0). Submit refuses both tags for one criterion. Otherwise a criterion
-  counts the gate check its text names, or the journal's Evidence rows.
+  stale one when the rows cite none of them. `--fails-without` marks a test run where the fix is
+  missing (a mutant, one commit on the head, or the base): the flag owns the inversion, so give the
+  plain test, not `! test`. The job counts only when its `--build` built and its log shows a test
+  that ran and failed (a line starting `FAIL` or `FAILED`, a runner's failed test, a failed
+  `CHECK(`, an assert, a sanitizer report, a crash); anything else, a timeout alone included, reads
+  "its log shows no failed test", so a harness prints `FAIL <what>` first on its line for a check
+  that fails. Jobs recorded before the flag inverted keep their rule (command exits 0). Submit
+  refuses both tags for one criterion. Otherwise a criterion counts the gate check its text names,
+  or the journal's Evidence rows.
 - **Read sets** (`reads.json`). A `none` or `light` job on Linux runs under `strace -f`
   (`$CAMPAIGN_STRACE` names another, `""` none); if it passes and the trace ends cleanly, its read
   set is every tracked file its processes touched, with its mode, and every path name. Any other

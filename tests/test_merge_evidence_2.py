@@ -3,6 +3,7 @@ criterion's journal row cites, and a script-made mutant lapses only when code ch
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -238,6 +239,31 @@ class ReadScopes(CampaignCase):
             self.assertNotEqual(first, self.digest(other), field)
 
 
+class JobFreeDocs(CampaignCase):
+    """Design D1: documentation is job-free (`doc_path` takes no command), and `job_code` is the one
+    per-job test: a doc a job reads through its --build or --inputs is code to it, and the quest's own
+    changes (`own_code`) keep it for the carry to ask."""
+
+    def test_d1_a_doc_read_through_build_or_inputs_is_code_to_its_job(self) -> None:
+        tool = campaign_module()
+        self.assertEqual(list(inspect.signature(tool.reuse.doc_path).parameters), ["path", "tested"])
+        base = self.git(self.home, "rev-parse", "HEAD")
+        self.git(self.home, "checkout", "-q", "-b", "quest")
+        head = self.commit(self.home, {"docs/intro.md": "intro\n", "notes/a.md": "a\n", "app.py": "print(2)\n"})
+        jobs = {
+            "docs/intro.md": {"cmd": "test -s build/x", "build": "cat docs/intro.md > build/x", "level": "light"},
+            "notes/a.md": {"cmd": "sh t.sh", "inputs": ["notes/**"], "level": "light"},
+        }
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            own = tool.reuse.own_code(self.home, base, head)
+            for doc, spec in jobs.items():
+                self.assertTrue(tool.reuse.doc_path(doc), doc)  # documentation, job-free
+                self.assertTrue(tool.reuse.job_code(spec, ())(doc), doc)  # yet code to the job that reads it
+                self.assertIn(doc, own)
+                self.assertFalse(tool.reuse.job_code({"cmd": "sh t.sh"}, ())(doc), doc)  # not to another
+            self.assertEqual(sorted(own), ["app.py", "docs/intro.md", "notes/a.md"])
+
+
 class ScratchIsCode(CampaignCase):
     """Review F3: outside a mutant, `.scratch/` is code to `doc_path`: a tree walker (`ruff check .`)
     reads it, so CI's run before a commit adding `.scratch/p.py` never speaks for it."""
@@ -255,7 +281,7 @@ class ScratchIsCode(CampaignCase):
         self.git(self.home, "push", "-q", "origin", "main")
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            self.assertFalse(tool.reuse.doc_path(".scratch/q/p.py", ""))
+            self.assertFalse(tool.reuse.doc_path(".scratch/q/p.py"))
             self.assertEqual(tool.ci.ci_candidates(self.home, docs)[:2], [docs, base])  # docs carry
             self.assertEqual(tool.ci.ci_candidates(self.home, probe), [probe])
 

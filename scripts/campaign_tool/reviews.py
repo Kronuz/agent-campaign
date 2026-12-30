@@ -216,13 +216,13 @@ def drift(
     DIFFS its changed lines, so main's lines merged into a quest file keep it. Only the quest's own
     changes count, and documentation no TESTED glob matches never does."""
     base = merge_base(repo, main_head, target)
-    now_paths = [x for x in changed(repo, base, target) if not is_meta(x) and not doc_path(x, "", tested)]
+    now_paths = [x for x in changed(repo, base, target) if not is_meta(x) and not doc_path(x, tested)]
     at_target = blobs(repo, target, now_paths)
     out = [x for x in now_paths if accepted.get(x) != at_target[x]]
     if diffs is not None and out:
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
-    rest = [x for x in accepted if x not in at_target and not doc_path(x, "", tested)]
+    rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
     at_main = blobs(repo, main_head, rest)
     return out + [x for x in rest if at_main[x] != accepted[x]]
 
@@ -856,7 +856,7 @@ def landing_gap_kinds(
 def row_reruns(stale: list[str], cited: list[tuple[str, str]]) -> list[str]:
     """Of a criterion's STALE jobs (each ran other code), the ones its journal rows' CITED (journal, job)
     pairs name: a cited job, or a run of a cited job's command (`evidence_shape`, a later run or a
-    mutant's plain test). Every one when the rows name none, as for a criterion with no row."""
+    mutant's plain test). Every stale one when the rows cite none of them, as for a criterion with no row."""
     shapes = {evidence_shape(j["spec"]) for j in filter(None, (cited_job({}, jid) for _, jid in cited))}
     ids = {jid for _, jid in cited}
     named = [
