@@ -893,7 +893,7 @@ def plan(
     # backfill beside overrunning work may take as long as the overrun has lasted, DRAIN_SLACK at most
     over = now - max(map(ends, waited_on)) if waited_on else -1.0
     overruns = over >= 0 and now < max(map(killed, waited_on))
-    slack = min(drain_slack, over) if overruns else 0.0
+    slack = drain_slack if overruns else 0.0
     if outside:
         free_at = max(free_at, out_by)
     # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
