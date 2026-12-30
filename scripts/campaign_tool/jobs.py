@@ -1146,7 +1146,7 @@ def moves(spec: Json, x: Line, d: str, mine: Collection[str] | None) -> bool:
     naming no directory, where no directory's stamp says what is complete: any write at other code."""
     if not touches(x.writes, {d}):
         return False
-    ours = d == ALL or ((mine is None or x.job in mine) and d in x.builds)
+    ours = d == ALL or d in x.builds
     return not (ours and same_code(spec, x.job, x.code))
 
 
