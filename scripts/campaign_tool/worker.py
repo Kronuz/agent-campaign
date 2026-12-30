@@ -882,7 +882,7 @@ def plan(
             could = max(could, end)
         runs = {v.get("job", v)["id"] for v in jobs if v.get("job", v)["state"].get("state") == "running"}
         ours = {f"job-{x}{part}" for x in runs for part in ("", "-build")}
-        outside = [h for h in quiet_holds() if h["name"] not in ours and float(h["start"]) < could]
+        outside = [h for h in quiet_holds() if h["name"] not in ours]
     out_by = min((float(h["until"]) for h in outside), default=math.inf)  # the earliest deadline
     overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
     slack = drain_slack if overruns or out_by <= now else 0.0
