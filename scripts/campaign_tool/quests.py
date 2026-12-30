@@ -586,9 +586,7 @@ def cmd_start(a: argparse.Namespace) -> int:
         apart = not same_repo(repo, c.home)  # a quest in another repository keeps its journal in the home
         for path, home in [(wt, repo), *([(worktree_path(c.home, c.name, name), c.home)] if apart else [])]:
             if path.exists():
-                if why := half_made(home, path, branch):
-                    die(f"{path} exists: {why}")
-                print(f"cleared {path} and {branch}: an interrupted start left them clean and commitless")
+                die(f"{path} exists")
         if has_ref(repo, branch):
             git(repo, "worktree", "add", "-q", str(wt), branch)
             base = merge_base(repo, base, branch)
