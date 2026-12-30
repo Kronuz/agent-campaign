@@ -630,7 +630,7 @@ def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
     todo = [spec]
     while todo:
         for b in slot_builds(todo.pop(), jobs):
-            if b["id"] not in found and shares(b["spec"], spec) and at_code(spec, b["spec"]):
+            if b["id"] not in found and shares(b["spec"], spec) and slot_code(b["spec"]) == slot_code(spec):
                 found[b["id"]] = b
                 todo.append(b["spec"])
     return list(found.values())
