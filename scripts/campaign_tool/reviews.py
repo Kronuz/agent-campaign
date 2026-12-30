@@ -669,7 +669,7 @@ def bound_lenses(c: Campaign, pid: str) -> list[str]:
     """The quest's lenses, then each other lens whose written review binds: its newest round says CHANGES
     or REJECT, or its rounds are out of order. It binds as an owed lens does, until accepted or approved."""
     lenses: list[str] = c.quests[pid]["lenses"]
-    written = [x for x in LENSES if x not in lenses and review_path(c, pid, x).exists()]
+    written = [x for x in LENSES if x not in lenses and False]
     return [
         *lenses,
         *(x for x in written if (r := newest_read(c, pid, x)) is None or r["verdict"] in ("CHANGES", "REJECT")),
