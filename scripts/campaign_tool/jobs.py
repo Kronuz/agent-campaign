@@ -90,26 +90,58 @@ def named_code(cmd: str, cwd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
-def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
-    """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: what its
-    globs match, the build files, and what its command makes code (named_code)."""
-    globs, named = spec["inputs"], named_code(spec["cmd"], spec.get("cwd", ""))
+DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
 
-    def wanted(path: str) -> bool:
-        if is_meta(path):
-            return False
+
+@functools.lru_cache(maxsize=1 << 12)
+def dotted_ids(cmd: str) -> tuple[str, ...]:
+    """The dotted ids a command holds, file names aside: `tests.test_x`, `test_x.Case.test_y`."""
+    return tuple(x for x in DOTTED.findall(cmd) if not x.endswith(".py"))
+
+
+def names_path(cmd: str, cwd: str, path: str) -> bool:
+    """Whether command CMD, run in CWD, names the root-relative PATH: its text holds PATH, whole or
+    relative to CWD, or the dotted module id of the Python file PATH (`-m tools.check`,
+    `run.py test_x.Case.test_y`: an id that starts with the module's dotted path or a tail of it).
+    The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
+    if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd):
+        return True
+    if not path.endswith(".py"):
+        return False
+    parts = path[:-3].split("/")
+    tails = {".".join(parts[i:]) for i in range(len(parts))}
+    return any(x == t or x.startswith(f"{t}.") for x in dotted_ids(cmd) for t in tails)
+
+
+def job_reads(spec: Json) -> Callable[[str], bool]:
+    """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
+    or makes code (`named_code`), what its --inputs globs match, and the build files (BUILD_FILES).
+    The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
+    and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
+    globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
+    code = named_code(cmd, cwd)
+
+    def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         return (
-            any(fnmatch.fnmatchcase(path, g) for g in globs)
+            names_path(cmd, cwd, path)
+            or any(path == x or path.startswith(x + "/") for x in code)
+            or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
-            or any(path == x or path.startswith(x + "/") for x in named)
         )
 
+    return reads
+
+
+def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
+    """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: the files it
+    reads (`job_reads`), campaign files aside."""
+    reads = job_reads(spec)
     listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
     return [
         f"{meta.split()[0]} {meta.split()[2]} {path}"
         for meta, _, path in (x.partition("\t") for x in listing if x)
-        if wanted(path)
+        if not is_meta(path) and reads(path)
     ]
 
 
@@ -121,7 +153,7 @@ def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
     scope = json.dumps([spec["inputs"], spec["cmd"], spec.get("cwd", "")])
-    tag = "inputs:" + hashlib.sha256(scope.encode()).hexdigest()[:16]
+    tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name for `job_reads`' rule
     digest: str = on_commits(
         (tag, str(repo), commit),
         lambda: hashlib.sha256("\n".join(input_files(repo, commit, spec)).encode()).hexdigest(),
@@ -443,6 +475,7 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
 
 FAILS_WITHOUT = 2  # spec["fails_without"]: the command must fail; no field is a self-inverted command that exits 0
 NO_RUN = (126, 127)  # not executable, not found: the command never ran, so it proves nothing
+NO_VERDICT = (125, *NO_RUN)  # refused by the tool, or never ran: an exit no test failure gives
 FAILED_TEST = re.compile(  # a line showing a test that ran and failed: the one thing a fails-without counts
     rb"|".join(
         (
@@ -551,11 +584,14 @@ def log_lines(log: Path | None) -> tuple[str, str, str]:
 def fails_without_miss(st: Json, log: Path | None) -> str:
     """Why a finished --fails-without attempt (ST, its output LOG) shows nothing about the fix, or ""
     when it does: its build built and its log shows a test that ran and failed (`FAILED_TEST`, with no
-    `NO_RESULT` line), or the test crashed (`CRASHES`). A test that only timed out (`TIMED_OUT`) shows
-    nothing; any other log shows no failed test."""
+    `NO_RESULT` line), or the test crashed (`CRASHES`). A failed build is its own miss; exits 125-127
+    (`NO_VERDICT`) and a test that only timed out (`TIMED_OUT`) show nothing; any other log shows no
+    failed test."""
     built, code = (st.get("build") or {}).get("exit"), st.get("exit")
     if built not in (None, 0):
-        return f"the mutant did not build: its build failed (exit {built}), so it shows nothing about the fix"
+        return f"the mutant did not build: build failed: not a kill (exit {built}), so it shows nothing about the fix"
+    if code in NO_VERDICT:
+        return f"its log shows no failed test (exit {code}) that counts: the command was refused or never ran, a miss, never a kill"
     if code == 0:
         return "the test passed without the fix: it must fail there"
     if code == 124:
@@ -1112,13 +1148,14 @@ def built_ok(job: Json) -> bool:
 
 
 def docs_apart(spec: Json, other: Json) -> bool:
-    """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC's command
-    neither names nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
+    """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC neither
+    reads (`job_reads`) nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
     if set(spec.get("refs", {})) != set(other.get("refs", {})) or not other.get("commit"):
         return False
     pairs = [(str(spec["repo"]), str(spec["commit"]), str(other["commit"]))]
     pairs += [(r["repo"], r["commit"], other["refs"][k]["commit"]) for k, r in spec.get("refs", {}).items()]
-    tested = _reuse.tested_docs(spec)
+    tested, reads = _reuse.tested_docs(spec), job_reads(spec)
+    cmd, cwd = spec["cmd"], spec.get("cwd") or ""
     for repo, mine, theirs in pairs:
         if mine == theirs:
             continue
@@ -1131,7 +1168,7 @@ def docs_apart(spec: Json, other: Json) -> bool:
         if p.returncode:
             return False
         paths = p.stdout.splitlines()
-        if not all(is_meta(x) or _reuse.doc_path(x, spec["cmd"], tested, spec.get("cwd") or "") for x in paths):
+        if any(not is_meta(x) and (reads(x) or not _reuse.doc_path(x, cmd, tested, cwd)) for x in paths):
             return False
     return True
 

@@ -48,6 +48,7 @@ from .evidence import (
 from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
+    at_code,
     attempt_dir,
     claim,
     finish,
@@ -581,10 +582,11 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
     again, and theirs in turn: all of them when the rerun moves it to new code, else those whose outputs
     the slot no longer holds (`moved_since`: the stamp's one rule, `mover`). Reuse then builds each afresh."""
     spec = specs[jid]
-    moving = slot_code(rerun_aim(c, spec, at, found)[0]) != slot_code(spec)
+    aim = rerun_aim(c, spec, at, found)[0]
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
-        why = "it moves to new code" if moving else moved_since(b)
+        # each build by its own reads: a docs-only move keeps a build only if that build reads no doc it changed
+        why = "it moves to new code" if not at_code(b["spec"], aim) else moved_since(b)
         if why:
             found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
             print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")
@@ -738,6 +740,7 @@ def rerun_jobs(
         if x in specs and slot_of(s) and slot_of(specs[x]) == slot_of(s)
     }
     ids: list[str] = []
+    queued = 0
     for jid in order:
         spec, ended = aims[jid]
         home = rerun_line(c, spec, at)[1]
@@ -763,10 +766,25 @@ def rerun_jobs(
             for k, r in spec.get("refs", {}).items()
             if home and same_repo(Path(r["repo"]), home)
         )
-        print(f"{new}" + (" (reused)" if reused else "") + f": {jid} at {spec['commit'][:12]}{moved}")
+        why = f": {kept_why(new, spec)}" if reused else ""
+        print(f"{new}" + (" (reused)" if reused else "") + f": {jid} at {spec['commit'][:12]}{moved}{why}")
         ids.append(new)
+        queued += not reused
+    kept = len(found) - len(specs)
+    if kept or queued < len(ids):  # nothing queued is said, never left to the reader
+        print(
+            f"rerun of {plural(len(found), 'job')}: {queued} queued, {len(ids) - queued} reused, {kept} kept as they are"
+        )
     ensure_worker()
     return ids
+
+
+def kept_why(jid: str, spec: Json) -> str:
+    """Why `job rerun` hands back job JID for SPEC: its state and the code it is at, SPEC's (`at_code`)."""
+    old = resolve_job(jid)
+    at, state = old["spec"].get("commit", ""), old["state"].get("state")
+    same = "the same code tree" if slot_code(old["spec"]) == slot_code(spec) else "whose result counts at this code"
+    return f"kept, {state} at " + ("this commit" if at == spec["commit"] else f"{at[:12]}, {same}")
 
 
 def lift_queued(jid: str, priority: int) -> int | None:

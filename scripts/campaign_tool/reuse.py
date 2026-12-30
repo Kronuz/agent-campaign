@@ -35,7 +35,6 @@ from .core import (
 )
 from .jobs import (
     ALL,
-    BUILD_FILES,
     Line,
     _jobs,
     all_jobs,
@@ -44,11 +43,11 @@ from .jobs import (
     job_dirs,
     job_key,
     job_of,
+    job_reads,
     key_links,
     load_job,
     moved_since,
     mover,
-    named_code,
     outside_only,
     read_stamp,
     runs_on,
@@ -71,7 +70,7 @@ def job_for_check(
 ) -> Json | None:
     """The job of a quest check at COMMIT's code. The build-test needs the exact code, documentation
     aside, unless CI at the exact commit (CI) tests the merge with main; every other check counts
-    across merges from main that touch none of the quest's FILES."""
+    across merges from main that touch none of the quest's FILES nor a file it reads (`job_reads`)."""
     spec = check_spec(repo, commit, check)
     exact = build_test(check)
     return job_at(spec, commit, tested, exact=exact, merged=ci or not exact, files=files)
@@ -110,20 +109,20 @@ CARRY_DEPTH = 40  # how many first-parent commits back evidence is looked for (d
 
 
 def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> bool:
-    """Whether PATH is documentation that the command CMD, run in CWD, does not name (named_code),
-    and that no TESTED glob (config `tested_docs`: docs that tests execute) matches."""
+    """Whether PATH is documentation that the command CMD, run in CWD, does not read (`job_reads`:
+    what it names or makes code, and the build files), and that no TESTED glob (config `tested_docs`:
+    docs that tests execute) matches."""
     return docs_unnamed(path, cmd, tuple(tested), cwd)
 
 
 @functools.lru_cache(maxsize=1 << 16)
 def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool:
-    named = path in cmd or any(path == x or path.startswith(x + "/") for x in named_code(cmd, cwd))
     parts = path.split("/")
-    if named or any(fnmatch.fnmatchcase(path, g) for g in tested) or set(parts[:-1]) & set(CODE_DIRS):
+    if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
-    return not any(fnmatch.fnmatchcase(parts[-1], g) for g in (*BUILD_FILES, *DEPENDENCY_LISTS)) and any(
-        fnmatch.fnmatchcase(path, g) for g in DOC_PATHS
-    )
+    if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
+        return False
+    return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
 
 
 def tested_docs(spec: Json) -> list[str]:
@@ -157,41 +156,28 @@ def carried_ancestors(
 ) -> list[tuple[str, list[str], int]]:
     """COMMIT's nearest first-parent ancestors whose evidence counts at COMMIT, each with the docs it
     ignores and the merges from main it crosses: every commit between changes only documentation the
-    command does not name, or, with MERGED, brings main's changes that touch none of the quest's
-    FILES (its file set and own changes) nor the job's inputs (as input_files reads them). A
-    measurement (strict, exclusive) without --inputs crosses only main's documentation."""
-    cmd, cwd, inputs = spec["cmd"], spec.get("cwd", ""), spec.get("inputs") or []
+    job does not read (`job_reads`: its --inputs, the build files, what its command names), or, with
+    MERGED, brings main's changes that touch none of the quest's FILES (its file set and own changes)
+    nor a file the job reads. A measurement (strict, exclusive) without --inputs crosses only main's
+    documentation."""
+    cmd, cwd, reads = spec["cmd"], spec.get("cwd", ""), job_reads(spec)
     line = on_commits(
         ("first-parents", str(repo), commit),
         lambda: git(repo, "rev-list", "--first-parent", f"--max-count={CARRY_DEPTH + 1}", commit).split(),
     )
     main_head = rev(repo, main_branch(repo)) if merged else ""
     own = set(own_code(repo, main_head, commit, cmd, tested, cwd=cwd)) if merged else set()
-    named = named_code(cmd, cwd)
-    measured = spec.get("level") in HEAVY and not inputs
+    measured = spec.get("level") in HEAVY and not spec.get("inputs")
 
     def touches(path: str) -> bool:
-        name = path.rsplit("/", 1)[-1]
-        return (
-            measured
-            or path in own
-            or any(fnmatch.fnmatch(path, g) for g in files)
-            or (
-                bool(inputs)
-                and (
-                    any(fnmatch.fnmatchcase(path, g) for g in inputs)
-                    or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
-                    or any(path == x or path.startswith(x + "/") for x in named)
-                )
-            )
-        )
+        return measured or path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
 
     out: list[tuple[str, list[str], int]] = []
     ignored: set[str] = set()
     merges, newer = 0, commit
     for older in line[1:]:
         paths = [x for x in changed(repo, older, newer) if not is_meta(x)]
-        code = [x for x in paths if not doc_path(x, cmd, tested, cwd)]
+        code = [x for x in paths if reads(x) or not doc_path(x, cmd, tested, cwd)]
         if merged and from_main(repo, newer, main_head):
             if any(touches(x) for x in code):
                 break
