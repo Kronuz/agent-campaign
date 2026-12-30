@@ -34,6 +34,7 @@ from .core import (
     write_json,
 )
 from .jobs import (
+    ALL,
     BUILD_FILES,
     Line,
     _jobs,
@@ -511,16 +512,21 @@ def slot_races(
             # A line per run, of what it may write, as if left complete, asked as a job with no chain: claim
             # ruled on what each run did write, so a prediction voids a run only for a writer at other code.
             between = [
-                Line(
-                    x, slot_code(jobs[x]["spec"]), may := frozenset(job_dirs(jobs[x]["spec"]).writes), frozenset(), may
-                )
+                Line(x, slot_code(jobs[x]["spec"]), may, frozenset(), may)
                 for start, x in runs
                 if ended <= start < began and x not in (job["id"], *prerequisites)
+                for may in [may_write(jobs[x]["spec"], dirs)]
             ]
             plain: Json = {**spec, "after": list[str]()}
             moved = [x for i, x in enumerate(between) if any(mover(plain, between, d, i - 1) is x for d in dirs)]
             out.append((bid, [(x.job, x.code) for x in moved]))
     return out
+
+
+def may_write(spec: Json, dirs: frozenset[str]) -> frozenset[str]:
+    """The build directories job SPEC may write, by its text: those of DIRS when it may write any."""
+    writes = frozenset(job_dirs(spec).writes)
+    return dirs if ALL in writes else writes
 
 
 def slot_start(state: Json) -> float | None:

@@ -737,7 +737,7 @@ class Stamp(CampaignCase):
                     reader = self.run_in(self.c, read(d), "--sync")
                     self.assertEqual(self.job(reader)["exit"], 125, self.log(reader))
                     self.assertIn(
-                        "The command did not run: " + module.FIXES[module.BUILD].format(d="build"), self.log(reader)
+                        "The command did not run: submit it again with a --build that builds ", self.log(reader)
                     )
                     if old:
                         stale = self.run_in(self.c, f"{read(d)}; true stale", "--after", old, "--sync")
