@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -205,6 +206,14 @@ def worker_log(line: str) -> None:
         fh.write(f"{stamp()} {line}\n")
 
 
+def unmarked_env() -> dict[str, str]:
+    """This environment without the marks (`job_mark`) of jobs in the store it serves: a worker or
+    runner a job starts for its own store serves every job there, never that job alone. A mark of
+    another store's job stays: a suite's private store dies with the job that runs the suite."""
+    store = str(jobs_dir())
+    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and v == store)}
+
+
 def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
     with open(log, "ab") as fh:
         return subprocess.Popen(
@@ -215,6 +224,7 @@ def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
             start_new_session=True,
             close_fds=True,
             cwd=jobs_dir(),  # never the caller's directory: a removed worktree would break every runner
+            env=unmarked_env(),
         )
 
 
@@ -230,6 +240,7 @@ def detach(args: list[str], log: Path) -> None:
             start_new_session=True,
             close_fds=True,
             cwd=jobs_dir(),
+            env=unmarked_env(),
             check=False,
         )
 
@@ -261,37 +272,71 @@ def runs(pid: int, what: str) -> bool:
     return what in sh(["ps", "-o", "command=", "-p", str(pid)], check=False)
 
 
+MARK_PREFIX = "CAMPAIGN_JOB_"
+
+
 def job_mark(jid: str) -> str:
-    """The environment variable every process of job JID inherits, set to 1: one that left the job's
-    session (setsid, a daemon reparented to init) still carries it, so the job's end finds it (`marked`)."""
-    return "CAMPAIGN_JOB_" + re.sub(r"\W", "_", jid)
+    """The environment variable every process of job JID inherits, set to its store (`jobs_dir`): one
+    that left the job's session (setsid, a daemon reparented to init) still carries it, so the job's
+    end finds it (`marked`)."""
+    return MARK_PREFIX + re.sub(r"\W", "_", jid)
 
 
 def marked(mark: str) -> list[int]:
-    """The live processes whose environment sets MARK (`job_mark`), this one aside: Linux's
-    /proc/PID/environ, else `ps`'s environment column (macOS -E, the BSDs -e)."""
-    me = os.getpid()
+    """This user's live processes whose environment sets MARK (`job_mark`), this one aside: Linux's
+    /proc/PID/environ, macOS's KERN_PROCARGS2 (`darwin_environ`), else `ps`'s environment column."""
+    me, uid, key = os.getpid(), os.getuid(), mark.encode() + b"="
     found: list[int] = []
     if Path("/proc/self/environ").exists():
-        key = mark.encode() + b"="
         for path in Path("/proc").glob("[0-9]*/environ"):
             with contextlib.suppress(OSError, ValueError):
-                data = path.read_bytes()
-                if (data.startswith(key) or b"\0" + key in data) and int(path.parent.name) != me:
-                    found.append(int(path.parent.name))
+                if path.parent.stat().st_uid == uid and int(path.parent.name) != me:
+                    data = path.read_bytes()
+                    if data.startswith(key) or b"\0" + key in data:
+                        found.append(int(path.parent.name))
         return found
-    flag = "-E" if sys.platform == "darwin" else "-e"
+    if sys.platform == "darwin":
+        for pid, data in darwin_environ(uid):
+            if pid != me and (data.startswith(key) or b"\0" + key in data):
+                found.append(pid)
+        return found
     word = re.compile(rf"(?:^|\s){re.escape(mark)}=")
-    for line in sh(["ps", "-A", "-ww", flag, "-o", "pid=,command="], check=False).splitlines():
+    for line in sh(["ps", "-U", str(uid), "-ww", "-e", "-o", "pid=,command="], check=False).splitlines():
         pid, _, rest = line.strip().partition(" ")
         if pid.isdigit() and int(pid) != me and word.search(rest):
             found.append(int(pid))
     return found
 
 
+def darwin_environ(uid: int) -> Iterator[tuple[int, bytes]]:
+    """Each process of UID with its environment block (NUL-separated), read in-process: libproc lists
+    the pids, sysctl KERN_PROCARGS2 copies each one's arguments and environment. About 40 ms for 550
+    processes, where `ps -E` takes a second and prints 5 MB."""
+    libc = ctypes.CDLL(None)  # libSystem: sysctl and libproc's proc_listpids
+    count = libc.proc_listpids(4, uid, None, 0)  # PROC_UID_ONLY: its byte count
+    pids = (ctypes.c_int * (count // 4 + 64))()
+    listed = libc.proc_listpids(4, uid, pids, ctypes.sizeof(pids)) // 4
+    argmax, size = ctypes.c_int(), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    libc.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0)  # KERN_ARGMAX
+    buf = ctypes.create_string_buffer(argmax.value)
+    for pid in pids[:listed]:
+        size.value = argmax.value
+        if not pid or libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buf, ctypes.byref(size), None, 0):
+            continue  # gone, or not readable
+        raw = ctypes.string_at(buf, size.value)  # argc, the exec path, NUL padding, argv, then the environment
+        with contextlib.suppress(ValueError, IndexError):
+            at = raw.index(b"\0", 4)
+            while raw[at] == 0:
+                at += 1
+            for _ in range(int.from_bytes(raw[:4], sys.byteorder)):
+                at = raw.index(b"\0", at) + 1
+            yield pid, raw[at:]
+
+
 def sweep(sid: int, beat: Path | None = None, mark: str = "") -> None:
     """Kills every process left in a job's session, and with MARK every process that carries it:
-    helpers never outlive their job, those that left its session included."""
+    helpers never outlive their job, those that left its session included. It scans again only after
+    a signal, once what it signalled is gone or its grace has passed."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         if beat:
             beat.touch()
@@ -301,7 +346,9 @@ def sweep(sid: int, beat: Path | None = None, mark: str = "") -> None:
         for pid in pids:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, sig)
-        time.sleep(2 if sig == signal.SIGTERM else 0.2)
+        end = time.time() + (2 if sig == signal.SIGTERM else 0.2)
+        while time.time() < end and any(signalable(pid) for pid in pids):
+            time.sleep(0.1)
 
 
 def tracees(sid: int) -> list[int]:
@@ -1229,7 +1276,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         QUIET_BESIDE=str(ad / "beside"),
     )
     mark = job_mark(d.name)
-    env[mark] = "1"  # what its processes carry wherever they go: its end stops them all (`sweep`)
+    env[mark] = str(jobs_dir())  # what its processes carry wherever they go: its end stops them all (`sweep`)
     if spec.get("fails_without", 0) >= FAILS_WITHOUT:
         env["QUIET_EXPECT"] = "fail"  # its failing is its passing: no failure notice
     for name in spec.get("refs", {}):
@@ -1357,18 +1404,21 @@ def cmd_run(a: argparse.Namespace) -> int:
 
 
 GIT_HELPER = re.compile(r"^\S*\bgit\b.* cat-file --batch")  # the tool's own (`repo.read_object`)
-# seconds past its minutes a claimed job may wait for its hold with nothing running; past it reap reads it as stalled
+# seconds past its minutes a started job may run nothing (a quiet hold's wait); past it reap reads it as stalled
 HOLD_WAIT = float(os.environ.get("CAMPAIGN_HOLD_WAIT_SECONDS", str(2 * 3600)))
 
 
 def stalled(job: Json) -> str:
-    """Why running JOB's live runner is stalled, "" when it is not: past its claim by its minutes plus
+    """Why running JOB's live runner is stalled, "" when it is not: past its start by its minutes plus
     HOLD_WAIT, its session runs nothing but the runner and the tool's own `git cat-file` helpers: no
     quiet hold, held or waiting (quiet runs in it), no build, no command. Its heartbeat proves only
-    that the runner waits."""
+    that the runner waits. A job waiting for the worker to admit it to its hold (phase build or built,
+    no start yet) is never stalled: that wait's one bound is CAMPAIGN_WAIT_MAX."""
     st, spec = job["state"], job["spec"]
-    since = float(st.get("claimed") or 0)
-    if not since or time.time() < since + 60 * float(spec.get("minutes") or 0) + HOLD_WAIT:
+    since = float(st.get("started") or 0)
+    if st.get("phase") in ("build", "built") or not since:
+        return ""
+    if time.time() < since + 60 * float(spec.get("minutes") or 0) + HOLD_WAIT:
         return ""
     runner, sid = int(st.get("runner") or 0), int(st.get("sid") or 0)
     if st.get("host", HOST) != HOST or not same_boot(st.get("boot")) or not runner or sid != runner:
@@ -1379,7 +1429,7 @@ def stalled(job: Json) -> str:
         command = sh(["ps", "-ww", "-o", "command=", "-p", str(pid)], check=False)
         if pid != runner and command and not GIT_HELPER.search(command):
             return ""
-    return f"stalled {(time.time() - since) / 60:.0f} minutes past its claim with no quiet hold and no command"
+    return f"stalled {(time.time() - since) / 60:.0f} minutes past its start with no quiet hold and no command"
 
 
 def reap() -> None:

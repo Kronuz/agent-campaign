@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from harness import CampaignCase, alive, campaign_module
+from harness import CAMPAIGN, CampaignCase, alive, campaign_module
 
 # forks twice and leaves the session, so neither its group nor its session is the job's; then it
 # names itself in $JOB_OUT/daemon and sleeps
@@ -86,6 +86,25 @@ class Daemons(CampaignCase):
         self.addCleanup(kill, pid)
         self.gone(pid)
 
+    def test_a1_a_worker_a_job_starts_for_its_own_store_outlives_it(self) -> None:
+        """F2 (P2): job A, run with no worker up, submits job B to its own store and so starts the
+        worker; A's mark stays off that worker, so B's runner and command outlive A."""
+        tool = f"{shlex.quote(sys.executable)} {shlex.quote(str(CAMPAIGN))}"
+        inner = (
+            f'{tool} job submit --minutes 5 -- sleep 100 > "$JOB_OUT/b" && b=$(cut -d" " -f1 "$JOB_OUT/b" | head -1)'
+            '; for i in $(seq 150); do grep -q \'"runner"\' "$CAMPAIGN_JOBS/$b/state.json" && break; sleep 0.2; done'
+        )
+        r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "5", "--", inner, timeout=180)
+        a = r.out.split()[0]
+        self.assertEqual(self.job(a).get("state"), "done", r.text)
+        b = (self.root / "jobs" / a / "a1" / "out" / "b").read_text().split()[0]
+        runner = int(self.job(b)["runner"])
+        time.sleep(1)
+        s = self.job(b)
+        self.assertEqual((s.get("state"), int(s.get("attempt", 1))), ("running", 1), s)
+        self.assertTrue(alive(runner), "B's runner died with A")
+        self.ok(self.home, "job", "cancel", b)
+
     def test_a1_a_daemon_dies_when_reap_finds_its_runner_lost(self) -> None:
         jid = self.submit(self.home, "--", f"{DAEMON}; sleep 300")
         pid = self.daemon(jid)
@@ -112,9 +131,9 @@ class Stalls(CampaignCase):
         first = self.job(jid)
         runner = int(first["runner"])
         path = self.root / "jobs" / jid / "state.json"
-        claimed = time.time() - 3 * 3600  # past its minute plus the two-hour hold wait
+        started = time.time() - 3 * 3600  # past its minute plus the two-hour hold wait
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({**first, "claimed": claimed}))
+        tmp.write_text(json.dumps({**first, "started": started}))
         os.replace(tmp, path)
         self.wait_until(lambda: int(self.job(jid).get("attempt", 1)) == 2, timeout=60)
         self.wait_until(lambda: not alive(runner))
@@ -122,7 +141,7 @@ class Stalls(CampaignCase):
         self.run_cli(self.home, "wait", jid, "--timeout", "60", timeout=90)
         s = self.job(jid)
         self.assertEqual((s["state"], s["attempt"]), ("done", 2), s)
-        self.assertRegex(s["note"], r"attempt 1 stalled \d+ minutes past its claim with no quiet hold and no command")
+        self.assertRegex(s["note"], r"attempt 1 stalled \d+ minutes past its start with no quiet hold and no command")
 
     def session(self, script: str, d: Path) -> tuple[subprocess.Popen[bytes], int]:
         """A stand-in runner of job dir D leading its own session, running SCRIPT; and its child's pid."""
@@ -157,7 +176,7 @@ class Stalls(CampaignCase):
                     "spec": {"minutes": 10},
                     "state": {
                         "state": "running",
-                        "claimed": time.time() - 3 * 3600,
+                        "started": time.time() - 3 * 3600,
                         "runner": p.pid,
                         "sid": p.pid,
                         "host": tool.HOST,
@@ -166,8 +185,30 @@ class Stalls(CampaignCase):
                 }
                 why = tool.stalled(job)
                 self.assertEqual(bool(why), stalled, why)
-                job["state"]["claimed"] = time.time() - 60  # within its bound: never stalled
+                for waiting in ("build", "built"):  # waiting for admission to its hold: CAMPAIGN_WAIT_MAX's
+                    self.assertEqual(tool.stalled({**job, "state": {**job["state"], "phase": waiting}}), "")
+                job["state"]["started"] = time.time() - 60  # within its bound: never stalled
                 self.assertEqual(tool.stalled(job), "")
+
+    def test_a2_a_drain_waiting_for_admission_to_its_hold_is_never_stalled(self) -> None:
+        """F1 (P1): a strict drain built and waiting for its hold behind light work runs nothing and
+        beats; claimed three hours ago, it still waits, its wait bounded by CAMPAIGN_WAIT_MAX alone."""
+        light = self.submit(self.home, "--minutes", "5", "--", "sleep 120")
+        self.wait_until(lambda: self.job(light).get("state") == "running", timeout=60)
+        drain = self.submit(self.home, "--level", "strict", "--minutes", "1", "--build", "true", "--", "true")
+        self.wait_until(
+            lambda: (self.job(drain).get("phase"), self.job(drain).get("state")) == ("built", "running"), 90
+        )
+        path = self.root / "jobs" / drain / "state.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**self.job(drain), "claimed": time.time() - 3 * 3600}))
+        os.replace(tmp, path)
+        for _ in range(5):  # each tick reaps
+            self.worker_ticked()
+        s = self.job(drain)
+        self.assertEqual((s.get("state"), s.get("phase"), int(s.get("attempt", 1))), ("running", "built", 1), s)
+        for jid in (drain, light):
+            self.ok(self.home, "job", "cancel", jid)
 
 
 class Slots(CampaignCase):

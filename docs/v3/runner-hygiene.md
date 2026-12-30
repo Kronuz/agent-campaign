@@ -6,10 +6,17 @@ state. Code: `scripts/campaign_tool/runner.py` (`job_mark`, `marked`, `sweep`, `
 
 ## A job's processes
 
-Every process of job J carries `CAMPAIGN_JOB_<J>=1` in its environment: the runner sets it in the
-environment its build and command start with. A process that leaves the job's session (setsid, a
-double fork, a daemon reparented to init) keeps it. Marks of nested jobs pile up, one variable per
-job, so an outer job's end also reaches an inner job's leftovers.
+Every process of job J carries `CAMPAIGN_JOB_<J>=<store>` in its environment, `<store>` being the
+job store J lives in (`jobs_dir`): the runner sets it in the environment its build and command start
+with. A process that leaves the job's session (setsid, a double fork, a daemon reparented to init)
+keeps it. Marks of nested jobs pile up, one variable per job, so an outer job's end also reaches an
+inner job's leftovers.
+
+A worker or runner that `spawn` or `detach` starts serves every job of its store, never the job that
+started it: both drop the marks whose value is that store (`unmarked_env`). A job whose command
+submits to its own store (`campaign job submit`, `campaign wait`, starting the worker when none is
+up) so leaves other jobs' runners alive at its end. A suite's private store (its own
+`CAMPAIGN_JOBS`) keeps the outer job's mark: that worker dies with the job running the suite.
 
 | Event | Who stops the job's processes | Found by |
 |---|---|---|
@@ -18,18 +25,27 @@ job, so an outer job's end also reaches an inner job's leftovers.
 | Runner dies (stale heartbeat) | `reap` | its session when its leader is gone or still the runner; mark always |
 | Runner stalls (`stalled`) | `reap`, which kills the runner too | the same |
 
-`marked` reads `/proc/PID/environ` on Linux, `ps -E` on macOS (`-e` on the BSDs); it skips its own
-process. It runs once per step's end, not per tick.
+`marked` reads only this user's processes: `/proc/PID/environ` on Linux, and on macOS each
+process's KERN_PROCARGS2 block in-process (`darwin_environ`: libproc lists the pids, sysctl copies
+each environment), else `ps -U -e`. It skips its own process. On this host, with about 800 processes,
+it takes about 40 ms a call, under the 50 to 80 ms of the `ps -A` session scan beside it (`ps -A -ww
+-E` took 0.7 to 1.2 s and printed 5 MB). `sweep` scans again only after it signalled something, and
+waits for what it signalled to go, up to its grace, rather than the whole grace.
 
 ## A stalled runner
 
-A runner is stalled when its job is running, it is alive on this host and boot, it was claimed more
-than its minutes plus `CAMPAIGN_HOLD_WAIT_SECONDS` (two hours) ago, and its session holds nothing but
-the runner and `git cat-file --batch` helpers (the tool's own object reader). Quiet runs in the
-runner's session while it holds or waits for a hold, and so do the build and the command, so any of
-them is a sign of life. Its heartbeat is not: the runner beats while it waits for admission or a slot
-lock. `reap` treats a stalled runner as lost: it stops its processes and requeues the attempt, or
-interrupts it past its retries; its note says "stalled N minutes past its claim".
+A runner is stalled when its job is running and started (`started`: its command's turn, admitted
+to its hold when it has one), it is alive on this host and boot, it started more than its minutes
+plus `CAMPAIGN_HOLD_WAIT_SECONDS` (two hours) ago, and its session holds nothing but the runner and
+`git cat-file --batch` helpers (the tool's own object reader). Quiet runs in the runner's session
+while it holds or waits for a hold, and so do the build and the command, so any of them is a sign of
+life. Its heartbeat is not: the runner beats while it waits for a slot lock. `reap` treats a stalled
+runner as lost: it stops its processes and requeues the attempt, or interrupts it past its retries;
+its note says "stalled N minutes past its start".
+
+A job waiting for the worker to admit it to its hold (phase `build` or `built`, no `started` yet) is
+never stalled: that wait is the worker's queue, and its one bound is `CAMPAIGN_WAIT_MAX`. A job the
+planner starves there is the planner's to fix, not reap's.
 
 ## Requeues keep voids
 
