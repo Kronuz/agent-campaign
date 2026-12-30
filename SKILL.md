@@ -317,9 +317,10 @@ Jobs run at their submitted commit, a quest's in its build slot, with the submit
 `--build CMD` builds there under light first. A result is reused for identical code
 (without `.campaign/`), command, directory, level, `--env`, host and toolchain, by read sets, and
 across prose-only commits and merges from `main` touching neither the quest's files nor a file the
-job reads (what its command names and their folders, its `--inputs GLOBS`, build files; a
-measurement without `--inputs`: only docs). Name a mutable input with
-`--env`; rerun with `--force` what depends on more. A strict or exclusive job lasts at most 10
+job reads (what its command names or enters (`cd`, `--cwd`), the files beside a named script or an
+entered folder but write-ups (declared `--inputs GLOBS` replace the entered folders and those
+files), the GLOBS, build files; a measurement without `--inputs`: only docs). Name a mutable input
+with `--env`; rerun with `--force` what depends on more. A strict or exclusive job lasts at most 10
 minutes, a light fuzz or soak 30, each stopped at its deadline (`--long REASON` lifts it, deferred).
 Declare the `--minutes` a job needs: drains and the shortest-first order plan by it until the job
 has run once. `campaign job rerun J... [--commit REF] [--minutes N]` resubmits jobs at the quest's

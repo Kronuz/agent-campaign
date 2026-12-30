@@ -117,9 +117,23 @@ def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> 
 
 @functools.lru_cache(maxsize=1 << 16)
 def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool:
-    parts = path.split("/")
     if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
+    return prose(path)
+
+
+WRITE_UPS = ("*.md", "*.mdx", "*.rst")  # prose no script reads as data (.txt often is)
+
+
+def write_up(path: str) -> bool:
+    """Whether PATH is a write-up: prose (`prose`) in markup, which a script beside it never reads."""
+    return prose(path) and any(fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], g) for g in WRITE_UPS)
+
+
+def prose(path: str) -> bool:
+    """Whether PATH is documentation by its name and place: DOC_PATHS outside CODE_DIRS, and no
+    dependency list."""
+    parts = path.split("/")
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
     return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
