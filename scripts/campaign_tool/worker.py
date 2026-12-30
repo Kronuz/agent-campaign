@@ -1139,9 +1139,9 @@ def idle_lines(since: float) -> list[Json]:
     data = b""
     with contextlib.suppress(OSError):
         data = (jobs_dir() / "idle.log").read_bytes()
-    for raw in data.splitlines():
+    for raw in data.decode().splitlines():
         with contextlib.suppress(ValueError, KeyError, TypeError, ArithmeticError, RecursionError):
-            line = json.loads(raw.decode())
+            line = json.loads(raw)
             at, free, cause = float(line["at"]), int(line.get("free") or 0), line.get("cause") or ""
             if not isinstance(cause, str):
                 continue
