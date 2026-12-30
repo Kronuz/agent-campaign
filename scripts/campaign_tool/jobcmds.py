@@ -64,6 +64,7 @@ from .jobs import (
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
+from .jobs import key_links
 from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
 from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn, unqueued
@@ -602,8 +603,9 @@ def newest_builds(jid: str, specs: dict[str, Json]) -> None:
             continue
         runs = [  # `keyed` reads the key links: by the build's identity now, no raced pass
             j
-            for j in keyed(b["spec"])
-            if slot_of(j["spec"]) == slot_of(spec)
+            for y in key_links(str(b["spec"].get("key") or ""))
+            if (j := job_of(y)) is not None
+            and slot_of(j["spec"]) == slot_of(spec)
             and j["spec"].get("submitted", 0) > b["spec"].get("submitted", 0)
             and j["state"].get("state") in ("queued", "running", "done")
         ]
