@@ -36,7 +36,7 @@ class Kills(unittest.TestCase):
         self.assertEqual(self.miss({"exit": 1, "build": {"exit": 0}}, "FAIL: t\n"), "")  # a test that failed
 
 
-class RerunCode(CampaignCase):
+class Reruns(CampaignCase):
     def rerun(self, *jids: str) -> tuple[str, dict[str, str]]:
         """`job rerun JIDS`: its output and each old id's line."""
         out = self.ok(self.home, "job", "rerun", *jids).out
@@ -47,6 +47,17 @@ class RerunCode(CampaignCase):
                 lines[m.group(3)] = line
         return out, lines
 
+    def new_id(self, line: str) -> str:
+        """The job a rerun line answers with."""
+        m = RERUN.match(line)
+        assert m is not None, line
+        return m.group(1)
+
+    def job_spec(self, jid: str) -> dict[str, object]:
+        return dict(json.loads((self.root / "jobs" / jid / "spec.json").read_text()))
+
+
+class RerunCode(Reruns):
     def test_a1_a_rerun_runs_after_a_change_to_a_file_its_inputs_match(self) -> None:
         """msg-693: a page the job reads changed, and its rerun said (reused)."""
         self.env["CAMPAIGN_STRACE"] = ""  # whole-tree identity on every platform: no read sets
@@ -58,7 +69,7 @@ class RerunCode(CampaignCase):
         self.commit(self.home, {"site/docs/quickstart.md": "2\n"})
         line = self.rerun(jid)[1][jid]
         self.assertNotIn("(reused)", line)
-        self.assertNotEqual(RERUN.match(line).group(1), jid)  # type: ignore[union-attr]
+        self.assertNotEqual(self.new_id(line), jid)
 
     def test_a7_a_rerun_of_many_ids_gives_each_its_line(self) -> None:
         """Detent msg-748: 21 ids printed two old ids and queued none."""
@@ -85,11 +96,7 @@ class RerunCode(CampaignCase):
         self.commit(self.home, {"README.md": "prose\n"})
         out, lines = self.rerun(test)
         self.assertNotIn(f"rerunning {built} too", out)
-        new = RERUN.match(lines[test]).group(1)  # type: ignore[union-attr]
-        self.assertEqual(self.job_spec(new)["after"], [built], out)
-
-    def job_spec(self, jid: str) -> dict[str, object]:
-        return dict(json.loads((self.root / "jobs" / jid / "spec.json").read_text()))
+        self.assertEqual(self.job_spec(self.new_id(lines[test]))["after"], [built], out)
 
 
 class PushedHead(sc.Superseded):
@@ -123,20 +130,78 @@ for _name in dir(sc.Superseded):  # run only PushedHead's own tests here
         setattr(PushedHead, _name, None)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class BuildReads(Reruns):
+    """Review F1: a docs-only move keeps a slot build only when the build itself reads no changed doc;
+    a test job whose own reads are unchanged still reruns the build that reads the doc."""
 
-
-class BuildReads(CampaignCase):
-    def test_f1_a_build_that_reads_a_changed_doc_is_rebuilt(self) -> None:
-        """Review F1: a docs-only move keeps a slot build only when the build itself reads no changed
-        doc; a test job whose own reads are unchanged still reruns the build that copies the doc."""
+    def rebuilt(self, build: tuple[str, ...]) -> None:
         stub_ninja(self.root / "bin")
-        self.commit(self.home, {"docs/page.md": "one\n"})
-        build = "mkdir -p build && cp docs/page.md build/out && ninja -C build"
-        built = self.submit(self.home, "--slot", "s", "--", build)
+        self.commit(self.home, {"docs/page.md": "one\n", "mk.sh": "mkdir -p build && cp docs/page.md build/out\n"})
+        built = self.submit(self.home, "--slot", "s", *build)
         test = self.submit(self.home, "--slot", "s", "--after", built, "--", "cat build/out && false")
         self.run_cli(self.home, "wait", built, test, "--timeout", "60")
         self.commit(self.home, {"docs/page.md": "two\n"})  # the file the build copies, not one the test names
-        out = self.ok(self.home, "job", "rerun", test).out
+        out, lines = self.rerun(test)
         self.assertIn(f"rerunning {built} too", out, out)
+        self.assertNotIn("(reused)", lines[built], "the build is queued afresh")
+        after = self.job_spec(self.new_id(lines[test]))["after"]
+        self.assertEqual(after, [self.new_id(lines[built])], "the test's new run is after the new build")
+
+    def test_f1_a_build_that_reads_a_changed_doc_is_rebuilt(self) -> None:
+        self.rebuilt(("--", "mkdir -p build && cp docs/page.md build/out && ninja -C build"))
+
+    def test_f1_a_build_whose_inputs_match_a_changed_doc_is_rebuilt(self) -> None:
+        """The build's command does not name the doc: its --inputs declare it (`job_reads`)."""
+        self.rebuilt(("--inputs", "docs/*", "--", "sh mk.sh && ninja -C build"))
+
+
+class MergedReads(Reruns):
+    """Review F5: a merge from main carries a quest job's evidence only when it changes no file the
+    job reads (`job_reads`), whether or not the job declares --inputs."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env["CAMPAIGN_STRACE"] = ""  # whole-tree identity on every platform: no read sets
+        self.env["COLUMNS"] = "400"
+        self.commit(self.home, {"tests/check.sh": "exit 0\n", "CMakeLists.txt": "# 1\n", "other/o.txt": "0\n"})
+        self.b = self.started("b", files="lib/**")
+        brief = self.home / ".campaign/demo/quests/b.md"
+        brief.write_text(brief.read_text().replace("None in this test.", "- A1 the script passes: a probe"))
+        self.git(self.home, "commit", "-qam", "b criteria")
+        self.commit(self.b, {"lib/util.py": "X = 2\n"})
+        self.probe = self.submit(self.b, "--quest", "b", "--for", "A1", "--", "sh tests/check.sh")
+        self.ok(self.home, "wait", self.probe, "--timeout", "60")
+
+    def main_moves(self, files: dict[str, str]) -> None:
+        """Main changes FILES, outside the quest's file set, and the quest merges main."""
+        self.commit(self.home, files)
+        self.git(self.b, "merge", "-q", "--no-edit", "main")
+
+    def assert_voided(self) -> None:
+        """The old pass counts nowhere at the merged head: not in `status`, `brief` or a rerun."""
+        out = self.ok(self.home, "status", "b").out
+        self.assertNotIn("A1  met", out)
+        self.assertIn(f"{self.probe} ran other code", out)
+        self.assertIn(f"{self.probe} ran other code", self.ok(self.b, "brief").out)
+        line = self.rerun(self.probe)[1][self.probe]
+        self.assertNotIn("(reused)", line)
+        self.assertNotEqual(self.new_id(line), self.probe)
+
+    def test_f5_a_merge_that_changes_nothing_the_job_reads_carries_its_pass(self) -> None:
+        self.main_moves({"other/o.txt": "1\n"})
+        self.assertIn("A1  met", self.ok(self.home, "status", "b").out)
+        line = self.rerun(self.probe)[1][self.probe]
+        self.assertIn("(reused)", line)
+        self.assertEqual(self.new_id(line), self.probe)
+
+    def test_f5_a_merge_that_changes_the_script_the_command_names_reruns(self) -> None:
+        self.main_moves({"tests/check.sh": "exit 1\n"})
+        self.assert_voided()
+
+    def test_f5_a_merge_that_changes_a_build_file_reruns(self) -> None:
+        self.main_moves({"CMakeLists.txt": "# 2\n"})
+        self.assert_voided()
+
+
+if __name__ == "__main__":
+    unittest.main()

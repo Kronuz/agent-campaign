@@ -90,14 +90,13 @@ def named_code(cmd: str, cwd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
-def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
-    """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: what its
-    globs match, the build files, and what its command makes code (named_code)."""
-    globs, named = spec["inputs"], named_code(spec["cmd"], spec.get("cwd", ""))
+def job_reads(spec: Json) -> Callable[[str], bool]:
+    """The files job SPEC reads, as a test of a root-relative path: what its --inputs globs match, the
+    build files (BUILD_FILES), and what its command makes code (named_code). The one definition:
+    `input_files` lists them, and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
+    globs, named = spec.get("inputs") or [], named_code(spec["cmd"], spec.get("cwd") or "")
 
-    def wanted(path: str) -> bool:
-        if is_meta(path):
-            return False
+    def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         return (
             any(fnmatch.fnmatchcase(path, g) for g in globs)
@@ -105,11 +104,18 @@ def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
             or any(path == x or path.startswith(x + "/") for x in named)
         )
 
+    return reads
+
+
+def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
+    """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: the files it
+    reads (`job_reads`), campaign files aside."""
+    reads = job_reads(spec)
     listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
     return [
         f"{meta.split()[0]} {meta.split()[2]} {path}"
         for meta, _, path in (x.partition("\t") for x in listing if x)
-        if wanted(path)
+        if not is_meta(path) and reads(path)
     ]
 
 
@@ -1116,13 +1122,14 @@ def built_ok(job: Json) -> bool:
 
 
 def docs_apart(spec: Json, other: Json) -> bool:
-    """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC's command
-    neither names nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
+    """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC neither
+    reads (`job_reads`) nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
     if set(spec.get("refs", {})) != set(other.get("refs", {})) or not other.get("commit"):
         return False
     pairs = [(str(spec["repo"]), str(spec["commit"]), str(other["commit"]))]
     pairs += [(r["repo"], r["commit"], other["refs"][k]["commit"]) for k, r in spec.get("refs", {}).items()]
-    tested = _reuse.tested_docs(spec)
+    tested, reads = _reuse.tested_docs(spec), job_reads(spec)
+    cmd, cwd = spec["cmd"], spec.get("cwd") or ""
     for repo, mine, theirs in pairs:
         if mine == theirs:
             continue
@@ -1135,7 +1142,7 @@ def docs_apart(spec: Json, other: Json) -> bool:
         if p.returncode:
             return False
         paths = p.stdout.splitlines()
-        if not all(is_meta(x) or _reuse.doc_path(x, spec["cmd"], tested, spec.get("cwd") or "") for x in paths):
+        if any(not is_meta(x) and (reads(x) or not _reuse.doc_path(x, cmd, tested, cwd)) for x in paths):
             return False
     return True
 
