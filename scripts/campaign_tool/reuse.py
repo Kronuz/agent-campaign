@@ -170,7 +170,7 @@ def carried_ancestors(
     measured = spec.get("level") in HEAVY and not spec.get("inputs")
 
     def touches(path: str) -> bool:
-        return measured or path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
+        return measured or path in own or any(fnmatch.fnmatch(path, g) for g in files) or (bool(spec.get("inputs")) and reads(path))
 
     out: list[tuple[str, list[str], int]] = []
     ignored: set[str] = set()
