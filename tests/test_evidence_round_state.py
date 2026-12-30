@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import time
 from pathlib import Path
+from unittest import mock
 
-from harness import CampaignCase, failing
+from harness import CampaignCase, campaign_module, failing
 
 TEST = failing("python3 app.py | grep -q 2")
 ID = r"\d{6}-\d{6}-[0-9a-f]{6}"
@@ -178,3 +180,21 @@ class RoundState(CampaignCase):
             self.assertIn(review, self.ok(self.home, "status").out, state)
         set_state(self, wt, "deep", f"waiting on jobs {jid}")  # a run from `waiting on jobs (evidence round...)`
         self.assertIn(f"{review} waiting on jobs {jid}; then launch its", self.ok(self.home, "status").out)
+
+
+class Waiting(CampaignCase):
+    """`activity` classes a quest by its State: one that opened a round waits like a ready one."""
+
+    def test_a_quest_at_evidence_round_held_by_a_dependency_is_waiting(self) -> None:
+        """A quest whose State opened a round, held only by a dependency not yet landed, is "waiting":
+        a lead item for it would ask the lead to move what only the landing moves."""
+        self.started("dep", files="dep.py")
+        wt = self.started("feat", files="app.py", after="dep")
+        set_state(self, wt, "feat", f"evidence round at {self.git(wt, 'rev-parse', 'HEAD').strip()}")
+        stamp = time.time() - 7200
+        for path in (wt / ".campaign/demo/journal/feat.md", self.wt("dep") / ".campaign/demo/journal/dep.md"):
+            os.utime(path, (stamp, stamp))
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            doing = tool.campaign.activity(tool.find_campaign(self.home), tool.all_jobs())
+        self.assertEqual(doing["feat"][0], "waiting", doing)
