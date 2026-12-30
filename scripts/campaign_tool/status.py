@@ -158,7 +158,7 @@ def treadmill(c: Campaign, pid: str, jobs: list[Json], now: float) -> str:
         f"{pid} queued evidence at {heads} heads in the last {GUARD_HOURS} h: {never} "
         f"{'round was' if never == 1 else 'rounds were'} cancelled before any job started, {barren} ran and "
         f"newly met no criterion while a job failed or none passed, {newly} {'criterion' if newly == 1 else 'criteria'} newly met; {waited / 3600:.0f} job-hours waiting. Lead: tell its "
-        "contributor to iterate in its worktree under `quiet light` and submit one round per State ready for review"
+        "contributor to iterate in its worktree under `quiet light` and submit one round per State evidence round at the head"
     )
 
 
