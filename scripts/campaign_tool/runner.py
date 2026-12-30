@@ -1201,12 +1201,23 @@ def admit(job: Json) -> bool:
     return True
 
 
-# runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer;
-# a tracer that died by a signal (strace takes its tracee's) is re-raised, with no notice of the shell's
-TRACED = (
-    '{ "$@" 2>&3 3>&-; } 3>&2 2>/dev/null; s=$?; if read -r _ _ e 2>/dev/null < "$JOB_DIR/ended"; then '
-    'exit "${e:-$s}"; fi; [ "$s" -gt 128 ] && trap - $((s - 128)) && kill -$((s - 128)) $$; exit $s'
-)
+def unnoticed(cmd: str) -> str:
+    """Shell that runs CMD with its stderr but sends the running shell's own notice of CMD's death by a
+    signal ("Segmentation fault") to /dev/null: a wrapper's notice is no line of the job's (`crash` reads the exit)."""
+    return f"{{ {cmd} 2>&3 3>&-; }} 3>&2 2>/dev/null"
+
+
+# runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer
+TRACED = unnoticed('"$@"') + '; s=$?; read -r _ _ e 2>/dev/null < "$JOB_DIR/ended" && s=${e:-$s}; exit $s'
+
+
+def traced_script(cmd: str) -> str:
+    """The script a traced job's tracer runs: CMD on the line an untraced job's runs it on, then `ended`
+    (its shell, its tracer, CMD's exit), written however CMD ends: strace waits for every process CMD
+    leaves, so the shell says when CMD ended, and how."""
+    said = 'echo "$$ $PPID $s" > "$JOB_DIR/ended"'
+    body = unnoticed(f"( {cmd}\n)")
+    return f'date +%s > "$JOB_DIR/began"; {body}\ns=$?\n{said}\nexit $s'  # a subshell counts lines from 2
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -1372,9 +1383,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     argv = ["bash", "-c", 'date +%s > "$JOB_DIR/began"\n' + spec["cmd"]]
     traced = tracer() if spec.get("commit") and spec["level"] in ("none", "light") and not spec.get("build") else ""
     if traced:  # what it reads decides where its result counts (record_reads)
-        # strace waits for every process the command leaves: the shell says when the command ended, and how
-        said = 'echo "$$ $PPID $s" > "$JOB_DIR/ended"'
-        script = f'date +%s > "$JOB_DIR/began"\n(\n{spec["cmd"]}\n)\ns=$?\n{said}\nexit $s'
+        script = traced_script(spec["cmd"])
         argv = ["bash", "-c", TRACED, "_", traced, *STRACE_ARGS, "-o", str(ad / "strace"), "--", "bash", "-c", script]
     if spec["level"] != "none":
         argv = [
