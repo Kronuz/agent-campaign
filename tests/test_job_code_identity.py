@@ -123,3 +123,18 @@ for _name in dir(sc.Superseded):  # run only PushedHead's own tests here
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildReads(CampaignCase):
+    def test_f1_a_build_that_reads_a_changed_doc_is_rebuilt(self) -> None:
+        """Review F1: a docs-only move keeps a slot build only when the build itself reads no changed
+        doc; a test job whose own reads are unchanged still reruns the build that copies the doc."""
+        stub_ninja(self.root / "bin")
+        self.commit(self.home, {"docs/page.md": "one\n"})
+        build = "mkdir -p build && cp docs/page.md build/out && ninja -C build"
+        built = self.submit(self.home, "--slot", "s", "--", build)
+        test = self.submit(self.home, "--slot", "s", "--after", built, "--", "cat build/out && false")
+        self.run_cli(self.home, "wait", built, test, "--timeout", "60")
+        self.commit(self.home, {"docs/page.md": "two\n"})  # the file the build copies, not one the test names
+        out = self.ok(self.home, "job", "rerun", test).out
+        self.assertIn(f"rerunning {built} too", out, out)
