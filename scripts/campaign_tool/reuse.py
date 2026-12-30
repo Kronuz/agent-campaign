@@ -176,9 +176,10 @@ def carried_ancestors(
     )
     main_head = rev(repo, main_branch(repo)) if merged else ""
     own = set(own_code(repo, main_head, commit)) if merged else set()
+    measured = spec.get("level") in HEAVY and not spec.get("inputs")
 
     def touches(path: str) -> bool:
-        return path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
+        return measured or path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
 
     out: list[tuple[str, list[str], int]] = []
     ignored: set[str] = set()
