@@ -175,7 +175,7 @@ def words(cmd: str) -> list[str]:
     shell syntax stays a word too, after its own (`"docs/my page.md"`, a name). Plain spaces when it
     does not parse."""
     lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&`")
-    lex.whitespace_split, lex.commenters = True, ""
+    lex.whitespace_split = True
     try:
         found = list(lex)
     except ValueError:
