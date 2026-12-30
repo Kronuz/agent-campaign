@@ -1420,8 +1420,8 @@ def stalled(job: Json) -> str:
     that the runner waits. A job waiting for the worker to admit it to its hold (phase build or built,
     no start yet) is never stalled: that wait's one bound is CAMPAIGN_WAIT_MAX."""
     st, spec = job["state"], job["spec"]
-    since = float(st.get("started") or 0)
-    if st.get("phase") in ("build", "built") or not since:
+    since = float(st.get("claimed") or 0)
+    if not since:
         return ""
     if time.time() < since + 60 * float(spec.get("minutes") or 0) + HOLD_WAIT:
         return ""
