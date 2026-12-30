@@ -977,7 +977,7 @@ def plan(
             continue  # its campaign has its share while another campaign waits
         if held(j):
             continue  # its slot's job runs: it waits its turn, and the jobs behind it go on
-        if is_heavy and drains(j) and (light or (outside and of["id"] in overdue)):
+        if is_heavy and drains(j) and light:
             if not light and not parked:  # outside holds alone: admitted after the loop unless backfill starts
                 parked.append(j)
                 busy |= {slot_of(j["spec"])} - {""}
