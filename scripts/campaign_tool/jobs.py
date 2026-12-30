@@ -115,8 +115,8 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
 
 def job_reads(spec: Json) -> Callable[[str], bool]:
     """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
-    and what lies under a path it names; without --inputs, the code beside one (`script_folders`; prose
-    there, `reuse.prose`, only by name); what its --inputs globs match; and the build files (BUILD_FILES).
+    and what lies under a path it names; without --inputs, what lies beside one (`script_folders`), a
+    write-up there (`reuse.write_up`) only by name; what its --inputs globs match; and the build files.
     Declared --inputs replace the siblings: they say what the job reads. The one definition:
     `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
     `reuse.carried_ancestors` stop at a change to one."""
@@ -128,7 +128,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
         return (
             names_path(cmd, cwd, path)
             or any(path == x or path.startswith(x + "/") for x in named)
-            or (any(path.startswith(x + "/") for x in beside) and not _reuse.prose(path))
+            or (any(path.startswith(x + "/") for x in beside) and not _reuse.write_up(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
         )

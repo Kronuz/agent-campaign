@@ -166,7 +166,9 @@ class ReadSet(unittest.TestCase):
         self.assertTrue(reads("docs/perf/repeat.py"))
         self.assertTrue(reads("docs/perf/helper.py"), "a code sibling")
         self.assertTrue(reads("docs/perf/data.json"), "data beside it")
+        self.assertTrue(reads("docs/perf/rows.txt"), "prose by name, often its data")
         self.assertFalse(reads("docs/perf/repeat.md"), "a write-up beside it")
+        self.assertFalse(reads("docs/perf/lib/notes.rst"), "under its folder")
         self.assertTrue(job_reads({"cmd": "sh tests/check.sh"})("tests/expected.md"), "under tests/, all is code")
         self.assertTrue(job_reads({"cmd": "python3 docs/perf/repeat.py docs/perf/repeat.md"})("docs/perf/repeat.md"))
 
