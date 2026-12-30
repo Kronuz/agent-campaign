@@ -540,8 +540,7 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
                     say(f"campaign: slot {slot.name} made again: {why}")
                 stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
                 digests_file(slot.name).unlink(missing_ok=True)
-                if gone := clear_tree(slot):
-                    die(f"slot {slot} made again: removing it failed: {gone}")
+                shutil.rmtree(slot, ignore_errors=True)
                 worktree_add(repo, slot, spec["commit"], beat)
                 if why := reset(slot, spec["commit"]):
                     die(f"slot {slot} made again: {why}")
