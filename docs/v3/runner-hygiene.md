@@ -1,8 +1,8 @@
 # Runner hygiene
 
 How a job's processes end with it, and how a runner, a slot and a `start` recover from half-made
-state. Code: `scripts/campaign_tool/runner.py` (`job_mark`, `marked`, `sweep`, `stalled`, `reap`,
-`clear_tree`, `no_cwd`), `quests.py` (`half_made`), `jobs.py` (`finish`, `_job_dirs`).
+state. Code: `scripts/campaign_tool/runner.py` (`job_mark`, `marked`, `sweep`, `attend`, `stalled`,
+`reap`, `clear_tree`, `no_cwd`), `quests.py` (`half_made`), `jobs.py` (`finish`, `_job_dirs`).
 
 ## A job's processes
 
@@ -24,6 +24,16 @@ up) so leaves other jobs' runners alive at its end. A suite's private store (its
 | Command ends (exit, cancel, quiet's or the runner's deadline) | runner, `sweep` | session, then mark |
 | Runner dies (stale heartbeat) | `reap` | its session when its leader is gone or still the runner; mark always |
 | Runner stalls (`stalled`) | `reap`, which kills the runner too | the same |
+
+A traced job (Linux: `strace -f` records its reads) has one more follower of its processes: the
+tracer follows every process the command starts, whatever its session or mark, the store's worker
+and other jobs' runners included, and it ends only when they all have. Being traced is no ownership.
+The traced shell writes `ended` (its pid, its tracer's, the command's exit) when the command ends;
+`attend` then kills a tracer still running (`idle_tracer`, seen on two beats in a row), which
+detaches its tracees and leaves them running, and `sweep` stops the job's own as on any platform.
+The job's exit is the command's, read from `ended` by the shell that runs the tracer (`TRACED`). A
+trace cut this way is incomplete (`strace_paths`: "the trace ends before every process exits"), so
+the job keeps whole-tree identity.
 
 `marked` reads only this user's processes: `/proc/PID/environ` on Linux, and on macOS each
 process's KERN_PROCARGS2 block in-process (`darwin_environ`: libproc lists the pids, sysctl copies

@@ -356,15 +356,14 @@ def sweep(sid: int, beat: Path | None = None, mark: str = "") -> None:
             time.sleep(0.1)
 
 
-def tracees(sid: int) -> list[int]:
-    """The processes traced by a process of session SID: a job's strace follows its command's helpers."""
-    found: list[int] = []
-    for status in Path("/proc").glob("[0-9]*/status"):
-        with contextlib.suppress(OSError, ValueError):
-            tracer = re.search(r"^TracerPid:\s*(\d+)", status.read_text(), re.M)
-            if tracer and int(tracer.group(1)) and os.getsid(int(tracer.group(1))) == sid:
-                found.append(int(status.parent.name))
-    return found
+def idle_tracer(ended: Path) -> int:
+    """The tracer of a traced command that ended (ENDED names its shell, its tracer and its exit) when
+    it still runs, following what the command left; 0 while the command runs or once the tracer ends."""
+    with contextlib.suppress(OSError, ValueError):
+        shell, pid, _ = (int(x) for x in ended.read_text().split())
+        if sh(["ps", "-o", "ppid=", "-p", str(shell)], check=False) != str(pid) and os.getsid(pid) == os.getsid(0):
+            return pid
+    return 0
 
 
 def kill_group(child: subprocess.Popen[bytes], beat: Path) -> None:
@@ -1079,8 +1078,8 @@ def attend(
 ) -> tuple[int, bool, bool]:
     """Runs one command of a job in its own process group, appending to its log, beating its heart,
     and killing it on cancel, past LIMIT, or MINUTES after BEGAN appears: (exit, cancelled, timed out).
-    Once ENDED names the traced command's shell, the helpers it left are stopped: they keep its tracer,
-    and so the job, running."""
+    Once ENDED says the traced command ended, a tracer that still follows what the command left is
+    killed: its tracees run on, and the job's own are `sweep`'s to stop, by session and mark."""
     beat = d / "heartbeat"
     job = load_job(d)
     with open(attempt_dir(job) / "log", "ab") as out:
@@ -1097,21 +1096,17 @@ def attend(
     st["pgid"] = child.pid
     write_json(d / "state.json", st)
     cancelled = timed_out = False
-    stopping = 0.0
+    idle = 0
     while True:
         try:
             return child.wait(timeout=BEAT if ended is None else min(BEAT, 1.0)), cancelled, timed_out
         except subprocess.TimeoutExpired:
             pass
         beat.touch()
-        shell = ended.read_text().strip() if ended is not None and ended.exists() else ""
-        if shell:
-            stopping = stopping or time.time()
-            sig = signal.SIGTERM if time.time() - stopping < KILL_GRACE else signal.SIGKILL
-            for pid in tracees(os.getsid(0)):
-                if str(pid) != shell:  # it exits on its own, with the command's code
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.kill(pid, sig)
+        seen, idle = idle, idle_tracer(ended) if ended is not None else 0
+        if idle and idle == seen:  # twice: a tracer with nothing left to follow ends on its own
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(idle, signal.SIGKILL)  # the one signal strace takes; TRACED answers with the command's exit
         if (d / "cancel").exists() and not cancelled:
             cancelled = True
             kill_group(child, beat)
@@ -1204,6 +1199,10 @@ def admit(job: Json) -> bool:
         return False
     write_json(job["dir"] / "state.json", {**job["state"], "admitted": time.time()})
     return True
+
+
+# runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer
+TRACED = '"$@"; s=$?; read -r _ _ e 2>/dev/null < "$JOB_DIR/ended" && s=${e:-$s}; exit $s'
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -1369,9 +1368,10 @@ def cmd_run(a: argparse.Namespace) -> int:
     argv = ["bash", "-c", 'date +%s > "$JOB_DIR/began"\n' + spec["cmd"]]
     traced = tracer() if spec.get("commit") and spec["level"] in ("none", "light") and not spec.get("build") else ""
     if traced:  # what it reads decides where its result counts (record_reads)
-        # strace waits for every helper the command leaves: the shell says when the command ended
-        script = f'date +%s > "$JOB_DIR/began"\n(\n{spec["cmd"]}\n)\ns=$?\necho $$ > "$JOB_DIR/ended"\nexit $s'
-        argv = [traced, *STRACE_ARGS, "-o", str(ad / "strace"), "--", "bash", "-c", script]
+        # strace waits for every process the command leaves: the shell says when the command ended, and how
+        said = 'echo "$$ $PPID $s" > "$JOB_DIR/ended"'
+        script = f'date +%s > "$JOB_DIR/began"\n(\n{spec["cmd"]}\n)\ns=$?\n{said}\nexit $s'
+        argv = ["bash", "-c", TRACED, "_", traced, *STRACE_ARGS, "-o", str(ad / "strace"), "--", "bash", "-c", script]
     if spec["level"] != "none":
         argv = [
             *quiet_argv(),

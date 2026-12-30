@@ -106,8 +106,31 @@ class Daemons(CampaignCase):
         time.sleep(1)
         s = self.job(b)
         self.assertEqual((s.get("state"), int(s.get("attempt", 1))), ("running", 1), s)
-        self.assertTrue(alive(runner), "B's runner died with A")
+        log = (self.root / "jobs" / "worker.log").read_text()
+        self.assertTrue(alive(runner), f"B's runner died with A\n{log}")
         self.ok(self.home, "job", "cancel", b)
+
+    def test_a1_a_tracer_following_what_its_command_left_is_stopped_and_the_job_keeps_its_exit(self) -> None:
+        """Linux CI at 9d3ffea: strace follows every process a job's command starts, the store's worker
+        and another job's runner included, and waits for them all. The runner kills the tracer once the
+        command ended, never its tracees: the job ends with its command's exit, and `sweep` stops what
+        is its own (here the stand-in tracer's sleep, in its session)."""
+        fake = self.root / "bin" / "fake-strace"
+        fake.parent.mkdir(exist_ok=True)
+        left = self.root / "left"
+        fake.write_text(
+            '#!/bin/sh\nwhile [ "$1" != "--" ]; do [ "$1" = "-o" ] && out=$2; shift; done\nshift\n"$@"\n'
+            '[ "$out" = /dev/null ] && exit\n'  # the tool's probe of its tracer
+            f"sleep 300 &\necho $! > {shlex.quote(str(left))}\nwait\n"
+        )
+        fake.chmod(0o755)
+        self.env["CAMPAIGN_STRACE"] = str(fake)
+        began = time.time()
+        r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "1", "--", "exit 7", timeout=180)
+        s = self.job(r.out.split()[0])
+        self.assertEqual((s.get("state"), s.get("exit")), ("failed", 7), s)
+        self.assertLess(time.time() - began, 60, "it waited for its tracer")
+        self.gone(int(left.read_text()))
 
     def test_a1_a_daemon_dies_when_reap_finds_its_runner_lost(self) -> None:
         jid = self.submit(self.home, "--", f"{DAEMON}; sleep 300")
@@ -195,24 +218,32 @@ class Stalls(CampaignCase):
                 self.assertEqual(tool.stalled(job), "")
 
     def test_a2_a_drain_waiting_for_admission_to_its_hold_is_never_stalled(self) -> None:
-        """F1 (P1): a strict drain built and waiting for its hold behind light work runs nothing and
-        beats; claimed three hours ago, it still waits, its wait bounded by CAMPAIGN_WAIT_MAX alone."""
+        """F1 (P1): a drain built and waiting for its hold behind light work runs nothing and beats;
+        claimed three hours ago, it still waits, its wait bounded by CAMPAIGN_WAIT_MAX alone. Every level
+        that drains here: exclusive, and strict where quiet can't give it cores of its own (macOS)."""
+        tool = campaign_module()
         light = self.submit(self.home, "--minutes", "5", "--", "sleep 120")
         self.wait_until(lambda: self.job(light).get("state") == "running", timeout=60)
-        drain = self.submit(self.home, "--level", "strict", "--minutes", "1", "--build", "true", "--", "true")
-        self.wait_until(
-            lambda: (self.job(drain).get("phase"), self.job(drain).get("state")) == ("built", "running"), 90
-        )
-        path = self.root / "jobs" / drain / "state.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({**self.job(drain), "claimed": time.time() - 3 * 3600}))
-        os.replace(tmp, path)
-        for _ in range(5):  # each tick reaps
-            self.worker_ticked()
-        s = self.job(drain)
-        self.assertEqual((s.get("state"), s.get("phase"), int(s.get("attempt", 1))), ("running", "built", 1), s)
-        for jid in (drain, light):
-            self.ok(self.home, "job", "cancel", jid)
+        levels = [x for x in ("strict", "exclusive") if tool.drains({"spec": {"level": x, "env": self.env}})]
+        self.assertIn("exclusive", levels)
+        for level in levels:
+            with self.subTest(level=level):
+                drain = self.submit(self.home, "--level", level, "--minutes", "1", "--build", "true", "--", "true")
+                self.wait_until(
+                    lambda: (self.job(drain).get("phase"), self.job(drain).get("state")) == ("built", "running"),  # noqa: B023
+                    90,
+                )
+                path = self.root / "jobs" / drain / "state.json"
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({**self.job(drain), "claimed": time.time() - 3 * 3600}))
+                os.replace(tmp, path)
+                for _ in range(5):  # each tick reaps
+                    self.worker_ticked()
+                s = self.job(drain)
+                self.assertEqual((s.get("state"), s.get("phase"), int(s.get("attempt", 1))), ("running", "built", 1), s)
+                self.ok(self.home, "job", "cancel", drain)
+                self.run_cli(self.home, "wait", drain, "--timeout", "60", timeout=90)
+        self.ok(self.home, "job", "cancel", light)
 
 
 class Slots(CampaignCase):
