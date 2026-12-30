@@ -817,8 +817,7 @@ def plan(
     # the window made it due (its turn's opening, or its readiness after that); what started since is backfill.
     # Once that work overruns its expectation, backfill may end DRAIN_SLACK past now instead of by its end:
     # never on a backfill's own overrun, so backfill can't chain past it
-    opened = float(turn.get("opened") or now)
-    fell_due = min([now, *(min(due_at(j), max(opened, became_ready(j))) for j in ready_drains if j["id"] in overdue)])
+    fell_due = min([float(turn.get("opened") or now), *(due_at(j) for j in ready_drains if j["id"] in overdue)])
     waited_on = [ends(r) for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
     slack = drain_slack if waited_on and max(waited_on) <= now else 0.0
     # a due drain waits on running light work: what starts beside it is backfill, measured, and shortest
