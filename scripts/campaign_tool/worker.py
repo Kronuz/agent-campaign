@@ -850,7 +850,7 @@ def plan(
         if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
-            return (1, expect(j) if backfill else 0.0)
+            return (1,)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
 
     # the overdue drains ready for their hold (built, or with nothing to build) and not admitted, ahead of
