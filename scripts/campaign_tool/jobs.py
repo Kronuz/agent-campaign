@@ -123,7 +123,7 @@ def module_ids(cmd: str) -> tuple[str, ...]:
     pytest` (`run.py test_x`, `run.py -j 4 'test_x test_y'`), up to the end of its command."""
     bare: list[str] = []
     args, prev = False, ""
-    for w in words(cmd):
+    for w in cmd.split():
         if set(w) <= set(";&|()"):
             args = False
         elif w.endswith(".py") or (prev == "-m" and w in RUNNERS):
