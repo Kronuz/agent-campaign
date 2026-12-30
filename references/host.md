@@ -99,7 +99,8 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   (`run.py test_x`), not the rest of its script's folder; so a job at an older commit with the
   same inputs is the same job (`verify`: "its inputs are unchanged since ..."). Adding or narrowing
   inputs needs `--weaken`, and a quest keeps the build-test, a gate check without them. GLOBS name
-  everything the command executes: a binary the job builds, by its sources.
+  everything the command executes: a binary the job builds, by its sources, and the helpers beside
+  its script it sources or imports, since `--inputs` replace the script's siblings.
 - **Slots.** `--slot NAME` reuses one checkout per name for incremental builds; its tracked files
   are verified clean at the job's commit before every run (build outputs stay), and one job uses it
   at a time: a job starts, from the worker or `--sync`, only while no running job names its slot

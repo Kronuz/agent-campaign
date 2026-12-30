@@ -1,6 +1,7 @@
 """A check's inputs are the files its command reads (`job_reads`): a failed run is superseded by a pass
-after a fix to one; a doc beside its script is none unless named or tested; declared --inputs replace
-the script's siblings, so they narrow what it reads as well as widen it."""
+after a fix to one; a write-up beside a script it names is none unless named or tested, while a folder
+it enters (`cd X`, `--cwd X`) is read whole; declared --inputs replace the entered folders and the
+script's siblings, so they narrow what it reads as well as widen it."""
 
 from __future__ import annotations
 
@@ -75,18 +76,24 @@ class FixedInput(Reads):
     def test_a1_a_failed_check_is_superseded_after_a_fix_under_a_folder_its_command_names(self) -> None:
         self.assertIn("A1  met", self.fixed("python3 tests/docs/run_e2e.py site/docs"))
 
+    def test_a1_a_failed_check_is_superseded_after_a_fix_under_a_folder_its_command_enters(self) -> None:
+        """Review F1: `cd X &&` reads X whole, as a named folder."""
+        self.assertIn("A1  met", self.fixed("cd site/docs && python3 ../../tests/docs/run_e2e.py ."))
+
 
 class WriteUp(Reads):
     """A3, Detent msg-755: a write-up beside the script its jobs ran, citing them, is no input of
-    theirs unless their command names it or a tested_docs glob matches it."""
+    theirs unless their command names it or a tested_docs glob matches it. A folder the command
+    enters, `cd X &&` or `--cwd X` (review F1), is read whole: there --inputs are the remedy."""
 
-    def ran(self, cmd: str) -> tuple[str, Path]:
-        """A passed job of quest b running CMD, tagged for A1; and b's worktree."""
+    def ran(self, *cmd: str) -> tuple[str, Path]:
+        """A passed job of quest b submitted with CMD (its options, `--`, its command), tagged for
+        A1; and b's worktree."""
         self.commit(self.home, {"docs/perf/repeat.py": "import sys\nsys.exit(0)\n"})
         wt = self.started("b", files="docs/perf/**")
         self.criterion("b", "- A1 the repeat holds: a measurement")
         self.commit(wt, {"docs/perf/probe.txt": "1\n"})
-        jid = self.submit(wt, "--quest", "b", "--for", "A1", "--", cmd)
+        jid = self.submit(wt, "--quest", "b", "--for", "A1", *(cmd if "--" in cmd else ("--", *cmd)))
         self.ok(self.home, "wait", jid, "--timeout", "60")
         self.assertEqual(self.job(jid)["state"], "done")
         return jid, wt
@@ -111,6 +118,26 @@ class WriteUp(Reads):
         self.assertFalse(self.met("b"))
         self.assertFalse(self.reused(jid))
 
+    def written(self, *cmd: str) -> bool:
+        """Whether quest b's job submitted with CMD keeps A1 met after a write-up beside its script."""
+        jid, wt = self.ran(*cmd)
+        self.commit(wt, {"docs/perf/repeat.md": f"Measured by {jid}.\n"})
+        met = self.met("b")
+        self.assertEqual(self.reused(jid), met)
+        return met
+
+    def test_f1_a_write_up_in_a_folder_the_command_cds_into_is_its_input(self) -> None:
+        self.assertFalse(self.written("cd docs/perf && python3 repeat.py"))
+
+    def test_f1_a_write_up_in_the_job_s_cwd_is_its_input(self) -> None:
+        self.assertFalse(self.written("--cwd", "docs/perf", "--", "python3 repeat.py"))
+
+    def test_f1_inputs_narrow_a_folder_the_command_cds_into(self) -> None:
+        self.assertTrue(self.written("--inputs", "docs/perf/*.py", "--", "cd docs/perf && python3 repeat.py"))
+
+    def test_f1_inputs_narrow_the_job_s_cwd(self) -> None:
+        self.assertTrue(self.written("--cwd", "docs/perf", "--inputs", "docs/perf/*.py", "--", "python3 repeat.py"))
+
     def test_a3_a_write_up_a_tested_docs_glob_matches_is_its_input(self) -> None:
         self.ok(self.home, "config", "tested_docs=docs/perf/*.md")
         jid, wt = self.ran("python3 docs/perf/repeat.py")
@@ -124,6 +151,8 @@ class NarrowInputs(Reads):
     names and the build files, not its script's whole folder, so a merge from main that changes only
     other tests carries its pass."""
 
+    CMD = "python3 tests/run.py test_x"
+
     def setUp(self) -> None:
         super().setUp()
         files = {"tests/run.py": "import sys\nsys.exit(0)\n", "tests/test_x.py": "X = 1\n"}
@@ -131,7 +160,7 @@ class NarrowInputs(Reads):
         self.b = self.started("b", files="lib/**")
         self.criterion("b", "- A1 test_x passes: a regression test")
         self.commit(self.b, {"lib/util.py": "U = 2\n"})
-        cmd = ("--inputs", "scripts/**", "--", "python3 tests/run.py test_x")
+        cmd = ("--inputs", "scripts/**", "--", self.CMD)
         self.probe = self.submit(self.b, "--quest", "b", "--for", "A1", *cmd)
         self.ok(self.home, "wait", self.probe, "--timeout", "60")
         self.assertEqual(self.job(self.probe)["state"], "done")
@@ -154,6 +183,12 @@ class NarrowInputs(Reads):
         self.main_moves({"scripts/lib.py": "L = 2\n"})
         self.assertFalse(self.met("b"))
         self.assertFalse(self.reused(self.probe))
+
+
+class QuotedInputs(NarrowInputs):
+    """Review F2: the test a command runs is read however its id is quoted."""
+
+    CMD = "python3 tests/run.py -j 4 'test_x test_z'"
 
 
 class ReadSet(unittest.TestCase):
@@ -185,3 +220,27 @@ class ReadSet(unittest.TestCase):
             self.assertTrue(declared(path), path)
         self.assertTrue(whole("tests/test_y.py"))
         self.assertFalse(declared("tests/test_y.py"))
+
+    def test_f1_a_folder_the_command_enters_is_read_whole_unless_it_declares_inputs(self) -> None:
+        job_reads = campaign_module().job_reads
+        for spec in ({"cmd": "cd docs/perf && python3 repeat.py"}, {"cmd": "python3 repeat.py", "cwd": "docs/perf"}):
+            self.assertTrue(job_reads(spec)("docs/perf/repeat.md"), spec)
+            self.assertTrue(job_reads(spec)("docs/perf/lib/notes.rst"), spec)
+            declared = job_reads({**spec, "inputs": ["docs/perf/*.py"]})
+            self.assertFalse(declared("docs/perf/repeat.md"), spec)
+            self.assertTrue(declared("docs/perf/repeat.py"), spec)
+        self.assertTrue(job_reads({"cmd": "npm run build", "cwd": "site"})("site/src/content/docs/quickstart.md"))
+        self.assertTrue(job_reads({"cmd": "bash -c 'cd site && npm ci'"})("site/index.md"))
+
+    def test_f2_a_test_module_is_read_however_its_id_is_spelled(self) -> None:
+        job_reads = campaign_module().job_reads
+        for cmd, cwd in (
+            ("python3 tests/run.py -j 4 'test_x test_y'", ""),
+            ('python3 tests/run.py -k "a b" test_x', ""),
+            ("bash -c 'python3 tests/run.py test_x'", ""),
+            ("python3 -m unittest test_x", "tests"),
+            ("python3 -m pytest -q test_x", "tests"),
+        ):
+            reads = job_reads({"cmd": cmd, "cwd": cwd, "inputs": ["scripts/**"]})
+            self.assertTrue(reads("tests/test_x.py"), cmd)
+            self.assertFalse(reads("tests/test_w.py"), cmd)
