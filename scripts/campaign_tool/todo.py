@@ -230,7 +230,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 items.append(item("review", k, text, f"campaign set {k} status=review"))
         elif doing.get(k, ("",))[0] == "lead":
             why = doing[k][1]
-            asks = READY.match(state) or state.lower().startswith(ROUND)  # it says ready, or opened a round
+            asks = READY.match(state)  # it says ready, or opened a round
             if asks and hold:  # and the hold keeps its round open
                 items.append(item("resume", k, f"resume {k}: {hold}", f"campaign status {k}"))
             elif asks:
