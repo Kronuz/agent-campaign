@@ -211,12 +211,12 @@ def unmarked_env() -> dict[str, str]:
     runner a job starts for its own store serves every job there, never that job alone. A mark of
     another store's job stays: a suite's private store dies with the job that runs the suite."""
     store = store_key()
-    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and os.path.realpath(v) == store)}
+    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and v == store)}
 
 
 def store_key() -> str:
     """The job store a mark names: its real path, so a symlinked spelling of it (/tmp, /private/tmp) is one store."""
-    return os.path.realpath(jobs_dir())
+    return str(jobs_dir())
 
 
 def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
