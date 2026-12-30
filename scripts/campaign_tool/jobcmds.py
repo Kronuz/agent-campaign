@@ -266,7 +266,7 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec["refs"] = dict(parse_ref(here, x) for x in a.ref)
     else:
         here = toplevel(repo)  # resolves HEAD and --ref; the job records the main worktree, which outlives it
-        top = lasting(here)
+        top = here
         invoking = here
         if git_ok(cwd, "rev-parse", "--git-dir") and git(
             cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"
