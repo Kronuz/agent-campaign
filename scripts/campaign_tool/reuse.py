@@ -414,7 +414,7 @@ def other_build(spec: Json, twin: Json) -> bool:
     came from other outputs, whatever files it read (a suite `job rerun` moves to new code with its
     build; a read set lists the checkout's files, not a build directory's)."""
     found = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
-    if outside_only(spec) != outside_only(twin["spec"]):
+    if outside_only(spec) != outside_only(twin["spec"]) and not twin:
         return True
     return any(b["id"] not in twin["spec"].get("after", []) for b in guards(spec, found))
 
