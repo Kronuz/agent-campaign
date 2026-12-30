@@ -10,7 +10,7 @@ state as `status` reads it, through the same functions, in any process, however 
 | Input | Read by | What it answers |
 |---|---|---|
 | Quest status | `state.json` | planned, active, review, blocked: which items apply at all |
-| Journal State | `state_of(journal_text(...))`, the line `status` prints as `journal:` | what the contributor asks for: a round (ready for review, waiting on jobs/CI), the lead, the owner, or nothing yet (working, fixing) |
+| Journal State | `state_of(journal_text(...))`, the line `status` prints as `journal:` | what the contributor asks for: a round (evidence round, waiting on jobs/CI, ready for review), the lead, the owner, or nothing yet (working, fixing) |
 | Named waiters | `waiters` (campaign.py) | the job ids (full `YYMMDD-HHMMSS-hex6`, or `HHMMSS-hex6`) and CI run ids (`CI run N`, `run N`) the State names, of any quest, task or campaign, and CI at the head when it names CI with no run id: live while queued or running. A named job stands for its key: its reruns (jobs with its `key`) are its later attempts |
 | Own jobs | the job store, by `--quest`/`--task` tag | waiters only of a State that waits on jobs or CI and names none, beside CI at the head |
 | CI at the head | `ci_waiting`, `head_ci`, `ci_stuck` (ci.py) | a run queued or running at the head, listed or not (`unlisted_ci`); one queued past `QUEUE_LIMIT` is the lead's |

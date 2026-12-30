@@ -24,8 +24,8 @@ Tag each job with the criteria it proves: `campaign verify <ID> --for A1`, `camp
 at a mutant, revert or the base (passes when it fails there). An [artifact], [decision] or [manual] criterion gets its journal row (a `path`, a PLAN.md id,
 who checked what). Sanitizers, platforms and `ci:` checks are CI's. Evidence survives journal
 commits and merges from main; run each job once. A round: commit the code, commit State
-"ready for review", submit its evidence, then commit State "waiting on jobs <ids>". Done means `campaign
-brief` shows every criterion met (paste its Evidence table into the journal) and the Result says
+"evidence round at <sha>", submit its evidence, then commit State "waiting on jobs <ids>". Done
+means `campaign brief` shows every criterion met (paste its Evidence table into the journal) and the Result says
 what changed with its numbers and the docs it wrote; commit the journal before your final message.
 Economy: batch independent commands, read files by range, and keep the journal's live part under
 about 150 lines (`campaign journal <ID> --trim`). Jobs ending within 40 minutes: `campaign wait <ids>`

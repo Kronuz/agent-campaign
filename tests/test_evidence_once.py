@@ -126,7 +126,7 @@ class Hold(CampaignCase):
 
     def refused(self, state: str, wt: Path) -> str:
         """What the hold says to a State that ends no round, committed at WT's head."""
-        return f"the journal State is {state!r}: set State ready for review at {self.code(wt)}"
+        return f"the journal State is {state!r}: set State evidence round at {self.code(wt)}"
 
     def queued(self, wt: Path, cmd: str = TEST) -> tuple[str, str]:
         """A contributor's `job submit --for` and the lead's `verify`, both queued: their job ids."""
@@ -1208,9 +1208,9 @@ class CitedInFlight(CampaignCase):
 
 class RoundOrder(CampaignCase):
     def test_every_text_gives_one_round_order(self) -> None:
-        """Commit the code, State ready for review, submit the round, then State waiting on jobs."""
+        """Commit the code, State evidence round at <sha>, submit the round, then State waiting on jobs."""
         order = re.compile(
-            r"commit (?:it|the code), commit State .?ready for review.?, submit (?:its evidence|the round), "
+            r"commit (?:it|the code), commit State .?evidence round at <sha>.?, submit (?:its evidence|the round), "
             r"then (?:set|commit) State .?waiting on jobs"
         )
         skill = Path(__file__).resolve().parent.parent

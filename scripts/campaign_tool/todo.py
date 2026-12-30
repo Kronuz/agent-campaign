@@ -33,6 +33,7 @@ from .campaign import (
 from .ci import forget_ci
 from .core import FLIGHT, CampaignError, Json, atomic_write, git, plural, section, stamp_time
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
+from .evidence import READY as ROUND  # the State that opens a round; READY is the to-do's own
 from .jobs import quest_jobs
 from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
@@ -85,10 +86,11 @@ def first_command(gaps: list[str], fallback: str) -> str:
 
 
 def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
-    """Whether quest K's round exists at its head: State ready for review (or waiting on jobs) set at
-    the head, and a job tagged for it, or a gate check of it, submitted since that State; a reused job
-    was submitted before, so it does not count. In one repository "since" is by ancestry (the job ran
-    at code that holds the State's commit), across two by time. Only then is it worth a review."""
+    """Whether quest K's round exists at its head: a State that queues it (`ready`: evidence round,
+    waiting on jobs or ready for review) set at the head, and a job tagged for it, or a gate check of
+    it, submitted since that State; a reused job was submitted before, so it does not count. In one
+    repository "since" is by ancestry (the job ran at code that holds the State's commit), across two
+    by time. Only then is it worth a review."""
     repo = c.repo(p)
     _, states, found = journal_states(c, p, k, p["branch"])
     if not set_at_head(states, found) or not ready(states[0][1]):
@@ -228,9 +230,10 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
                 items.append(item("review", k, text, f"campaign set {k} status=review"))
         elif doing.get(k, ("",))[0] == "lead":
             why = doing[k][1]
-            if READY.match(state) and hold:  # it says ready, and the hold keeps its round open
+            asks = READY.match(state) or state.lower().startswith(ROUND)  # it says ready, or opened a round
+            if asks and hold:  # and the hold keeps its round open
                 items.append(item("resume", k, f"resume {k}: {hold}", f"campaign status {k}"))
-            elif READY.match(state):
+            elif asks:
                 items.append(
                     item(
                         "finish",
