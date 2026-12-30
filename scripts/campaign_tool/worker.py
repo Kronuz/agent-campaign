@@ -890,8 +890,6 @@ def plan(
         by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
         if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
             continue  # a drain would wait past its due (a full batch's yield: past YIELD_SECONDS more)
-        if (weight or is_heavy) and not mine(j) and backfill and not measured(j):
-            continue  # backfill takes only work whose length runs have measured
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
         if is_late and not is_heavy and late >= max(1, slots // 2):
