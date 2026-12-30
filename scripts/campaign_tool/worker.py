@@ -823,7 +823,7 @@ def plan(
     # While that work overruns its expectation, short of its --minutes, backfill may end DRAIN_SLACK past now
     # instead of by its end: never on a backfill's own overrun, so backfill can't chain past it
     opened = float(turn.get("opened") or now)
-    fell_due = min([now, *(min(due_at(j), max(opened, became_ready(j))) for j in ready_drains if j["id"] in overdue)])
+    fell_due = min([opened, *(due_at(j) for j in ready_drains if j["id"] in overdue)])
     waited_on = [r for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
     overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
     slack = drain_slack if overruns else 0.0
