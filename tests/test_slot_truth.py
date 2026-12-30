@@ -387,6 +387,34 @@ class Truth(CampaignCase):
         self.assertIn("a --build that builds build-make whole", r.text)
         self.assertNotIn("--after a new build", r.text)
 
+    def test_r3_a_build_a_doc_apart_is_of_the_chain(self) -> None:
+        """Design R3-1: a job naming no directory runs --after a build B at code a doc apart from its own,
+        as reuse gives it after a docs commit. B is of its chain (`jobs.guards`, by `at_code`) as a build
+        at its exact code is: it runs on B's outputs, and after a write at other code submit and claim
+        refuse it. B building no directory (the whole slot), then B building `build`."""
+        docs = self.commit(self.home, {"README.md": "app, documented\n"}, "docs only")
+        at, other = self.c3[:12], self.c2[:12]
+        b = self.passed(self.run_in(self.c3, "true the build"))
+        self.passed(self.run_in(docs, "true the reader", "--after", b))
+        k = self.passed(self.run_in(self.c2, "true at other code"))
+        moved = f"slot moved: built at {at} by {b}; {k} at {other} ran since"
+        r = self.try_in(docs, "true the next reader", "--after", b)
+        self.assertIn(moved, r.text)
+        self.assertIn("not queued", r.text)
+        claimed = self.job(self.run_in(docs, "true the next reader, claimed", "--after", b))
+        self.assertEqual((claimed["state"], claimed["exit"]), ("failed", 125), claimed)
+        self.assertIn(moved, claimed["note"])
+        b = self.built(self.c3)
+        self.passed(self.run_in(docs, "true the reader of build", "--after", b))
+        k = self.built(self.c2)
+        moved = f"slot moved: built at {at} by {b}; {k} at {other} ran since"
+        r = self.try_in(docs, "true the next reader of build", "--after", b)
+        self.assertIn(moved, r.text)
+        self.assertIn("not queued", r.text)
+        claimed = self.job(self.run_in(docs, "true the next reader of build, claimed", "--after", b))
+        self.assertEqual((claimed["state"], claimed["exit"]), ("failed", 125), claimed)
+        self.assertIn(moved, claimed["note"])
+
     def test_a4_a_read_twin_that_declared_outside_inputs_stands_for_no_job_on_the_slot(self) -> None:
         """CI at 9597ed9 (Linux, where strace records a run's reads): J, which declared its inputs
         outside the slot, has a complete read set, so it is the read twin of the same command without

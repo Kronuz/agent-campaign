@@ -126,7 +126,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   is one of three kinds:
   - `JOB CODE`: a job that may write every directory. The runner writes it before the job runs; at the
     job's end it is replaced, so one left is a running job, a runner that died, or a slot stamped
-    before directories. Every reader at other code refuses; a build of D at the reader's code clears it.
+    before directories. It leaves no directory complete, so it moves every named directory D at any
+    code (and the whole slot of a job naming none, at other code): every reader of D refuses it, and a
+    complete build of D by the reader's chain (at its code, when it has none for D) clears it.
   - `JOB CODE<TAB>writes=D,... reads=D,...`: a finished job. At its end (any exit, still under the
     slot's lock) the runner walks each build directory at the slot's root, digesting every entry's
     path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime), and
@@ -146,8 +148,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     (`NAME.digests`); at the next job's start, each directory whose digest moved since, removed ones
     included, gets this line, as does a directory changed by a job without a line of its own (refused,
     or its prepare failed). Every reader of it, at any code, refuses (a named reader of a removed one
-    as gone) and prints the remedy: a build of D at the reader's code, which clears it. A chain naming
-    no directory refuses it too ("slot moved"); a new run of the build that chain follows clears it.
+    as gone) and prints the remedy: a complete build of D by the reader's chain (at its code, when it
+    has none for D), which clears it. A chain naming no directory refuses it too ("slot moved"); a new
+    run of the build that chain follows clears it.
     A write between jobs behind what the walk cannot read gets no line: no job, so no prediction.
   - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
     job runs on (`guards`); the stamp holds what the job wrote where the walk sees.
@@ -250,10 +253,13 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     code reruns its passed slot builds there; it drops a build that failed and keeps one still running
     at its old code, so after a failed or running build use `job rerun B S`. A job with other
     `--ref`s than its build is other code.
-  - A passed job that ran `--after` a job B in its slot is a result only if no job at other code than
-    B wrote a directory it names between them, its own prerequisites aside (`raced`: by the stamp
-    while it holds both lines, else by start and end times; B pruned from the store leaves it
-    unknown): a raced job is never reused, never evidence, and stays in the store. Within one
+  - A passed job that ran `--after` a job B in its slot (B at any code) is a result only if nothing
+    moved a directory it runs on between B and its start, its own prerequisites aside (`raced`). While
+    the stamp holds both lines, the movers are the stamp's, by "Who may run on D": a writer at other
+    code, one that left D incomplete, or one outside the job's chain for D. Else the start and end
+    times answer, of the jobs that may write such a directory: a writer at other code moves it (code
+    differing only in docs is the job's own). B pruned from the store leaves it unknown. A raced job
+    is never reused, never evidence, and stays in the store. Within one
     priority, the worker tries first the same-code dependents of the latest build of each directory
     in a slot; priority and aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30

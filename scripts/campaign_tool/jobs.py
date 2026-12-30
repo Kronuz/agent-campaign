@@ -622,10 +622,10 @@ def slot_builds(spec: Json, jobs: dict[str, Json]) -> list[Json]:
 
 
 def guards(spec: Json, jobs: dict[str, Json]) -> list[Json]:
-    """The builds whose outputs SPEC runs on: those at its own code that write a build directory it
-    names (`shares`). A build at other code (a gate a mutant is ordered after), or of directories it
-    does not name, only orders it."""
-    return [b for b in slot_builds(spec, jobs) if slot_code(b["spec"]) == slot_code(spec) and shares(b["spec"], spec)]
+    """The builds whose outputs SPEC runs on, its chain: those that write a build directory it names
+    (`shares`) at its code (`at_code`). A build at other code (a gate a mutant is ordered after), or of
+    directories it does not name, only orders it."""
+    return [b for b in slot_builds(spec, jobs) if shares(b["spec"], spec) and at_code(spec, b["spec"])]
 
 
 ALL = "*"  # the build directories of a job that may write any
@@ -951,7 +951,8 @@ def outside_only(spec: Json) -> bool:
 
 
 def chain(spec: Json) -> list[Json]:
-    """The builds job SPEC runs on: those it runs --after in its slot at its code (`guards`)."""
+    """Job SPEC's chain, the builds it runs on: those it runs --after in its slot at its code (`guards`).
+    The one chain: claim, submit and rerun (`runs_on`, `holds`, `chained`) and the worker's order read it."""
     return guards(spec, {x: j for x in spec.get("after", []) if (j := job_of(x)) is not None})
 
 
@@ -994,7 +995,7 @@ def bearing(lines: list[Line], job: Json) -> list[tuple[str, str]]:
     before, after = lines[:mine], spec.get("after", [])
     found: list[Line] = []
     for d in reads:
-        if d == ALL:  # since each build it runs --after
+        if d == ALL:  # since each job it runs --after, at any code: the anchors `reuse.slot_races` reads
             since = [
                 max(i for i, x in enumerate(before) if x.job == b) for b in after if any(x.job == b for x in before)
             ]
@@ -1115,27 +1116,26 @@ def docs_apart(spec: Json, other: Json) -> bool:
     return True
 
 
+def at_code(spec: Json, other: Json) -> bool:
+    """Whether job OTHER is at job SPEC's code: its `slot_code`, or one differing only in docs
+    (`docs_apart`). The one code compare: a job's chain (`guards`) and its stamp (`same_code`) ask it."""
+    return slot_code(other) == slot_code(spec) or docs_apart(spec, other)
+
+
 def same_code(spec: Json, job: str, code: str) -> bool:
-    """Whether a stamp line of JOB at CODE is at SPEC's code: its `slot_code`, or one differing only in
-    docs (`docs_apart`). A patched tree (DIRTY) is no job's code."""
+    """Whether a stamp line of JOB at CODE is at SPEC's code: CODE is its `slot_code`, or JOB is at its
+    code (`at_code`). A patched tree (DIRTY) is no job's code."""
     if code == slot_code(spec):
         return True
     other = None if DIRTY in code else job_of(job)
-    return other is not None and docs_apart(spec, other["spec"])
+    return other is not None and at_code(spec, other["spec"])
 
 
 def chained(spec: Json, d: str) -> frozenset[str] | None:
-    """Job SPEC's chain for build directory D: the jobs it runs --after in its slot, at its code
-    (`same_code`), that may write D. None when it has none: it names no build of D, so any job's
-    complete build of D at its code is its to run on."""
-    slot, found = slot_of(spec), set()
-    for x in spec.get("after", []):
-        j = job_of(x)
-        if j is None or slot_of(j["spec"]) != slot or not touches(job_dirs(j["spec"]).writes, {d}):
-            continue
-        if same_code(spec, x, slot_code(j["spec"])):
-            found.add(x)
-    return frozenset(found) or None
+    """Job SPEC's chain for build directory D: the builds of its chain (`chain`) that may write D. None
+    when it has none: it names no build of D, so any job's complete build of D at its code is its to
+    run on."""
+    return frozenset(b["id"] for b in chain(spec) if touches(job_dirs(b["spec"]).writes, {d})) or None
 
 
 def moves(spec: Json, x: Line, d: str, mine: Collection[str] | None) -> bool:

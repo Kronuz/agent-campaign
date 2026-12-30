@@ -64,6 +64,7 @@ from .jobs import (
     Line,
     Verdict,
     all_jobs,
+    at_code,
     attempt_dir,
     awaited,
     build_dir,
@@ -71,7 +72,6 @@ from .jobs import (
     campaign_env,
     causes,
     claim,
-    docs_apart,
     fails_without_miss,
     fails_without_shown,
     finish,
@@ -749,7 +749,7 @@ def unqueued(spec: Json) -> str:
         may = frozenset(d for d in dirs if touches(slot_dirs(j["spec"]).writes, {d}))
         return bool(may) and not refusal(spec, [*lines, Line(j["id"], code, may, frozenset(), may)])
 
-    mine = [j for j in pending if slot_code(j["spec"]) == code]
+    mine = [j for j in pending if at_code(spec, j["spec"])]
     if not any(v.tool == MAKE for v in found) and any(j["id"] in after or builds(j) for j in mine):
         return ""
     return refused(spec, found, SUBMIT)
@@ -768,7 +768,7 @@ def refused_again(job: Json, spec: Json, rerun: Mapping[str, Json]) -> str:
         b = rerun.get(x)
         if b is None and (j := job_of(x)) is not None and j["state"].get("state") in ("queued", "running"):
             b = j["spec"]
-        if b is not None and slot_of(b) == slot and (slot_code(b) == slot_code(spec) or docs_apart(spec, b)):
+        if b is not None and slot_of(b) == slot and at_code(spec, b):
             rebuilt |= slot_dirs(b).builds
     return refused(spec, [v for v in refusal(spec, stamp_lines(slot), rebuilt) if v.d != ALL], AGAIN, job["id"])
 
