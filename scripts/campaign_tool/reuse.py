@@ -120,6 +120,8 @@ def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool
     parts = path.split("/")
     if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
+    if parts[0] == ".scratch":
+        return True
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
     return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
