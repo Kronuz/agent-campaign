@@ -218,7 +218,6 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
         above = [path[:i] for i, c in enumerate(path) if c == "/"]  # its folders, below the root
         return (
             names_path(cmd, cwd, path)
-            or not named.isdisjoint([*above, path])
             or (not beside.isdisjoint(above) and not _reuse.write_up(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
