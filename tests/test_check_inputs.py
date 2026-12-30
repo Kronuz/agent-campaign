@@ -197,12 +197,6 @@ class QuotedInputs(NarrowInputs):
     CMD = "python3 tests/run.py -j 4 'test_x test_z'"
 
 
-class VariableScript(NarrowInputs):
-    """A script named through a variable is named: the word's path after the variable is its own."""
-
-    CMD = 'python3 "$JOB_SRC/tests/run.py" test_x'
-
-
 class Entered(Reads):
     """A passed job of quest b whose command (CMD, with INPUTS) enters harness/, and merges from main
     that change one file there."""
@@ -253,6 +247,25 @@ class HashWord(EnteredInputs):
     """A `#` inside a word starts no comment: the `cd` after it is still entered."""
 
     CMD = "echo a#b; cd harness && sh run.sh"
+
+
+class VariableFolder(EnteredInputs):
+    """A folder entered through a variable is entered: the path after the variable is its own."""
+
+    CMD = 'cd "$JOB_SRC/harness" && sh run.sh'
+
+
+class DefaultWord(Entered):
+    """A path glued inside a word that `walk` does not split is named by the command's text, the
+    floor: that file alone."""
+
+    CMD = 'sh "${RUN:-harness/run.sh}"'
+
+    def test_a_merge_that_changes_a_path_glued_inside_a_word_reruns_it(self) -> None:
+        self.assertFalse(self.carried("harness/run.sh"))
+
+    def test_a_merge_that_changes_only_a_file_beside_it_carries_it(self) -> None:
+        self.assertTrue(self.carried("harness/notes.txt"))
 
 
 class ParentFolder(Entered):
@@ -350,8 +363,22 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     ('cd "my dir" && sh run.sh', "", SRC, "my dir/run.sh", True),
     ("sh -c 'harness/p.sh --bin $HOME/bin/x'", "", SRC, "harness/other.sh", False),  # a quoted script is no name
     ("node --script=website/lib/b.js", "", [], "website/lib/b.js", True),
-    ("python3 tests/x.py", "", SRC, "x.py", False),  # a path is named whole, never by a part of its text
-    ("cat a/b.txt.gz", "", SRC, "a/b.txt", False),
+    # the floor: a path the command's text holds, whole or as written from a folder it may be in, is
+    # named wherever it stands in a word; that file alone, no folder and nothing beside it
+    ('sh "${RUN:-harness/run.sh}"', "", SRC, "harness/run.sh", True),
+    ("sh ${RUN:=harness/run.sh}", "", SRC, "harness/run.sh", True),
+    ("sh ${RUN-harness/run.sh}", "", SRC, "harness/run.sh", True),
+    ('sh "${T:-../tools/x.sh}"', "harness", SRC, "tools/x.sh", True),
+    ('cd harness && sh "${RUN:-run.sh}"', "", SRC, "harness/run.sh", True),
+    ("python3 -c \"x.run(['harness/a.py', 'harness/b.py'])\"", "", SRC, "harness/a.py", True),
+    ("python3 -c \"x.run(['harness/a.py', 'harness/b.py'])\"", "", SRC, "harness/b.py", True),
+    ("curl http://localhost:8000/harness/v.txt", "", SRC, "harness/v.txt", True),
+    ('cat "docs/run (1).sh"', "", SRC, "docs/run (1).sh", True),
+    ("cat 'docs/Q&A notes.md'", "", SRC, "docs/Q&A notes.md", True),
+    ('sh "${RUN:-harness/run.sh}"', "", [], "harness/other.sh", False),
+    ("sh ${RUN:-harness}", "", SRC, "harness/run.sh", False),
+    ("python3 tests/x.py", "", SRC, "x.py", True),  # a part of a path's text is a path the text holds
+    ("cat a/b.txt.gz", "", SRC, "a/b.txt", True),
     # a `cd` that does not start its command may be an argument: its target is named and entered
     ("echo cd x", "", SRC, "x/a.txt", True),
     ("echo cd x && sh run.sh", "", SRC, "x/run.sh", True),
@@ -412,7 +439,7 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
 
 class Folders(unittest.TestCase):
     """Each word of a command resolves against the root, its --cwd and every folder it enters: a
-    union that over-reads and never under-reads."""
+    union that over-reads and never under-reads. Under it, the floor: a path the text holds."""
 
     def test_a_word_resolves_against_every_folder_the_command_enters(self) -> None:
         job_reads = campaign_module().job_reads
@@ -421,14 +448,16 @@ class Folders(unittest.TestCase):
                 self.assertEqual(job_reads({"cmd": cmd, "cwd": cwd, "inputs": inputs})(path), read)
 
     def test_a_path_is_named_by_a_word_from_a_folder_the_command_enters(self) -> None:
-        """`names_path`, which `evidence.mutant_moved` asks too: `walk` and the module ids, no more."""
+        """`names_path`, which `evidence.mutant_moved` asks too: `walk`, the text and the module ids."""
         names_path = campaign_module().names_path
         self.assertTrue(names_path("cd harness && (cd sub && make) && sh run.sh", "", "harness/run.sh"))
         self.assertTrue(names_path("cd docs && cat x,page.md", "", "docs/page.md"))
         self.assertTrue(names_path("python3 $JOB_SRC/tests/x.py", "", "tests/x.py"))
         self.assertTrue(names_path(NESTED, "", "other/notes.md"), "past FOLDERS, everything")
         self.assertFalse(names_path("cd harness && sh run.sh", "", "harness/other.sh"))
-        self.assertFalse(names_path("python3 tests/x.py", "", "s/x.py"), "a part of a path's text")
+        self.assertTrue(names_path('sh "${RUN:-harness/run.sh}"', "", "harness/run.sh"), "the floor: its text")
+        self.assertTrue(names_path('sh "${T:-../tools/x.sh}"', "harness", "tools/x.sh"), "as written from --cwd")
+        self.assertFalse(names_path('sh "${RUN:-harness/run.sh}"', "", "harness/other.sh"), "that file alone")
 
 
 class ReadSet(unittest.TestCase):
