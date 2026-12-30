@@ -197,6 +197,58 @@ class DrainBackfill(unittest.TestCase):
         got = self.started([self.ran("mid", 300), self.ran("quick", 15), backfill, self.drain(NOW - 1700), quick])
         self.assertNotIn(quick["id"], got)
 
+    def test_work_started_in_an_open_turn_is_waited_on(self) -> None:
+        """A2: a drain turn opened at NOW - 3000; L started at NOW - 2500 while no drain was ready, expected
+        to take 1000 s (E = NOW - 1500), and still runs. A drain ready at NOW - 100 is due at once by the
+        turn and waits on L, which overruns E: a 15-second job starts within the slack. L started before
+        the turn opened is waited on as well."""
+        turn = {"until": NOW + 600, "for": "drain turn", "opened": NOW - 3000, "since": NOW - 3000}
+        for started in (NOW - 2500, NOW - 3500):
+            with self.subTest(started=started):
+                self.n = 0
+                light = self.running("L", started)
+                quick = self.job("light", "quick", NOW - 300)
+                jobs = [self.ran("L", 1000), self.ran("quick", 15), light, self.drain(NOW - 100), quick]
+                start, _, _ = self.module.plan(jobs, NOW, dict(turn))
+                self.assertIn(quick["id"], [j["id"] for j in start])
+
+    def test_backfill_keeps_the_queues_priority(self) -> None:
+        """A3: one light slot free before E, a priority-2 landing check measured at 300 s and a deferred
+        priority -1 job measured at 100 s, both ending by E: the landing check starts, as queue_order puts
+        gate checks and landings above deferred work."""
+        lights = [self.running("suite", NOW - 600), *(self.running(f"o{k}", NOW - 60) for k in range(6))]
+        history = [self.ran("suite", 1600), *(self.ran(f"o{k}", 1200) for k in range(6))]
+        land = self.job("light", "land", NOW - 300)
+        land["spec"]["priority"] = 2
+        late = self.job("light", "late", NOW - 300)
+        late["spec"]["priority"] = -1
+        history += [self.ran("land", 300), self.ran("late", 100)]
+        got = self.started([*history, *lights, self.drain(), land, late])
+        self.assertIn(land["id"], got)
+        self.assertNotIn(late["id"], got)
+
+    def test_backfill_keeps_a_slots_guarded_dependent_first(self) -> None:
+        """A3: test_slot_stamp's msg-325 chain beside a due drain that waits on a running suite: b1 built
+        `build` at C, d1 (ctest on it, measured 300 s) is its guarded dependent, and o (ninja -C build at
+        X, measured 100 s) would rewrite it. d1 takes slot s first, as queue_order ties it; o waits."""
+
+        def j(jid: str, cmd: str, commit: str, state: str, **st: Any) -> Any:
+            spec: dict[str, Any] = {"slot": "s", "cmd": cmd, "commit": commit, "repo": "", "cwd": "", "level": "light"}
+            spec.update(after=st.pop("after", []), minutes=30, submitted=NOW - 400, campaign="c", priority=1)
+            return {"id": jid, "spec": spec, "state": {"state": state, **st}}
+
+        chain = [
+            j("b1", "ninja -C build", "C", "done", started=NOW - 900, ended=NOW - 800),
+            j("d1", "ctest --test-dir build", "C", "queued", after=["b1"]),
+            j("o", "ninja -C build", "X", "queued"),
+            j("h1", "ctest --test-dir build", "Z", "done", started=NOW - DAY, ended=NOW - DAY + 300),
+        ]
+        chain[3]["spec"]["slot"] = "t"
+        self.assertEqual(self.module.slot_dependents(chain), {"d1"})
+        got = self.started([self.ran("suite", 1600), self.running("suite", NOW - 600), self.drain(), *chain])
+        self.assertIn("d1", got)
+        self.assertNotIn("o", got)
+
     def test_the_drain_takes_its_hold_within_the_slack(self) -> None:
         """A2, tick by tick (30 s), each job running its measured length except where it overruns, the drain
         due at NOW - 300 and the suite it waits on expected to end at NOW + 1000 (E): backfill before E ends

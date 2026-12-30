@@ -16,7 +16,7 @@ import statistics
 import sys
 import time
 from collections import ChainMap, Counter
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -137,12 +137,16 @@ AGED_PRIORITY = 1.5
 
 
 def queue_order(
-    queued: list[Json], aged: set[str], holds: Counter[str] | None = None, first: Collection[str] = ()
+    queued: list[Json],
+    aged: set[str],
+    holds: Counter[str] | None = None,
+    first: Collection[str] = (),
+    length: Callable[[Json], float] | None = None,
 ) -> list[Json]:
     """The order the worker tries queued jobs in: priority, the AGED at 0 or above raised to AGED_PRIORITY;
     the campaign holding fewer light slots; the aged in submit order before the rest; then FIRST (a slot's
-    guarded dependents, `slot_dependents`); then shortest first; ties in submit order, since a job's id
-    holds only its second and a random suffix."""
+    guarded dependents, `slot_dependents`); then shortest first, by LENGTH when given, else by --minutes;
+    ties in submit order, since a job's id holds only its second and a random suffix."""
     held: Counter[str] = holds if holds is not None else Counter()
 
     def key(j: Json) -> tuple[Any, ...]:
@@ -151,9 +155,9 @@ def queue_order(
         aging = j["id"] in aged
         if aging and priority >= 0:
             priority = max(priority, AGED_PRIORITY)
-        minutes = 0 if aging else int(spec.get("minutes", 0) or 0)
+        size = 0.0 if aging else length(j) if length else float(int(spec.get("minutes", 0) or 0))
         mine = j.get("job", j)["id"] in first
-        return (-priority, held[camp(j)], not aging, not mine, minutes, float(spec.get("submitted") or 0))
+        return (-priority, held[camp(j)], not aging, not mine, size, float(spec.get("submitted") or 0))
 
     return sorted(queued, key=lambda j: (*key(j), j["id"]))
 
@@ -634,10 +638,11 @@ def plan(
     (`free_since`) goes ahead of it whatever its length; work ready after R starts only if expected to end
     by max(D, E), E the expected end of the work running. From D no light job that has not started goes
     ahead of a due drain; while it waits on running light work, queued work whose length runs have
-    measured and that is expected to end by E starts beside it as backfill, shortest first, within the
-    free light slots and the fair share. Once the light work running since before D (or its turn opened)
-    overruns E, backfill is work expected to end within DRAIN_SLACK of now. Work no run has measured
-    never backfills. The two ceilings:
+    measured and that is expected to end by E starts beside it as backfill, in the queue's order with its
+    expectation for its --minutes (shortest first), within the free light slots and the fair share. Once
+    the light work running since before the drain fell due (at D, or when a window made it due) overruns
+    E, backfill is work expected to end within DRAIN_SLACK of now. Work no run has measured never
+    backfills. The two ceilings:
     - a due drain waits at most for the work running at D to end, plus DRAIN_SLACK for backfill started
       while that work overran E, plus what a backfill overruns its own expectation by, after the due
       drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
@@ -787,7 +792,6 @@ def plan(
     # submit order, and one at 0 or above rises to AGED_PRIORITY, so a stream of shorter or plain
     # evidence never starves it; gate checks and landings stay above, deferred work within its own
     aged = {j["id"] for j in queued if now - float(j["spec"].get("submitted") or now) > age}
-    queued = queue_order(queued, aged, holds, first)
 
     # a draining hold blocks new light holds until the running ones end: start one only when
     # they all end soon; past its wait, only light work that ends before them fills the lull
@@ -809,12 +813,18 @@ def plan(
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
         window = True
 
-    # the work a due drain waits on is the light work running since before it fell due (or its turn opened);
-    # what started since is backfill. Once that work overruns its expectation, backfill may end DRAIN_SLACK
-    # past now instead of by its end: never on a backfill's own overrun, so backfill can't chain past it
-    fell_due = min([float(turn.get("opened") or now), *(due_at(j) for j in ready_drains if j["id"] in overdue)])
+    # the work a due drain waits on is the light work running since before it fell due: at its due, or when
+    # the window made it due (its turn's opening, or its readiness after that); what started since is backfill.
+    # Once that work overruns its expectation, backfill may end DRAIN_SLACK past now instead of by its end:
+    # never on a backfill's own overrun, so backfill can't chain past it
+    opened = float(turn.get("opened") or now)
+    fell_due = min([now, *(min(due_at(j), max(opened, became_ready(j))) for j in ready_drains if j["id"] in overdue)])
     waited_on = [ends(r) for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
     slack = drain_slack if waited_on and max(waited_on) <= now else 0.0
+    # a due drain waits on running light work: what starts beside it is backfill, measured, and shortest
+    # first by its expectation within the queue's order
+    backfill = bool(overdue) and bool(lights)
+    queued = queue_order(queued, aged, holds, first, expect if backfill else None)
 
     def ends_by(j: Json) -> float:
         """When work J started now must end: by the due of a ready drain that became ready before it, or now
@@ -833,8 +843,6 @@ def plan(
     if batch:
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
-    # a due drain waits on running light work: what starts beside it is backfill, shortest first, measured
-    backfill = bool(overdue) and bool(lights)
     # drains admitted by campaign in the turn
     since = float(turn.get("since") or turn.get("opened") or now)
     taken = Counter(
@@ -850,7 +858,7 @@ def plan(
         if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
-            return (1, expect(j) if backfill else 0.0)
+            return (1,)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
 
     # the overdue drains ready for their hold (built, or with nothing to build) and not admitted, ahead of
