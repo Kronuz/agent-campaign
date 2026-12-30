@@ -880,8 +880,6 @@ def plan(
     out_by = min((float(h["until"]) for h in outside), default=math.inf)  # the earliest deadline
     overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
     slack = drain_slack if overruns else 0.0
-    if outside:
-        free_at = max(free_at, out_by)
     # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
     # expectation within the queue's order
     backfill = bool(overdue) and (bool(lights) or bool(outside))
