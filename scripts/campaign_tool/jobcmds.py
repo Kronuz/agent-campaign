@@ -64,6 +64,7 @@ from .jobs import (
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
+from .reuse import job_with_key
 from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
 from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn, unqueued
@@ -341,12 +342,11 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec["campaign"] = ""
         with contextlib.suppress(CampaignError):
             spec["campaign"] = find_campaign(Path.cwd()).ident
-    jid = reuse(spec, force=a.force)
-    reused = bool(jid)
-    if not reused:  # only a job that would be queued is checked: an identical one is returned as it is
-        if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
+    if not a.sync and (why := unqueued(spec)):
+        twin = None if a.force else job_with_key({"refs": {}, "env": {}, "after": [], **spec})
+        if twin is None or twin["state"].get("state") not in ("queued", "running", "done"):
             die(why)
-        jid = enqueue(spec)
+    jid, reused = submit(spec, force=a.force)
     if c is not None and ids:
         tag(jid, c.ident, a.quest, ids, a.fails_without)
     print(jid)  # only the id: scripts capture it
