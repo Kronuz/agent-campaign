@@ -1128,7 +1128,7 @@ def same_code(spec: Json, job: str, code: str) -> bool:
     if code == slot_code(spec):
         return True
     other = None if DIRTY in code else job_of(job)
-    return other is not None and at_code(spec, other["spec"])
+    return other is not None and slot_code(other["spec"]) == slot_code(spec)
 
 
 def chained(spec: Json, d: str) -> frozenset[str] | None:
