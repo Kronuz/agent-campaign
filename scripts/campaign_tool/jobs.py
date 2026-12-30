@@ -114,7 +114,6 @@ def walk(cmd: str, cwd: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     for w in words(cmd):
         found = [x for t in PATH_WORD.split(w) if (x := repo_path(t, here))]
         if going and not set(w) <= set(";&|()"):
-            here = found[0] if found else here
             entered += found[:1]
         elif w not in ("cd", "pushd"):
             named += found
