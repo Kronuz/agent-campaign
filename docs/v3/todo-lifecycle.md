@@ -34,9 +34,9 @@ process: the worker and a long `wait --commits` see every job submitted since th
 | land Q | no landing gap (what `status` prints as "ready to land") | held |
 | review Q | active, has lenses, the round exists at the head (`round_at_head`) | held (State names live waiters); a hold (`iterating`) open |
 | finish Q | the lead's (`activity`), State ready, the hold closed; says `missing[0]` | held |
-| answer Q | the State waits on the lead | |
+| answer Q | the State waits on the lead | an open message to Q is newer than the journal's last commit (`lead_answer`) |
 | park Q | the State waits on the owner and nothing runs | |
-| resume Q / Q--T | the lead's: its named jobs ended, nothing moved it for `CAMPAIGN_IDLE`, CI stuck, or the hold keeps a ready State's round open | held |
+| resume Q / Q--T | the lead's: its named jobs ended, nothing moved it for `CAMPAIGN_IDLE`, CI stuck, the lead's answer to Q unread past `CAMPAIGN_IDLE`, or the hold keeps a ready State's round open | held |
 | slots | at least half the light slots idle, nothing queued, nothing draining (`drains()`), hunt rows open | |
 
 At most one of land, review, finish, answer, park, resume per quest: the first that fires, in
