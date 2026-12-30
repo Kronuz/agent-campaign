@@ -736,7 +736,7 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
         return [x for x in paths if names_path(cmd, cwd, x)]
 
     def lapsed(since: str) -> list[str]:  # the quest's code: its file set, docs and scratch it does not read aside
-        return [x for x in set_moved(repo, since, head, quest) if reads(x) or (code_to(x) and not scratch(x))]
+        return set_moved(repo, since, head, quest)
 
     if main_code(repo, commit, head, quest):
         cuts = [r["commit"] for r in spec.get("refs", {}).values() if same_repo(Path(r["repo"]), repo)]
