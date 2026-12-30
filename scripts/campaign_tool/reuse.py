@@ -122,6 +122,14 @@ def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool
     return prose(path)
 
 
+WRITE_UPS = ("*.md", "*.mdx", "*.rst")  # prose no script reads as data (.txt often is)
+
+
+def write_up(path: str) -> bool:
+    """Whether PATH is a write-up: prose (`prose`) in markup, which a script beside it never reads."""
+    return prose(path) and any(fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], g) for g in WRITE_UPS)
+
+
 def prose(path: str) -> bool:
     """Whether PATH is documentation by its name and place: DOC_PATHS outside CODE_DIRS, and no
     dependency list."""
