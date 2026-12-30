@@ -559,7 +559,7 @@ def fails_without_miss(st: Json, log: Path | None) -> str:
     if built not in (None, 0):
         return f"the mutant did not build: build failed: not a kill (exit {built}), so it shows nothing about the fix"
     if code in NO_VERDICT:
-        return f"exit {code} is no test failure (the command was refused or never ran): a miss, never a kill"
+        return f"its log shows no failed test (exit {code}) that counts: the command was refused or never ran, a miss, never a kill"
     if code == 0:
         return "the test passed without the fix: it must fail there"
     if code == 124:
