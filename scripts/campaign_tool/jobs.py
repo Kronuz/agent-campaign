@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -87,15 +88,49 @@ def script_folders(cmd: str, cwd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(x.rsplit("/", 1)[0] for x in named_paths(cmd, cwd) if "/" in x))
 
 
+ENTER = re.compile(r"(?:^|[;&|(\"'`])\s*(?:cd|pushd)\s+([^\s;&|()\"'`]+)")  # `cd X &&`: X is entered
+
+
+@functools.lru_cache(maxsize=1 << 12)
+def entered_folders(cmd: str, cwd: str) -> tuple[str, ...]:
+    """The folders below the root a command run in CWD enters: CWD (`--cwd`) and each `cd` or `pushd`
+    target, however it is spelled, it reads whole."""
+    found = [x for word in ENTER.findall(cmd) for x in named_paths(word, cwd)]
+    return tuple(dict.fromkeys([*([os.path.normpath(cwd)] if cwd and cwd != "." else []), *found]))
+
+
 DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
-SCRIPT_ARGS = re.compile(r"\.py((?:[ \t]+[^\s;|&()<>\"'`]+)*)")  # a Python script's arguments: run.py test_x
+RUNNERS = ("unittest", "pytest")  # `-m RUNNER ID...`: its arguments are module ids
+
+
+def words(cmd: str) -> list[str]:
+    """CMD's words as the shell splits them, a quoted script (`bash -c '...'`, `'test_x test_y'`)
+    split again, with `;`, `&`, `|` and parentheses words of their own; plain spaces when it does
+    not parse."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        found = list(lex)
+    except ValueError:
+        return cmd.split()
+    return [w for x in found for w in ([x] if x == cmd or not any(c.isspace() for c in x) else words(x))]
 
 
 @functools.lru_cache(maxsize=1 << 12)
 def module_ids(cmd: str) -> tuple[str, ...]:
     """The module ids a command holds, file names aside: dotted ones (`tests.test_x`,
-    `test_x.Case.test_y`), and a Python script's bare arguments (`run.py test_x`)."""
-    bare = [x for args in SCRIPT_ARGS.findall(cmd) for x in args.split() if x.isidentifier()]
+    `test_x.Case.test_y`), and the bare arguments of a Python script or of `-m unittest` and `-m
+    pytest` (`run.py test_x`, `run.py -j 4 'test_x test_y'`), up to the end of its command."""
+    bare: list[str] = []
+    args, prev = False, ""
+    for w in words(cmd):
+        if set(w) <= set(";&|()"):
+            args = False
+        elif w.endswith(".py") or (prev == "-m" and w in RUNNERS):
+            args = True
+        elif args and w.isidentifier():
+            bare.append(w)
+        prev = w
     return tuple(dict.fromkeys([*(x for x in DOTTED.findall(cmd) if not x.endswith(".py")), *bare]))
 
 
@@ -115,13 +150,16 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
 
 def job_reads(spec: Json) -> Callable[[str], bool]:
     """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
-    and what lies under a path it names; without --inputs, what lies beside one (`script_folders`), a
-    write-up there (`reuse.write_up`) only by name; what its --inputs globs match; and the build files.
-    Declared --inputs replace the siblings: they say what the job reads. The one definition:
+    and what lies under a path it names; without --inputs, what lies under a folder it enters
+    (`entered_folders`) and beside a path it names (`script_folders`), a write-up there (`reuse.write_up`)
+    only by name; what its --inputs globs match; and the build files. Declared --inputs replace the
+    entered folders and the siblings: they say what the job reads. The one definition:
     `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
     `reuse.carried_ancestors` stop at a change to one."""
     globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    named, beside = named_paths(cmd, cwd), () if globs else script_folders(cmd, cwd)
+    entered = entered_folders(cmd, cwd)
+    named = [x for x in named_paths(cmd, cwd) if x not in entered] + ([] if globs else list(entered))
+    beside = () if globs else script_folders(cmd, cwd)
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
