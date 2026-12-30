@@ -211,7 +211,7 @@ def unmarked_env() -> dict[str, str]:
     runner a job starts for its own store serves every job there, never that job alone. A mark of
     another store's job stays: a suite's private store dies with the job that runs the suite."""
     store = str(jobs_dir())
-    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and v == store)}
+    return dict(os.environ) if store else {}
 
 
 def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
