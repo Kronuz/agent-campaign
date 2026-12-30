@@ -1,7 +1,8 @@
 """A check's inputs are the files its command reads (`job_reads`): a failed run is superseded by a pass
 after a fix to one; a write-up beside a script it names is none unless named or tested, while a folder
 it enters (`cd X`, `--cwd X`) is read whole; declared --inputs replace the entered folders and the
-script's siblings, so they narrow what it reads as well as widen it."""
+script's siblings, so they narrow what it reads as well as widen it. FOLDER_READS states, row by row,
+what a command reads from the folders it may be in."""
 
 from __future__ import annotations
 
@@ -77,14 +78,14 @@ class FixedInput(Reads):
         self.assertIn("A1  met", self.fixed("python3 tests/docs/run_e2e.py site/docs"))
 
     def test_a1_a_failed_check_is_superseded_after_a_fix_under_a_folder_its_command_enters(self) -> None:
-        """Review F1: `cd X &&` reads X whole, as a named folder."""
+        """`cd X &&` reads X whole, as a named folder."""
         self.assertIn("A1  met", self.fixed("cd site/docs && python3 ../../tests/docs/run_e2e.py ."))
 
 
 class WriteUp(Reads):
     """A3, Detent msg-755: a write-up beside the script its jobs ran, citing them, is no input of
     theirs unless their command names it or a tested_docs glob matches it. A folder the command
-    enters, `cd X &&` or `--cwd X` (review F1), is read whole: there --inputs are the remedy."""
+    enters, `cd X &&` or `--cwd X`, is read whole: there --inputs are the remedy."""
 
     def ran(self, *cmd: str) -> tuple[str, Path]:
         """A passed job of quest b submitted with CMD (its options, `--`, its command), tagged for
@@ -126,16 +127,16 @@ class WriteUp(Reads):
         self.assertEqual(self.reused(jid), met)
         return met
 
-    def test_f1_a_write_up_in_a_folder_the_command_cds_into_is_its_input(self) -> None:
+    def test_entered_a_write_up_in_a_folder_the_command_cds_into_is_its_input(self) -> None:
         self.assertFalse(self.written("cd docs/perf && python3 repeat.py"))
 
-    def test_f1_a_write_up_in_the_job_s_cwd_is_its_input(self) -> None:
+    def test_entered_a_write_up_in_the_job_s_cwd_is_its_input(self) -> None:
         self.assertFalse(self.written("--cwd", "docs/perf", "--", "python3 repeat.py"))
 
-    def test_f1_inputs_narrow_a_folder_the_command_cds_into(self) -> None:
+    def test_entered_inputs_narrow_a_folder_the_command_cds_into(self) -> None:
         self.assertTrue(self.written("--inputs", "docs/perf/*.py", "--", "cd docs/perf && python3 repeat.py"))
 
-    def test_f1_inputs_narrow_the_job_s_cwd(self) -> None:
+    def test_entered_inputs_narrow_the_job_s_cwd(self) -> None:
         self.assertTrue(self.written("--cwd", "docs/perf", "--inputs", "docs/perf/*.py", "--", "python3 repeat.py"))
 
     def test_a3_a_write_up_a_tested_docs_glob_matches_is_its_input(self) -> None:
@@ -184,100 +185,179 @@ class NarrowInputs(Reads):
         self.assertFalse(self.met("b"))
         self.assertFalse(self.reused(self.probe))
 
+    def test_a4_a_merge_that_changes_the_script_it_runs_reruns_it(self) -> None:
+        self.main_moves({"tests/run.py": "import sys\n\nsys.exit(0)\n"})
+        self.assertFalse(self.met("b"))
+        self.assertFalse(self.reused(self.probe))
+
 
 class QuotedInputs(NarrowInputs):
-    """Review F2: the test a command runs is read however its id is quoted."""
+    """The test a command runs is read however its id is quoted."""
 
     CMD = "python3 tests/run.py -j 4 'test_x test_z'"
 
 
-class EnteredInputs(Reads):
-    """Review F8: a job with --inputs that enters a folder reads the script it runs there, resolved
-    against that folder as against its --cwd."""
+class VariableScript(NarrowInputs):
+    """A script named through a variable is named: the word's path after the variable is its own."""
+
+    CMD = 'python3 "$JOB_SRC/tests/run.py" test_x'
+
+
+class Entered(Reads):
+    """A passed job of quest b whose command (CMD, with INPUTS) enters harness/, and merges from main
+    that change one file there."""
 
     CMD = "cd harness && sh run.sh"
+    INPUTS: tuple[str, ...] = ("--inputs", "src/**")
 
     def setUp(self) -> None:
         super().setUp()
-        files = {"harness/run.sh": "exit 0\n", "harness/notes.txt": "1\n", "harness/sub/keep.txt": "1\n"}
-        self.commit(self.home, {**files, "src/a.c": "int a;\n"})
+        files = {"harness/run.sh": "exit 0\n", "harness/notes.txt": "1\n", "harness/notes.md": "notes\n"}
+        files.update({"harness/lib.sh": "true\n", "harness/sub/run.sh": ". ../lib.sh\n", "src/a.c": "int a;\n"})
+        self.commit(self.home, files)
         self.b = self.started("b", files="lib/**")
         self.criterion("b", "- A1 the harness passes: a regression test")
         self.commit(self.b, {"lib/util.py": "U = 2\n"})
-        self.probe = self.submit(self.b, "--quest", "b", "--for", "A1", "--inputs", "src/**", "--", self.CMD)
+        self.probe = self.submit(self.b, "--quest", "b", "--for", "A1", *self.INPUTS, "--", self.CMD)
         self.ok(self.home, "wait", self.probe, "--timeout", "60")
         self.assertEqual(self.job(self.probe)["state"], "done")
 
-    def main_moves(self, files: dict[str, str]) -> None:
-        self.commit(self.home, files)
+    def carried(self, path: str) -> bool:
+        """Whether b's pass still counts after a merge from main that changes PATH alone."""
+        self.commit(self.home, {path: "# changed\n"})
         self.git(self.b, "merge", "-q", "--no-edit", "main")
+        met = self.met("b")
+        self.assertEqual(self.reused(self.probe), met)
+        return met
 
-    def test_f8_a_merge_that_changes_the_script_it_runs_in_a_folder_it_enters_reruns_it(self) -> None:
-        self.main_moves({"harness/run.sh": "exit 1\n"})
-        self.assertFalse(self.met("b"))
-        self.assertFalse(self.reused(self.probe))
 
-    def test_f8_a_merge_that_changes_only_a_sibling_carries_it(self) -> None:
-        self.main_moves({"harness/notes.txt": "2\n"})
-        self.assertTrue(self.met("b"))
-        self.assertTrue(self.reused(self.probe))
+class EnteredInputs(Entered):
+    """A job with --inputs that enters a folder reads the script it runs there, resolved against that
+    folder as against its --cwd, and not the rest of the folder."""
+
+    def test_a_merge_that_changes_the_script_it_runs_in_a_folder_it_enters_reruns_it(self) -> None:
+        self.assertFalse(self.carried("harness/run.sh"))
+
+    def test_a_merge_that_changes_only_a_sibling_carries_it(self) -> None:
+        self.assertTrue(self.carried("harness/notes.txt"))
 
 
 class LeftFolder(EnteredInputs):
-    """Review F11: the script is still read after the command left a folder it entered deeper (a
-    subshell's end): `walk` resolves a word against every folder entered, not the last."""
+    """The script is read after the command leaves a folder it entered deeper (a subshell's end): a
+    word resolves against every folder entered, not the last."""
 
     CMD = "cd harness && (cd sub && true) && sh run.sh"
 
 
+class HashWord(EnteredInputs):
+    """A `#` inside a word starts no comment: the `cd` after it is still entered."""
+
+    CMD = "echo a#b; cd harness && sh run.sh"
+
+
+class ParentFolder(Entered):
+    """Without --inputs, a job that enters a nested folder reads the files beside that folder, as it
+    does beside a script it names: a write-up there only by name."""
+
+    CMD = "cd harness/sub && sh run.sh"
+    INPUTS = ()
+
+    def test_a_merge_that_changes_a_file_beside_the_folder_it_enters_reruns_it(self) -> None:
+        self.assertFalse(self.carried("harness/lib.sh"))
+
+    def test_a_merge_that_changes_only_a_write_up_beside_it_carries_it(self) -> None:
+        self.assertTrue(self.carried("harness/notes.md"))
+
+
 SRC = ["src/**"]  # --inputs that match none of the paths asked below: what the command names is what is read
 TESTS = ["scripts/**"]
-CHAIN = "cd a && cd b && cd c && cd d && cd e && cd f && cd g && sh run.sh"
+PERF = ["docs/perf/*.py"]
+NESTED = "cd a && cd b && cd c && cd d && cd e && cd f && cd g && sh run.sh"
+FLAT = " && ".join(f"cd d{i} && make && cd .." for i in range(7)) + " && sh run.sh"
 # (command, --cwd, --inputs, path, whether the job reads it): `walk` simulates no shell
 FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     # cd: the folder is entered, and each word resolves against it and against the root
     ("cd harness && sh run.sh", "", SRC, "harness/run.sh", True),
     ("cd harness && ./run.sh", "", SRC, "harness/run.sh", True),
-    ("cd harness && sh run.sh", "", SRC, "run.sh", True),  # over-read: the root is never left
+    ("cd harness && sh run.sh", "", SRC, "run.sh", True),  # the root is never left
     ("cd harness && sh run.sh", "", SRC, "harness/other.sh", False),  # --inputs replace the folder it enters
     ("cd harness && sh run.sh", "", [], "harness/notes.md", True),  # without them it is read whole
+    ("cd tests && python3 run.py test_x", "", SRC, "tests/run.py", True),
+    ("cd tests && python3 run.py test_x", "", SRC, "tests/test_x.py", True),  # by its module id
+    ("cd tests && python3 run.py test_x", "", SRC, "tests/test_y.py", False),
+    ("cd build && make", "", SRC, "build/Makefile", True),  # a build file
     ("cd harness && cd sub && sh run.sh", "", SRC, "harness/sub/run.sh", True),  # a target, against each before it
-    ("cd harness && cd sub && sh run.sh", "", SRC, "sub/run.sh", True),  # over-read: the first cd may fail
-    ("cd -P harness && sh run.sh", "", SRC, "harness/run.sh", True),  # R6
-    ("cd harness && sh run.sh 'x", "", SRC, "harness/run.sh", True),  # R9: an unbalanced quote
+    ("cd harness && cd sub && sh run.sh", "", SRC, "sub/run.sh", True),  # the first cd may fail
+    ("cd -P harness && sh run.sh", "", SRC, "harness/run.sh", True),  # a flag before the target
+    ("cd harness && sh run.sh 'x", "", SRC, "harness/run.sh", True),  # a command that does not parse
+    # `#` inside a word starts no comment
+    ("echo a#b; cd harness && sh run.sh", "", SRC, "harness/run.sh", True),
+    ("echo a#b; cd harness && sh run.sh", "", [], "harness/run.sh", True),
+    ("[ $# -eq 0 ] && cd harness && sh run.sh", "", SRC, "harness/run.sh", True),
+    ("nix build .#x && cd harness && sh run.sh", "", SRC, "harness/run.sh", True),
+    ("bash -c 'echo ${#a}; cd harness && sh run.sh'", "", SRC, "harness/run.sh", True),
+    ("echo a#b; cd sub && sh run.sh", "harness", SRC, "harness/sub/run.sh", True),
     # pushd and popd: popd removes no folder
     ("pushd harness; sh run.sh", "", SRC, "harness/run.sh", True),
-    ("cd harness && pushd sub && make && popd && sh run.sh", "", SRC, "harness/run.sh", True),  # R5
-    ("cd harness && pushd sub && make && popd && sh run.sh", "", SRC, "harness/sub/run.sh", True),  # over-read
+    ("pushd harness; sh run.sh", "", SRC, "harness/other.sh", False),
+    ("cd harness && pushd sub && make && popd && sh run.sh", "", SRC, "harness/run.sh", True),
+    ("cd harness && pushd sub && make && popd && sh run.sh", "", SRC, "harness/sub/run.sh", True),
     # a subshell, a quoted script, backticks: their end removes no folder
-    ("(cd build && make) && sh run.sh", "", SRC, "run.sh", True),  # R3
-    ("(cd build && make) && sh run.sh", "", SRC, "build/run.sh", True),  # over-read
-    ("cd harness && (cd sub && make) && sh run.sh", "", SRC, "harness/run.sh", True),  # R4
+    ("(cd build && make) && sh run.sh", "", SRC, "run.sh", True),
+    ("(cd build && make) && sh run.sh", "", SRC, "build/run.sh", True),
+    ("cd harness && (cd sub && make) && sh run.sh", "", SRC, "harness/run.sh", True),
     ("bash -c 'cd harness && sh run.sh'", "", SRC, "harness/run.sh", True),
     ("bash -c 'cd harness && sh run.sh'", "", SRC, "harness/other.sh", False),
     ("V=`cd harness/sub && cat ../v.txt`; sh run.sh", "", SRC, "harness/v.txt", True),
     ("V=`cd harness/sub && cat ../v.txt`; sh run.sh", "", SRC, "harness/sub/other.txt", False),
-    ("sh -c 'harness/p.sh --bin $(harness/cluster/gate.sh bin)'", "", SRC, "harness/cluster/gate.sh", True),  # R8
-    # `cd ..` resolves against each folder entered (R2, review F10); above the root it resolves nowhere
+    ("sh -c 'harness/p.sh --bin $(harness/cluster/gate.sh bin)'", "", SRC, "harness/cluster/gate.sh", True),
+    # `cd ..` resolves against each folder entered; above the root it resolves nowhere
     ("cd .. && sh run.sh", "harness/sub", SRC, "harness/run.sh", True),
     ("cd harness/sub && cd .. && sh run.sh", "", SRC, "harness/run.sh", True),
     ("cd harness && make && cd .. && sh run.sh", "", SRC, "run.sh", True),
     ("cd harness && make && cd .. && sh run.sh", "", SRC, "harness/other.sh", False),
     ("cd .. && sh run.sh", "", SRC, "run.sh", True),
-    # `.` names the folder entered, whole; at the root it names nothing: --inputs say what is read
+    # `.` names the folder entered, whole; at the root it names nothing, with --inputs or without
     ("cd tests && pytest .", "", SRC, "tests/test_a.py", True),
     ("pytest .", "tests", SRC, "tests/test_a.py", True),
     ("ruff check .", "", SRC, "tests/test_a.py", False),
-    # a variable or a glob: the folder before it is named, whole; one that starts with it is not told
-    ("cd $SRC/harness && sh run.sh", "", SRC, "harness/run.sh", False),  # R1, the limit main has
+    ("ruff check .", "", [], "tests/test_a.py", False),
+    # a variable or a glob inside a path: the folder before it is named, whole
     ("cd harness/$SUB && sh run.sh", "", SRC, "harness/x/run.sh", True),
     ("cd harness/$SUB && sh run.sh", "", SRC, "other/run.sh", False),
     ("sh harness/*/run.sh", "", SRC, "harness/x/run.sh", True),
-    ("sh run.sh $OUT/rows.txt *.log", "", SRC, "other/rows.txt", False),
+    ("cd harness$S && sh run.sh", "", SRC, "harness/run.sh", False),  # in its first part: it names nothing
+    ("sh run.sh *.log", "", SRC, "other/a.log", False),
+    # a path from outside the folders (a variable, an absolute path, `~`) names each tail of it
+    ("python3 $JOB_SRC/tests/x.py", "", SRC, "tests/x.py", True),
+    ("python3 $JOB_SRC/tests/x.py", "", [], "tests/helper.py", True),  # so its sibling is read, as tests/x.py's
+    ("python3 /abs/repo/tests/x.py", "", [], "tests/helper.py", True),
+    ("python3 ~/repo/tests/x.py", "", SRC, "tests/x.py", True),
+    ("python3 $JOB_SRC/tests/x.py", "", SRC, "tests/helper.py", False),  # --inputs replace the siblings
+    ("cd $JOB_SRC/harness && sh run.sh", "", SRC, "harness/run.sh", True),
+    ("cd $JOB_SRC/harness && sh run.sh", "", SRC, "harness/other.sh", False),  # entered, as `cd harness`
+    ("cd $JOB_SRC/harness && sh run.sh", "", [], "harness/other.sh", True),
+    ("sh run.sh $OUT/rows.txt", "", SRC, "other/rows.txt", False),
+    # paths joined in one word: a list, a test id, an @file, a short flag's value, a name with a space
+    ("cat x,page.md", "docs", SRC, "docs/page.md", True),
+    ("cd docs && cat x,page.md", "", SRC, "docs/page.md", True),
+    ("pytest tests/test_x.py::Case::test_y", "", SRC, "tests/test_x.py", True),
+    ("java -cp lib/a.jar:lib/b.jar Main", "", SRC, "lib/b.jar", True),
+    ("curl -d @tests/data.json host", "", SRC, "tests/data.json", True),
+    ("gcc -Tscripts/link.ld x.c", "", SRC, "scripts/link.ld", True),
+    ('cat "docs/my page.md"', "", SRC, "docs/my page.md", True),
+    ('cat "$JOB_SRC/docs/my page.md"', "", SRC, "docs/my page.md", True),
+    ('cd "my dir" && sh run.sh', "", SRC, "my dir/run.sh", True),
+    ("sh -c 'harness/p.sh --bin $HOME/bin/x'", "", SRC, "harness/other.sh", False),  # a quoted script is no name
+    ("node --script=website/lib/b.js", "", [], "website/lib/b.js", True),
+    ("python3 tests/x.py", "", SRC, "x.py", False),  # a path is named whole, never by a part of its text
+    ("cat a/b.txt.gz", "", SRC, "a/b.txt", False),
     # a `cd` that does not start its command may be an argument: its target is named and entered
     ("echo cd x", "", SRC, "x/a.txt", True),
     ("echo cd x && sh run.sh", "", SRC, "x/run.sh", True),
+    # after a reserved word or a brace a `cd` starts its command
     ("if true; then cd harness; fi; sh run.sh", "", SRC, "harness/run.sh", True),
+    ("if true; then cd harness; fi; sh run.sh", "", SRC, "harness/other.sh", False),
     ("{ cd harness && sh run.sh; } | tee log", "", SRC, "harness/run.sh", True),
     ("{ cd harness && sh run.sh; } | tee log", "", SRC, "harness/other.sh", False),
     # `-C` is a tool's cd: named and entered
@@ -287,40 +367,52 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     ("for d in 1 2; do sh run.sh; cd harness; done", "", SRC, "harness/run.sh", True),
     # --cwd is a folder entered
     ("sh run.sh", "harness", SRC, "harness/run.sh", True),
-    ("sh run.sh", "harness", SRC, "run.sh", True),  # over-read: the root
+    ("sh run.sh", "harness", SRC, "run.sh", True),
     ("sh run.sh", "harness", SRC, "harness/other.sh", False),
     ("cd sub && sh run.sh", "harness", SRC, "harness/sub/run.sh", True),
-    ("cat x,page.md", "docs", SRC, "docs/page.md", True),  # inside a token, relative to the folder
-    ("cd docs && cat x,page.md", "", SRC, "docs/page.md", True),
-    # past FOLDERS folders a command may be in, the root is named: everything is read
-    (CHAIN, "", SRC, "a/b/c/d/e/f/g/run.sh", True),
-    (CHAIN, "", SRC, "other/notes.md", True),
-    ("cd a && cd b && cd c && sh run.sh", "", SRC, "other/notes.md", False),
-    # the correctness review's round 2 rows (reads_probe2.py), each as it stands there
-    ("cd site && npm run build", "", [], "site/src/content/docs/quickstart.md", True),
     ("npm run build", "site", [], "site/src/content/docs/quickstart.md", True),
     ("npm run build", "site", [], "site/index.md", True),
+    ("python3 repeat.py", "docs/perf", [], "docs/perf/lib/notes.rst", True),
+    ("python3 repeat.py", "docs/perf", PERF, "docs/perf/repeat.py", True),
+    ("python3 repeat.py", "docs/perf", PERF, "docs/perf/repeat.md", False),
+    # a folder entered is read whole without --inputs, however it is entered; a named script's is not
+    ("cd site && npm run build", "", [], "site/src/content/docs/quickstart.md", True),
     ("bash -c 'cd site && npm run build'", "", [], "site/index.md", True),
     ("pushd site; npm run build", "", [], "site/index.md", True),
+    ("cd docs/perf && python3 repeat.py", "", [], "docs/perf/repeat.md", True),
+    ("cd docs/perf && python3 repeat.py", "", [], "docs/perf/lib/notes.rst", True),
+    ("cd docs/perf && python3 repeat.py", "", PERF, "docs/perf/repeat.py", True),
+    ("cd docs/perf && python3 repeat.py", "", PERF, "docs/perf/repeat.md", False),
+    ("python3 docs/perf/repeat.py", "", [], "docs/perf/repeat.md", False),
+    # beside a folder entered, files are read as beside a named script: without --inputs, write-ups aside
+    ("cd tests/unit && python3 -m pytest", "", [], "tests/conftest.py", True),
+    ("cd harness/sub && sh run.sh", "", [], "harness/lib.sh", True),
+    ("sh run.sh", "harness/sub", [], "harness/lib.sh", True),
+    ("pushd harness/sub; sh run.sh", "", [], "harness/lib.sh", True),
+    ("bash -c 'cd harness/sub && sh run.sh'", "", [], "harness/lib.sh", True),
+    ("make -C harness/sub", "", [], "harness/lib.sh", True),
+    ("cd harness/sub && sh run.sh", "", [], "harness/notes.md", False),
+    ("cd harness/sub && sh run.sh", "", SRC, "harness/lib.sh", False),
+    # past FOLDERS folders a command may be in, the root is named: everything is read
+    (NESTED, "", SRC, "a/b/c/d/e/f/g/run.sh", True),
+    (NESTED, "", SRC, "other/notes.md", True),
+    (FLAT, "", SRC, "other/notes.md", True),
+    ("cd a && cd b && cd c && sh run.sh", "", SRC, "other/notes.md", False),
+    # a test module is read by its id, however the id is spelled
     ('python3 tests/run.py "test_x"', "", TESTS, "tests/test_x.py", True),
     ("python3 tests/run.py -j 4 'test_x test_y'", "", TESTS, "tests/test_y.py", True),
+    ("python3 tests/run.py -j 4 'test_x test_y'", "", TESTS, "tests/test_w.py", False),
     ('python3 tests/run.py -k "a b" test_x', "", TESTS, "tests/test_x.py", True),
+    ("bash -c 'python3 tests/run.py test_x'", "", TESTS, "tests/test_x.py", True),
     ("python3 -m unittest test_x", "tests", TESTS, "tests/test_x.py", True),
     ("python3 -m pytest test_x", "", TESTS, "tests/test_x.py", True),
-    ("cd tests && python3 run.py test_x", "", SRC, "tests/run.py", True),
-    ("cd tests && python3 run.py test_x", "", SRC, "tests/test_x.py", True),
-    ("cd tests && python3 run.py test_x", "", SRC, "tests/test_y.py", False),
-    ("cd build && make", "", SRC, "build/Makefile", True),
-    ("cd docs/perf && python3 first-read-repeat.py", "", [], "docs/perf/first-read-repeat.py", True),
-    ("python3 docs/perf/first-read-repeat.py", "", [], "docs/perf/first-read-repeat.md", False),
-    ("node --script=website/lib/b.js", "", [], "website/lib/b.js", True),  # R7
+    ("python3 -m pytest -q test_x", "tests", TESTS, "tests/test_w.py", False),
 ]
 
 
 class Folders(unittest.TestCase):
-    """The converge ruling on reviews F1, F8 and F11 (one class: an entered folder reads one way):
-    each word of a command resolves against the root, its --cwd and every folder it enters, a union
-    that over-reads and never under-reads."""
+    """Each word of a command resolves against the root, its --cwd and every folder it enters: a
+    union that over-reads and never under-reads."""
 
     def test_a_word_resolves_against_every_folder_the_command_enters(self) -> None:
         job_reads = campaign_module().job_reads
@@ -328,13 +420,15 @@ class Folders(unittest.TestCase):
             with self.subTest(cmd=cmd, cwd=cwd, inputs=inputs, path=path):
                 self.assertEqual(job_reads({"cmd": cmd, "cwd": cwd, "inputs": inputs})(path), read)
 
-    def test_a_path_is_named_relative_to_every_folder_the_command_enters(self) -> None:
-        """`names_path`, which `evidence.mutant_moved` asks too."""
+    def test_a_path_is_named_by_a_word_from_a_folder_the_command_enters(self) -> None:
+        """`names_path`, which `evidence.mutant_moved` asks too: `walk` and the module ids, no more."""
         names_path = campaign_module().names_path
         self.assertTrue(names_path("cd harness && (cd sub && make) && sh run.sh", "", "harness/run.sh"))
         self.assertTrue(names_path("cd docs && cat x,page.md", "", "docs/page.md"))
-        self.assertTrue(names_path(CHAIN, "", "other/notes.md"), "past FOLDERS, everything")
+        self.assertTrue(names_path("python3 $JOB_SRC/tests/x.py", "", "tests/x.py"))
+        self.assertTrue(names_path(NESTED, "", "other/notes.md"), "past FOLDERS, everything")
         self.assertFalse(names_path("cd harness && sh run.sh", "", "harness/other.sh"))
+        self.assertFalse(names_path("python3 tests/x.py", "", "s/x.py"), "a part of a path's text")
 
 
 class ReadSet(unittest.TestCase):
@@ -355,7 +449,7 @@ class ReadSet(unittest.TestCase):
 
     def test_a1_a_folder_the_command_names_is_read_whole(self) -> None:
         job_reads = campaign_module().job_reads
-        self.assertTrue(job_reads({"cmd": "cd site && npm run build"})("site/src/content/docs/quickstart.md"))
+        self.assertTrue(job_reads({"cmd": "python3 run_e2e.py site/docs"})("site/docs/quickstart.md"))
         self.assertTrue(job_reads({"cmd": "true", "inputs": ["site/**"]})("site/a.md"))
 
     def test_a4_declared_inputs_replace_the_script_s_siblings(self) -> None:
@@ -366,41 +460,3 @@ class ReadSet(unittest.TestCase):
             self.assertTrue(declared(path), path)
         self.assertTrue(whole("tests/test_y.py"))
         self.assertFalse(declared("tests/test_y.py"))
-
-    def test_f1_a_folder_the_command_enters_is_read_whole_unless_it_declares_inputs(self) -> None:
-        job_reads = campaign_module().job_reads
-        for spec in ({"cmd": "cd docs/perf && python3 repeat.py"}, {"cmd": "python3 repeat.py", "cwd": "docs/perf"}):
-            self.assertTrue(job_reads(spec)("docs/perf/repeat.md"), spec)
-            self.assertTrue(job_reads(spec)("docs/perf/lib/notes.rst"), spec)
-            declared = job_reads({**spec, "inputs": ["docs/perf/*.py"]})
-            self.assertFalse(declared("docs/perf/repeat.md"), spec)
-            self.assertTrue(declared("docs/perf/repeat.py"), spec)
-        self.assertTrue(job_reads({"cmd": "npm run build", "cwd": "site"})("site/src/content/docs/quickstart.md"))
-        self.assertTrue(job_reads({"cmd": "bash -c 'cd site && npm ci'"})("site/index.md"))
-
-    def test_f2_a_test_module_is_read_however_its_id_is_spelled(self) -> None:
-        job_reads = campaign_module().job_reads
-        for cmd, cwd in (
-            ("python3 tests/run.py -j 4 'test_x test_y'", ""),
-            ('python3 tests/run.py -k "a b" test_x', ""),
-            ("bash -c 'python3 tests/run.py test_x'", ""),
-            ("python3 -m unittest test_x", "tests"),
-            ("python3 -m pytest -q test_x", "tests"),
-        ):
-            reads = job_reads({"cmd": cmd, "cwd": cwd, "inputs": ["scripts/**"]})
-            self.assertTrue(reads("tests/test_x.py"), cmd)
-            self.assertFalse(reads("tests/test_w.py"), cmd)
-
-    def test_f8_a_script_is_resolved_against_the_folder_its_command_enters(self) -> None:
-        job_reads = campaign_module().job_reads
-        for cmd, path in (
-            ("cd harness && sh run.sh", "harness/run.sh"),
-            ("cd harness && ./run.sh", "harness/run.sh"),
-            ("bash -c 'cd harness && sh run.sh'", "harness/run.sh"),
-            ("pushd harness; sh run.sh", "harness/run.sh"),
-            ("cd tests && python3 run.py test_x", "tests/run.py"),
-        ):
-            reads = job_reads({"cmd": cmd, "inputs": ["src/**"]})
-            self.assertTrue(reads(path), cmd)
-            self.assertFalse(reads(path.rsplit("/", 1)[0] + "/other.sh"), cmd)
-        self.assertTrue(job_reads({"cmd": "sh run.sh", "cwd": "harness", "inputs": ["src/**"]})("harness/run.sh"))
