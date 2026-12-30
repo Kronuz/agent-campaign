@@ -59,9 +59,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   first-parent commits, whatever jobs it ran after, each changing only documentation (prose:
   `*.md`, `*.mdx` and `*.rst` in any folder, `*.txt` under `docs/`, `site/` or `website/`; outside
   `tests/` and `bench/`, never a build file or `requirements*.txt`) the job does not read
-  (`job_reads`: its command names neither it nor a folder above it, and its `--inputs` do not
-  match it; a script reads its siblings, not the `*.md`, `*.mdx` or `*.rst` write-ups beside it)
-  and no `tested_docs` glob matches;
+  (`job_reads`: its command neither names it nor names or enters a folder above it (`cd`, `pushd`,
+  `--cwd`), and its `--inputs` do not match it; a script reads its siblings, not the `*.md`,
+  `*.mdx` or `*.rst` write-ups beside it; declared `--inputs` replace both the entered folders and
+  the siblings) and no `tested_docs` glob matches;
   scripts, data and site source under `docs/` are code, or, for a quest, a merge from main
   whose changes touch none of the quest's files or own changes nor a file the job reads
   (`job_reads`: what its command names and what lies under it, its siblings unless the job
