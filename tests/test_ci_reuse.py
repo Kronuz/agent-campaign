@@ -164,8 +164,8 @@ class CiReuse(CampaignCase):
 
     def test_red_main_names_the_quests_on_mains_side_of_the_merge(self) -> None:
         _, head = self.quest_green_at_head("10")
-        a = self.started("a", files="app.py", check="unit=true")
-        self.commit(a, {"app.py": "print('a')\n"})
+        a = self.started("a", files="tool.py", check="unit=true")  # a file b's check does not read
+        self.commit(a, {"tool.py": "print('a')\n"})
         self.verified("a")
         self.ci({self.git(a, "rev-parse", "HEAD"): "success"})
         self.ok(self.home, "land", "a")  # lands on main after b's green head
