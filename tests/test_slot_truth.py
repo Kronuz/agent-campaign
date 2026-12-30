@@ -175,6 +175,26 @@ class Truth(CampaignCase):
         pending = self.try_in(self.c2, read())  # the inline build at its code is queued: it may build `build`
         self.assertEqual(pending.code, 0, pending.text)
 
+    def test_a5_a_pending_build_answers_for_a_directory_it_has_yet_to_make(self) -> None:
+        """CI run 52664674839: in a slot without `build`, a reader submitted while a job at its code
+        that will build `build` holds the slot, the directory not yet made, is queued: claim reads the
+        stamp when the reader runs, and it runs on that build. A reader at other code is refused, as
+        with no job ahead."""
+        go = self.root / "go"
+        ahead = self.try_in(self.c2, f"while [ ! -e {go} ]; do sleep 0.1; done; ninja -C build")
+        self.assertEqual(ahead.code, 0, ahead.text)
+        r = self.try_in(self.c2, read())
+        self.assertEqual(r.code, 0, r.text)
+        other = self.try_in(self.c3, read())
+        self.assertNotEqual(other.code, 0, other.text)
+        self.assertIn("build directory build in slot s was never built there", other.text)
+        self.assertFalse((self.slot / "build").exists(), "the build ran before its readers were submitted")
+        go.touch()
+        built, reader = (x.out.split()[0] for x in (ahead, r))
+        self.run_cli(self.home, "wait", built, reader, "--timeout", "60")
+        self.passed(built)
+        self.assertIn(f"campaign: slot s stamped at {self.c2[:12]} by {built}", self.log(self.passed(reader)))
+
     def test_f1_a_same_code_job_that_rewrote_the_directory_moves_it(self) -> None:
         """Record 261221-175400-371a8a: a probe at B's own commit patches a source, rebuilds `build` and
         restores the source. The directory's stamp is the probe's, incomplete, so B's dependent does not

@@ -229,6 +229,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     `--build`, or the build its command begins with) asks no stamp of D. A job that names no
     directory and runs after no build runs unchecked; one that names none after a build that left
     none complete runs while no job at other code wrote in the slot since.
+  - A job at its code, queued or running ahead in its slot, that it runs `--after` or that may
+    build D answers `job submit`'s check for D, D made yet or not: claim reads the stamp when the
+    job runs.
   - A refused job is not queued by `job submit` ("Claim would refuse it, so it is not queued"),
     ends 125 without running its command at claim ("The command did not run", in its log and in
     `status`), and is refused by `job rerun` while it would end 125 again. Each says, from one

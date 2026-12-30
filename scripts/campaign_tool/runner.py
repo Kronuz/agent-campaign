@@ -57,6 +57,7 @@ from .jobs import (
     CLAIM,
     DIRTY,
     FAILS_WITHOUT,
+    GONE,
     MAKE,
     NINJA,
     SUBMIT,
@@ -734,8 +735,8 @@ def unqueued(spec: Json) -> str:
     (`refusal`), with what runs it (`jobs.refused`). "" when it would run, when its check waits for
     its own build (`deferred`), or while a job at its code is queued or running in the slot that it runs
     --after, or whose build of what it may write would make this one run (`refusal`, on the stamp with
-    that line): that one may yet build it, a Makefiles tree aside, which no build leaves complete. A
-    pending job's own line, a prediction, is not read."""
+    that line): that one may yet build it, a directory it has yet to make included, a Makefiles tree
+    aside, which no build leaves complete. A pending job's own line, a prediction, is not read."""
     slot = slot_of(spec)
     if not slot or deferred(spec):
         return ""
@@ -747,7 +748,8 @@ def unqueued(spec: Json) -> str:
 
     def builds(j: Json) -> bool:
         may = frozenset(d for d in dirs if touches(slot_dirs(j["spec"]).writes, {d}))
-        return bool(may) and not refusal(spec, [*lines, Line(j["id"], code, may, frozenset(), may)])
+        ahead = Line(j["id"], code, may, frozenset(), may)  # GONE by it: a directory it has yet to make
+        return bool(may) and not [v for v in refusal(spec, [*lines, ahead]) if (v.kind, v.line) != (GONE, ahead)]
 
     mine = [j for j in pending if at_code(spec, j["spec"])]
     if not any(v.tool == MAKE for v in found) and any(j["id"] in after or builds(j) for j in mine):

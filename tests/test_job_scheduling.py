@@ -809,7 +809,8 @@ class Slots(CampaignCase):
             return [x for x in log if x and not x.startswith(("quiet", "campaign: slot"))]
 
         stub_ninja(self.root / "bin")  # a build tool: its dry run says when `build` is complete
-        build = f"mkdir -p build && echo built > build/out && ninja -C build; while [ ! -e {go} ]; do sleep 0.1; done"
+        # it holds the slot before it makes `build`: the second is submitted to a slot without the directory
+        build = f"while [ ! -e {go} ]; do sleep 0.1; done; mkdir -p build && echo built > build/out && ninja -C build"
         first = self.submit(wt, "--quest", "fix", "--", build)
         self.wait_until(lambda: self.job(first)["state"] == "running")
         second = self.submit(wt, "--quest", "fix", "--level", "strict", "--", "cat build/out && pwd")
