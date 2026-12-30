@@ -848,7 +848,7 @@ class Askers(CampaignCase):
         return self.git(wt, "log", "-1", "--format=%H", "--", ".", ":(exclude).campaign")[:12]
 
     def refused(self, wt: Path, state: str = "working") -> str:
-        return f"the journal State is {state!r}: set State ready for review at {self.code(wt)}"
+        return f"the journal State is {state!r}: set State evidence round at {self.code(wt)}"
 
     def criterion(self, pid: str, campaign: str = "demo") -> None:
         brief = self.home / f".campaign/{campaign}/quests/{pid}.md"

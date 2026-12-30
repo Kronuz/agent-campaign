@@ -368,9 +368,12 @@ store's `prune.log`. The worker runs it with these defaults once a day when its 
 
 ### When evidence runs
 
-A round is one quest head's evidence: commit the code, commit State `ready for review`, submit the
-round, then commit State `waiting on jobs <ids>`. The State is the journal's first `State:` line;
-only these two, at its start and with any detail after them, end a round. It is set at the head
+A round is one quest head's evidence: commit the code, commit State `evidence round at <sha>`,
+submit the round, then commit State `waiting on jobs <ids>`. The State is the journal's first
+`State:` line; only these three, at its start and with any detail after them, queue a round:
+`evidence round` opens it, `waiting on jobs` follows its submit, and `ready for review` releases
+too, so a journal mid-round keeps its round. Nothing asks for `ready for review`: it names the
+review, once the round's evidence passed. It is set at the head
 when a commit at or after the head's code changed it, so a code commit holds again until a later
 commit changes the State. The hold reads it in every status but landed (active, review, blocked,
 planned, dropped); a landed quest holds nothing, and `land` queues what its merge from main voided.
@@ -393,9 +396,9 @@ still holds is still valid. Then the table:
 
 | Journal State | Event | Result |
 |---|---|---|
-| ready for review, or waiting on jobs, set at the head | `job submit --for`, `job rerun` (plain, mutant or gate check, any `--commit`), `verify` | queues |
-| ready for review, or waiting on jobs, set before the head | the same | held: "set State at <head>" |
-| any other State | the same | held: "set State ready for review at <head>" |
+| evidence round, waiting on jobs, or ready for review, set at the head | `job submit --for`, `job rerun` (plain, mutant or gate check, any `--commit`), `verify` | queues |
+| evidence round, waiting on jobs, or ready for review, set before the head | the same | held: "set State at <head>" |
+| any other State | the same | held: "set State evidence round at <head>" |
 | any, in a tasked quest whose tasks all merged or were dropped | `verify`, `job rerun` of a gate check | queues |
 | any | `land` queueing what its merge from main voided | queues, named once as queued |
 | any | a probe or measurement without `--for` | queues |
