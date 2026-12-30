@@ -20,6 +20,7 @@ from unittest import mock
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
 from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
+from test_slot_stamp import stub_ninja
 
 # the staged replay by tick (s), unrounded: base's makespan and total light wait (minutes) at
 # agent-campaign:2f50e15 (job 261208-032903-56bfc9), and the longest a due exclusive drain waits past
@@ -807,7 +808,9 @@ class Slots(CampaignCase):
             log = (self.root / "jobs" / jid / "a1" / "log").read_text().split("\n")
             return [x for x in log if x and not x.startswith(("quiet", "campaign: slot"))]
 
-        build = f"mkdir -p build && echo built > build/out; while [ ! -e {go} ]; do sleep 0.1; done"
+        stub_ninja(self.root / "bin")  # a build tool: its dry run says when `build` is complete
+        # it holds the slot before it makes `build`: the second is submitted to a slot without the directory
+        build = f"while [ ! -e {go} ]; do sleep 0.1; done; mkdir -p build && echo built > build/out && ninja -C build"
         first = self.submit(wt, "--quest", "fix", "--", build)
         self.wait_until(lambda: self.job(first)["state"] == "running")
         second = self.submit(wt, "--quest", "fix", "--level", "strict", "--", "cat build/out && pwd")
@@ -834,7 +837,8 @@ class Slots(CampaignCase):
         """--build builds under light, then runs the command at the job's level in the same checkout:
         the quest's build slot for a --quest job, whatever its level."""
         wt = self.started("fix")
-        build = "mkdir -p build && echo built > build/out && echo $QUIET_HELD > build/held"
+        stub_ninja(self.root / "bin")  # a build tool: its dry run says when `build` is complete
+        build = "mkdir -p build && echo built > build/out && echo $QUIET_HELD > build/held && ninja -C build"
         run = 'cat build/out && cat build/held && echo "$QUIET_HELD" && pwd'
         jid = self.submit(wt, "--quest", "fix", "--level", "strict", "--build", build, "--", run)
         self.ok(self.home, "wait", jid, "--timeout", "60")

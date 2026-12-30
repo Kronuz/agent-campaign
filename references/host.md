@@ -126,7 +126,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   is one of three kinds:
   - `JOB CODE`: a job that may write every directory. The runner writes it before the job runs; at the
     job's end it is replaced, so one left is a running job, a runner that died, or a slot stamped
-    before directories. Every reader at other code refuses; a build of D at the reader's code clears it.
+    before directories. It leaves no directory complete, so it moves every named directory D at any
+    code (and the whole slot of a job naming none, at other code): every reader of D refuses it, and a
+    complete build of D by the reader's chain (at its code, when it has none for D) clears it.
   - `JOB CODE<TAB>writes=D,... reads=D,...`: a finished job. At its end (any exit, still under the
     slot's lock) the runner walks each build directory at the slot's root, digesting every entry's
     path, size, mtime, ctime and inode (ctime catches `cp -p` and `touch -r`, which keep mtime), and
@@ -146,8 +148,9 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     (`NAME.digests`); at the next job's start, each directory whose digest moved since, removed ones
     included, gets this line, as does a directory changed by a job without a line of its own (refused,
     or its prepare failed). Every reader of it, at any code, refuses (a named reader of a removed one
-    as gone) and prints the remedy: a build of D at the reader's code, which clears it. A chain naming
-    no directory refuses it too ("slot moved"); a new run of the build that chain follows clears it.
+    as gone) and prints the remedy: a complete build of D by the reader's chain (at its code, when it
+    has none for D), which clears it. A chain naming no directory refuses it too ("slot moved"); a new
+    run of the build that chain follows clears it.
     A write between jobs behind what the walk cannot read gets no line: no job, so no prediction.
   - The text's prediction of what a job writes still orders the worker's queue and picks the builds a
     job runs on (`guards`); the stamp holds what the job wrote where the walk sees.
@@ -206,23 +209,48 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
       silent about what it writes.
     - A heredoc body is lexed as shell text: a quote in one body pairs with one in a later body, so the
       command between them reads as a quoted argument of a known program.
-  - A job that reads a directory it does not write runs only when the last job that built that
-    directory by name did so at its code (or at code differing only in docs and `.campaign/` files)
-    and passed, no job that may write it (naming no directory) ran since at other code, and the
-    directory exists; else it ends 125 naming the stamp ("build directory D in slot S is stamped at
-    X by J", every refused directory in one message) and how to resubmit: with a `--build` ending
-    `&& cmake --build D` (or `ninja -C D`, `make -C D`), or `--after` a new such build at its code (a
-    build already stamped is behind the refusal). `job
-    rerun` of such a job refuses while the stamp would refuse it again, unless a build of D at its
-    code runs first (rerun with it, queued or running), and says the same. The stamp keeps, after each directory's last build, the
-    first line at each other code that may write it.
-  - A job at a build B's code `--after` B, where B writes a directory the job names, runs only if,
-    since B, no job wrote those directories but B's same-code dependents and the job's own same-slot
-    builds; else (a `--sync` job, other `--env`, higher-priority work, a slot made again) it ends 125
-    ("slot moved: built at X by J; K at Y ran since") without running its command, and never counts
-    as a result or a kill. A mutant building only its own `build-mutant-*` directory moves no chain.
-    Nothing reruns on its own: the log names the remedy, `campaign job rerun JOB`, which reruns it
-    with every passed same-slot build the slot no longer holds for it, each built afresh.
+  - A slot's stamp has a line per job that ran there: the job, the code of the slot's sources at its
+    end (its commits; with a digest of the uncommitted changes to tracked files when the tree is
+    patched, which is no job's code), the build directories it wrote, as observed, and those it left
+    complete. A directory's stamp is its last writer's line.
+  - A directory is complete when its build tool reports nothing left to do on the slot's sources:
+    `ninja -C D -n` prints "no work to do", or `make -q -C D` exits 0. A directory with neither a
+    build.ninja nor a Makefile is never complete, nor is a CMake Makefiles tree (`make -q` exits 1
+    right after `cmake --build`). A one-target build (`ninja -C D xapiand`), a configure alone or a
+    script that left work leaves D incomplete.
+  - Who may run on D: a job runs on a build directory it names, or that a build it runs `--after`
+    built, only when D's stamp, its last writer's line, left D complete at the job's code (or at code
+    differing only in docs and `.campaign/` files), that writer is in the store and passed its
+    `--build`, and D exists. When the job runs `--after` a build that may write D (at its code, in
+    its slot), the writer must be such a build: equal code is not enough, since a configuration
+    (flags, environment, untracked inputs) is not code, so a job outside the chain that wrote D
+    moves it, at the job's code and complete too. The chain is closed over `--after`: a build that a
+    build of the chain ran `--after`, writing a directory the job names at its code, is of it too, so
+    a job `--after` a suite that ran `--after` the build of D runs on that build's D. A job that runs
+    after no build of D names no configuration and takes any complete build at its code. A job that
+    builds D whole itself (its `--build`, or the build its command begins with) asks no stamp of D. A
+    job that names no directory and runs after no build runs unchecked; one that names none after a
+    build that left none complete runs while no job at other code wrote in the slot since.
+  - A job at its code, queued or running ahead in its slot, that it runs `--after` or that may
+    build D answers `job submit`'s check for D, D made yet or not: claim reads the stamp when the
+    job runs.
+  - A refused job is not queued by `job submit` ("Claim would refuse it, so it is not queued"),
+    ends 125 without running its command at claim ("The command did not run", in its log and in
+    `status`), and is refused by `job rerun` while it would end 125 again. Each says, from one
+    table, every refused directory, its stamp ("build directory D in slot S is stamped at X by J,
+    complete" or "incomplete (`ninja -C D -n` reports work left)") and only the remedies after
+    which the job runs:
+
+    | Cause | Remedies |
+    |---|---|
+    | "slot moved: built at X by B; K at Y ran since": a build it runs `--after` held D, and a later job wrote it | `campaign job rerun JOB`, which builds B again; or the two below |
+    | "slot moved: ... the slot holds no stamp of it" | `campaign job rerun JOB` |
+    | complete at its code by J, "which is none of the builds this job runs --after, directly or through them, and none of those left it complete" | submit it `--after J`; or the two below |
+    | never built, incomplete, at other code, its writer failed or gone from the store, or D is gone | submit it with a `--build` that builds D whole, ending `&& cmake --build D` (or `ninja -C D`, `make -C D`), or begin its command with that build; or submit it `--after` a new build of D at its code that leaves it complete |
+    | any of these on a Makefiles tree | the job's own `--build` or leading build alone: no other build leaves the tree complete |
+
+    Nothing reruns on its own. A job naming no directory whose slot moved has the rerun alone. A
+    mutant building only its own `build-mutant-*` directory moves no chain.
   - A slot build's first submission may reuse a copy built in another checkout or slot (one no job
     there runs after), which holds nothing in this slot and guards nothing: `job submit --force`
     builds it in the slot. A job at other code `--after` a build (a mutant after its gate), or after a
@@ -230,10 +258,13 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
     code reruns its passed slot builds there; it drops a build that failed and keeps one still running
     at its old code, so after a failed or running build use `job rerun B S`. A job with other
     `--ref`s than its build is other code.
-  - A passed job that ran `--after` a job B in its slot is a result only if no job at other code than
-    B wrote a directory it names between them, its own prerequisites aside (`raced`: by the stamp
-    while it holds both lines, else by start and end times; B pruned from the store leaves it
-    unknown): a raced job is never reused, never evidence, and stays in the store. Within one
+  - A passed job that ran `--after` a job B in its slot (B at any code) is a result only if nothing
+    moved a directory it runs on between B and its start, its own prerequisites aside (`raced`). While
+    the stamp holds both lines, the movers are the stamp's, by "Who may run on D": a writer at other
+    code, one that left D incomplete, or one outside the job's chain for D. Else the start and end
+    times answer, of the jobs that may write such a directory: a writer at other code moves it (code
+    differing only in docs is the job's own). B pruned from the store leaves it unknown. A raced job
+    is never reused, never evidence, and stays in the store. Within one
     priority, the worker tries first the same-code dependents of the latest build of each directory
     in a slot; priority and aging come before that.
 - **Builds for measurements.** `--after` orders jobs (in one slot it also guards a same-code build, above). `--build CMD` runs CMD as a light job (30

@@ -52,7 +52,8 @@ class Configure(CampaignCase):
     def test_a_makefiles_tree_does_not_fail_a_ninja_job(self) -> None:
         code, text = self.run_job("cmake -S . -B build", MAKEFILES)
         self.assertEqual(code, 0, text)
-        code, text = self.run_job("cmake -S . -B build && test -f build/build.ninja", NINJA)
+        # a Makefiles tree is never complete (`make -q` runs its phony targets): the job builds it itself
+        code, text = self.run_job("cmake -S . -B build && cmake --build build && test -f build/build.ninja", NINJA)
         self.assertEqual(code, 0, text)
         self.assertIn(f"campaign: removed build: configured by {MAKEFILES}, this job uses {NINJA}", text)
 

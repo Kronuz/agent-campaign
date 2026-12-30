@@ -34,7 +34,9 @@ from .core import (
     write_json,
 )
 from .jobs import (
+    ALL,
     BUILD_FILES,
+    Line,
     _jobs,
     all_jobs,
     ask,
@@ -44,9 +46,12 @@ from .jobs import (
     job_of,
     key_links,
     load_job,
+    moved_since,
+    mover,
     named_code,
-    outsider,
+    outside_only,
     read_stamp,
+    runs_on,
     shown,
     slot_code,
     slot_of,
@@ -283,10 +288,9 @@ def standing(spec: Json, build: bool = False) -> list[Json]:
     ]
 
 
-def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
-    """Queues a job, or returns an identical one, after the same jobs, that is pending or succeeded;
-    unless EXACT, also its read_twin. BUILD: a job in SPEC's slot runs after it (`reusable`)."""
-    jd = jobs_dir()
+def filed(spec: Json) -> tuple[str, Path]:
+    """Fills job SPEC's defaults; its key ("" for an unversioned job) and the link `enqueue` files it
+    under: one per set of jobs it runs after."""
     defaults: list[tuple[str, object]] = [("refs", {}), ("env", {}), ("after", [])]
     for key, default in (
         *defaults,
@@ -304,18 +308,31 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
     # a job that runs after others is a different request: reusing one queued after other jobs
     # would inherit their ordering (and their failure)
     order = hashlib.sha256(json.dumps(sorted(spec["after"])).encode()).hexdigest()[:8] if spec["after"] else ""
-    link = jd / "keys" / (f"{key}-{order}" if order else key)
+    return key, jobs_dir() / "keys" / (f"{key}-{order}" if order else key)
+
+
+def reuse(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> str:
+    """The job that stands for SPEC's run, so none is queued: an identical one, after the same jobs,
+    that is pending or succeeded (`standing`); unless EXACT, also its read_twin. "" when SPEC needs a
+    job of its own (`enqueue`). BUILD: a job in SPEC's slot runs after it (`reusable`)."""
+    key, _ = filed(spec)
     for old in standing(spec, build) if key and not force else []:
         if jid := handed(old, spec):
-            return jid, True
+            return jid
     twin = None
     if key and not (force or exact):  # a passed twin's order is moot: it ran after what it needed
         twin = job_at(spec, spec["commit"], merged=bool(spec["quest"]))
         twin = twin if twin is not None and twin["state"].get("state") == "done" else None
     if twin is not None and not twin["state"].get("slimmed") and reusable(spec, twin, build):
-        return handed(twin, spec), True
+        return handed(twin, spec)
+    return ""
+
+
+def enqueue(spec: Json, build: bool = False) -> str:
+    """Queues job SPEC as a new job, filed under its key (`kept_link`: BUILD as in `reuse`): its id."""
+    key, link = filed(spec)
     jid = time.strftime("%y%m%d-%H%M%S-") + secrets.token_hex(3)
-    d = jd / jid
+    d = jobs_dir() / jid
     d.mkdir()
     spec.update(key=key, submitted=time.time(), fingerprint=fingerprint(), path=os.environ.get("PATH", ""))
     if key:
@@ -330,7 +347,14 @@ def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = F
             tmp.unlink()
         tmp.symlink_to(jid)
         os.replace(tmp, link)
-    return jid, False
+    return jid
+
+
+def submit(spec: Json, force: bool = False, exact: bool = False, build: bool = False) -> tuple[str, bool]:
+    """The job that stands for SPEC's run (`reuse`), else a new one (`enqueue`): its id, and whether it
+    was reused."""
+    jid = reuse(spec, force, exact, build)
+    return (jid, True) if jid else (enqueue(spec, build), False)
 
 
 def kept_link(link: Path, spec: Json, build: bool) -> bool:
@@ -377,17 +401,21 @@ def dependents(job: Json) -> list[Json]:
 
 def stale_build(job: Json) -> bool:
     """Whether JOB is a passed slot build (a job in its slot runs --after it) whose outputs its slot no
-    longer holds (`outsider`): asking for it again builds it again. A slot job no job runs after is
+    longer holds (`moved_since`): asking for it again builds it again. A slot job no job runs after is
     reused whatever ran since: its result is what it gives, not the slot's outputs."""
     if job["state"].get("state") != "done" or not dependents(job):
         return False
-    return bool(outsider(job, read_stamp(slot_of(job["spec"]), job)))
+    return bool(moved_since(job))
 
 
 def other_build(spec: Json, twin: Json) -> bool:
-    """Whether SPEC runs on a slot build (`guards`) TWIN did not run after: the twin's result came from
-    other outputs, whatever files it read (a suite `job rerun` moves to new code with its build)."""
+    """Whether SPEC runs on a slot build (`guards`) TWIN did not run after, or one of them declared its
+    inputs outside the slot (`outside_only`) and so ran on none of its directories: the twin's result
+    came from other outputs, whatever files it read (a suite `job rerun` moves to new code with its
+    build; a read set lists the checkout's files, not a build directory's)."""
     found = {x: load_job(jobs_dir() / x) for x in spec.get("after", []) if (jobs_dir() / x / "spec.json").exists()}
+    if outside_only(spec) != outside_only(twin["spec"]):
+        return True
     return any(b["id"] not in twin["spec"].get("after", []) for b in guards(spec, found))
 
 
@@ -444,11 +472,11 @@ def race_of(job: Json, slot: str) -> str:
 def slot_races(
     job: Json, jobs: Mapping[str, Json], lines: Sequence[tuple[str, str]]
 ) -> list[tuple[str, list[tuple[str, str]] | None]]:
-    """For slot job JOB, each job it runs --after in its slot with the runs (job, code) at other code
-    than that job's the slot saw after it and before JOB started, JOB's prerequisites aside; None for
-    one JOBS lost. The slot's stamp LINES bearing on JOB (`read_stamp`) answer while they hold both jobs'
+    """For slot job JOB, each job it runs --after in its slot with the runs (job, code) that moved a
+    directory JOB runs on (`jobs.mover`) after it and before JOB started, JOB's prerequisites aside; None
+    for one JOBS lost. The slot's stamp LINES bearing on JOB (`read_stamp`) answer while they hold both jobs'
     lines; else the start and end times in JOBS do, of the jobs that may write a build directory JOB
-    names (a job that began its command or build). The predicate of every reader that
+    runs on (`runs_on`; a job that began its command or build), a writer at JOB's code being none. The predicate of every reader that
     takes a passed slot job as a result (`raced`) and of docs/v3/slot-race-scan.py."""
     spec, slot = job["spec"], slot_of(job["spec"])
     ids = [x for x, _ in lines]
@@ -461,15 +489,14 @@ def slot_races(
             prerequisites.add(jid)
             todo.extend((jobs.get(jid) or {"spec": {}})["spec"].get("after", []))
     began = slot_start(job["state"]) or 0.0
-    writes, reads = job_dirs(spec)[:2]
+    dirs = runs_on(spec, [])
     out: list[tuple[str, list[tuple[str, str]] | None]] = []
     for bid in spec.get("after", []):
         b = jobs.get(bid)
         stamped = [i for i in range(max(mine, 0)) if ids[i] == bid]
-        if stamped:
-            code = lines[stamped[-1]][1]
+        if stamped:  # the lines bearing on JOB between them: its movers (`jobs.bearing`)
             between = lines[stamped[-1] + 1 : mine]
-            out.append((bid, [(x, c) for x, c in between if c != code and x not in prerequisites]))
+            out.append((bid, [(x, c) for x, c in between if x not in (job["id"], *prerequisites)]))
         elif b is None:
             out.append((bid, None))
         elif slot_of(b["spec"]) == slot and b["state"].get("ended"):
@@ -480,16 +507,26 @@ def slot_races(
                 if slot_of(x["spec"]) == slot
                 and (start := slot_start(x["state"]))
                 and ran(x["state"])
-                and touches(job_dirs(x["spec"]).writes, writes | reads)
+                and touches(job_dirs(x["spec"]).writes, dirs)
             )
+            # A line per run, of what it may write, as if left complete, asked as a job with no chain: claim
+            # ruled on what each run did write, so a prediction voids a run only for a writer at other code.
             between = [
-                (x, slot_code(jobs[x]["spec"]))
+                Line(x, slot_code(jobs[x]["spec"]), may, frozenset(), may)
                 for start, x in runs
                 if ended <= start < began and x not in (job["id"], *prerequisites)
+                for may in [may_write(jobs[x]["spec"], dirs)]
             ]
-            code = slot_code(b["spec"])
-            out.append((bid, [(x, c) for x, c in between if c != code]))
+            plain: Json = {**spec, "after": list[str]()}
+            moved = [x for i, x in enumerate(between) if any(mover(plain, between, d, i - 1) is x for d in dirs)]
+            out.append((bid, [(x.job, x.code) for x in moved]))
     return out
+
+
+def may_write(spec: Json, dirs: frozenset[str]) -> frozenset[str]:
+    """The build directories job SPEC may write, by its text: those of DIRS when it may write any."""
+    writes = frozenset(job_dirs(spec).writes)
+    return dirs if ALL in writes else writes
 
 
 def slot_start(state: Json) -> float | None:

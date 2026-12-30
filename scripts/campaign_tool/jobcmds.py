@@ -48,18 +48,15 @@ from .evidence import (
 from .jobs import (
     FAILS_WITHOUT,
     all_jobs,
-    ancestry,
     attempt_dir,
     claim,
     finish,
     guards,
     job_dirs,
     job_of,
-    key_links,
     load_job,
     matches_inputs,
-    outsider,
-    read_stamp,
+    moved_since,
     resolve_job,
     slot_code,
     slot_of,
@@ -67,9 +64,9 @@ from .jobs import (
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
-from .reuse import raced, submit
+from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
-from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn
+from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn, unqueued
 from .state import campaigns
 from .status import JOB_MARKS
 from .wait import wait_for
@@ -278,10 +275,14 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
             )
     if c and ids:
         converge_gate(c, a.quest, spec["commit"], fails_without=bool(spec.get("fails_without")))  # where it runs
-    if spec.get("inputs") and not (
-        spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], spec["inputs"])
-    ):
-        die(f"--inputs {','.join(spec['inputs'])} match no file at the job's commit")
+    globs = [x for x in spec.get("inputs", []) if not os.path.isabs(x)]
+    if globs and not (spec.get("commit") and matches_inputs(Path(spec["repo"]), spec["commit"], globs)):
+        die(f"--inputs {','.join(globs)} match no file at the job's commit")
+    slots = (jobs_dir() / "slots").resolve()  # an absolute --inputs path: a file outside the slot the run reads
+    lost = [x for x in spec.get("inputs", []) if os.path.isabs(x) and not Path(x).exists()]
+    inside = [x for x in spec.get("inputs", []) if os.path.isabs(x) and Path(x).resolve().is_relative_to(slots)]
+    if lost or inside:
+        die(f"--inputs {','.join(lost or inside)}: an absolute path names a file that exists, outside every slot")
     outside = outside_inputs(command, spec.get("repo", ""))
     if outside:
         print(
@@ -294,9 +295,10 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         print(f"warning: this job {warning}", file=sys.stderr)
     if spec.get("slot") and a.build and not job_dirs(spec).builds:
         print(
-            "note: this --build vouches for no build directory, so a later reader of one in the slot refuses: only "
-            "`cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands joined by && "
-            "alone, vouch; end it with `&& cmake --build D` to vouch for D",
+            "note: this --build vouches for no build directory by its text, so the job runs on none as its own build "
+            "unless its text is a script that leaves it complete (`ninja -C D -n` reports no work, `make -q -C D` "
+            "exits 0): `cmake --build D`, `ninja -C D` or `make -C D` with listed options, in simple commands "
+            "joined by && alone, vouch for D",
             file=sys.stderr,
         )
     light_work = [x for x, light in ((command, a.level == "light"), (a.build or "", bool(a.build))) if light]
@@ -339,7 +341,12 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec["campaign"] = ""
         with contextlib.suppress(CampaignError):
             spec["campaign"] = find_campaign(Path.cwd()).ident
-    jid, reused = submit(spec, force=a.force)
+    jid = reuse(spec, force=a.force)
+    reused = bool(jid)
+    if not reused:  # only a job that would be queued is checked: an identical one is returned as it is
+        if not a.sync and (why := unqueued(spec)):  # --sync is claimed here, at once: claim answers it
+            die(why)
+        jid = enqueue(spec)
     if c is not None and ids:
         tag(jid, c.ident, a.quest, ids, a.fails_without)
     print(jid)  # only the id: scripts capture it
@@ -572,14 +579,12 @@ def held_rerun(job: Json, why: str, gate: bool, asker: tuple[str, str]) -> str:
 def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
     """Adds to FOUND and SPECS the passed slot builds JID runs on (`guards`) that its rerun must build
     again, and theirs in turn: all of them when the rerun moves it to new code, else those whose outputs
-    the slot no longer holds for it (`outsider`, the backstop's rule). Reuse then builds each afresh."""
+    the slot no longer holds (`moved_since`: the stamp's one rule, `mover`). Reuse then builds each afresh."""
     spec = specs[jid]
     moving = slot_code(rerun_aim(c, spec, at, found)[0]) != slot_code(spec)
-    lines = read_stamp(slot_of(spec), {"id": jid, "spec": spec}) if slot_of(spec) else []
-    mine = ancestry(spec)
     after = {x: resolve_job(x) for x in spec.get("after", []) if x not in found}
     for b in (x for x in guards(spec, after) if x["state"].get("state") == "done"):
-        why = "it moves to new code" if moving else outsider(b, lines, mine)
+        why = "it moves to new code" if moving else moved_since(b)
         if why:
             found[b["id"]], specs[b["id"]] = b, dict(b["spec"])
             print(f"rerunning {b['id']} too, the slot build {jid} runs on: {why}")
@@ -595,14 +600,12 @@ def newest_builds(jid: str, specs: dict[str, Json]) -> None:
         b = job_of(x)
         if x in specs or b is None or not slot_of(spec) or slot_of(b["spec"]) != slot_of(spec):
             continue
-        runs = [
+        runs = [  # `keyed` reads the key links: by the build's identity now, no raced pass
             j
-            for y in key_links(str(b["spec"].get("key") or ""))
-            if (j := job_of(y)) is not None
-            and slot_of(j["spec"]) == slot_of(spec)
+            for j in keyed(b["spec"])
+            if slot_of(j["spec"]) == slot_of(spec)
             and j["spec"].get("submitted", 0) > b["spec"].get("submitted", 0)
             and j["state"].get("state") in ("queued", "running", "done")
-            and not raced(j)
         ]
         if runs:
             after[i] = max(runs, key=lambda j: j["spec"]["submitted"])["id"]

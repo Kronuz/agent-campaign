@@ -138,9 +138,10 @@ class Reuse(Raced):
         tool = self.tool()
         spec = json.loads((self.root / "jobs" / check / "spec.json").read_text())
         self.assertIsNone(tool.job_at({**spec, "commit": docs}, docs, merged=True))
-        # the new run is still ordered after B at C0 with X and J between: raced in turn, never J
+        # the new run is ordered after B at C0 with X and J between: X raced it; J, at code a doc apart
+        # from its own, is no writer at other code (`jobs.mover`), and is never returned
         why = tool.raced(tool.load_job(self.root / "jobs" / again))
-        self.assertTrue(why.startswith(f"{self.other} at {self.x[:12]} (and 1 more job) ran in slot s"), why)
+        self.assertTrue(why.startswith(f"{self.other} at {self.x[:12]} ran in slot s after {build} "), why)
 
     def test_r3_a_read_twin_is_not_returned(self) -> None:
         """R3: J's complete read set (app.py) unchanged at a commit that changes lib/util.py: the read
