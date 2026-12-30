@@ -80,7 +80,7 @@ def named_paths(cmd: str, cwd: str) -> list[str]:
 def script_folders(cmd: str, cwd: str) -> tuple[str, ...]:
     """The folders below the root that hold a path a command run in CWD names (named_paths) or a
     folder it may be in (entered_folders): a script there reads its siblings."""
-    held = (*named_paths(cmd, cwd), *entered_folders(cmd, cwd))
+    held = named_paths(cmd, cwd)
     return tuple(dict.fromkeys(x.rsplit("/", 1)[0] for x in held if "/" in x))
 
 
