@@ -885,7 +885,7 @@ def plan(
         outside = [h for h in quiet_holds() if h["name"] not in ours and float(h["start"]) < could]
     out_by = min((float(h["until"]) for h in outside), default=math.inf)  # the earliest deadline
     overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
-    slack = drain_slack if overruns or out_by <= now else 0.0
+    slack = drain_slack if overruns else 0.0
     if outside:
         free_at = max(free_at, out_by)
     # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
