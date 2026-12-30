@@ -184,7 +184,7 @@ def activity(c: Campaign, jobs: list[Json]) -> dict[str, tuple[str, str]]:
                 elif time.time() - stamp_time(str(told["at"])) < quiet_for:
                     out[name] = ("waiting", f"{told['id']} answers it: {state}")
                 else:
-                    out[name] = ("lead", f"{told['id']} answers it, unread since {told['at']}: {state}")
+                    out[name] = ("waiting", f"{told['id']} answers it: {state}")
                 continue
             age = min(journal_age(c, x) for x in (names if name == k else [name]))  # a task at work moves its quest
             own = name in busy or (name == k and any(b.startswith(f"{k}--") for b in busy))
