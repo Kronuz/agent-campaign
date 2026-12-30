@@ -137,12 +137,12 @@ def paths(word: str, folders: Collection[str]) -> list[str]:
 
 @functools.lru_cache(maxsize=1 << 12)
 def walk(cmd: str, cwd: str) -> tuple[frozenset[str], tuple[str, ...]]:
-    """The one resolver of a command's paths: (named, entered). It simulates no shell. The folders a
-    command may be in are the root, CWD (`--cwd`) and every `cd`, `pushd` or `-C` target, resolved
-    against each folder before it; nothing leaves one (`popd`, a subshell's end, `cd ..`). Each word
-    (`words`) resolves against all of them (`paths`), wherever it stands: a union, which over-reads
-    and never under-reads. ENTERED are those folders, the root aside. A `cd` that starts its command
-    only enters its target (`cd $SRC/x` each tail of it, as `told`); any other (`echo cd x`,
+    """The one resolver of a command's folders and its words' paths: (named, entered). It simulates no
+    shell. The folders a command may be in are the root, CWD (`--cwd`) and every `cd`, `pushd` or `-C`
+    target, resolved against each folder before it; nothing leaves one (`popd`, a subshell's end, `cd
+    ..`). Each word (`words`) resolves against all of them (`paths`), wherever it stands: a union, which
+    over-reads and never under-reads. ENTERED are those folders, the root aside. A `cd` that starts its
+    command only enters its target (`cd $SRC/x` each tail of it, as `told`); any other (`echo cd x`,
     `make -C x`), and one whose target holds a part that is not told (`cd x/$Y`), names it too. A
     command that may be in more than FOLDERS folders names the root."""
     found = words(cmd)
@@ -207,14 +207,26 @@ def module_ids(cmd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys([*(x for x in DOTTED.findall(cmd) if not x.endswith(".py")), *bare]))
 
 
+def seen_from(folder: str, path: str) -> str:
+    """PATH as a command in FOLDER writes it, both root-relative: `os.path.relpath` without its
+    system calls."""
+    here, there = folder.split("/"), path.split("/")
+    same = next((i for i, (x, y) in enumerate(zip(here, there)) if x != y), min(len(here), len(there)))
+    return "/".join([".."] * (len(here) - same) + there[same:]) or "."
+
+
 def names_path(cmd: str, cwd: str, path: str) -> bool:
     """Whether command CMD, run in CWD, names the root-relative PATH: one of its words resolves to
-    PATH from a folder it may be in (`walk`), or holds the module id of the Python file PATH
-    (`module_ids`: `-m tools.check`, `run.py test_x`, `run.py test_x.Case.test_y`: an id that starts
-    with its dotted path or a tail of it).
+    PATH from a folder it may be in (`walk`); its text holds PATH, whole or as written from a folder
+    it may be in, the floor under `walk`'s splitting (`${RUN:-harness/run.sh}`, a path in a quoted
+    list, a URL), which names PATH alone, never a folder or what lies beside it; or it holds the
+    module id of the Python file PATH (`module_ids`: `-m tools.check`, `run.py test_x`,
+    `run.py test_x.Case.test_y`: an id that starts with its dotted path or a tail of it).
     The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
-    named = walk(cmd, cwd)[0]
+    named, entered = walk(cmd, cwd)
     if ROOT in named or path in named:
+        return True
+    if path.rsplit("/", 1)[-1] in cmd and (path in cmd or any(seen_from(x, path) in cmd for x in entered)):
         return True
     if not path.endswith(".py"):
         return False

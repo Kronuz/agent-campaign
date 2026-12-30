@@ -101,11 +101,14 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   and it simulates no shell: each word resolves against the root and every folder the command enters
   (the spellings above), wherever the word stands, and nothing leaves a folder (`popd`, a subshell's
   end), so `cd harness && (cd sub && make) && sh run.sh` names harness/run.sh: the set over-reads,
-  never under-reads. A `cd` that starts its command enters its folder without naming it; any other
-  (`make -C x`, `echo cd x`) names it too, so it is read whole. A module the command runs by id is
-  named too (`run.py test_x`), not the rest of those folders or its script's. A path with a variable
-  or a glob in it names the folder before that part (`cd harness/$X` reads harness/ whole), and
-  nothing when its first part holds one (`cd harness$S`, `cd harn*`). A path from outside
+  never under-reads. Under it lies a floor: a path whose text the command holds, whole or as written
+  from a folder it enters, is named wherever it stands in a word (`${RUN:-harness/run.sh}`, a path
+  in a quoted list, a URL), that file alone, while `walk` alone says which folders are read whole
+  and which files beside them. A `cd` that starts its command enters its folder without naming it;
+  any other (`make -C x`, `echo cd x`) names it too, so it is read whole. A module the command runs
+  by id is named too (`run.py test_x`), not the rest of those folders or its script's. A path with a
+  variable or a glob in it names the folder before that part (`cd harness/$X` reads harness/ whole),
+  and nothing when its first part holds one (`cd harness$S`, `cd harn*`). A path from outside
   (`$JOB_SRC/tests/x.py`, `/abs/repo/tests/x.py`, `~/x`) names each of its tails (tests/x.py, x.py),
   and a `cd` to one enters each. `.` names the folder entered, and at the root nothing: `ruff check
   .` reads what `ruff check` does. A command that may be in more than 64 folders (seven `cd`s) names
