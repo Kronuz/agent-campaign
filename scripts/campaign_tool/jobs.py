@@ -458,7 +458,8 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
         shutil.rmtree(d / "claim", ignore_errors=True)  # the worker claims the next attempt anew
         shutil.rmtree(d / "admitted", ignore_errors=True)
         note = f"requeued at {stamp()}: attempt {attempt} {state}" + (f" (exit {code})" if state == "failed" else "")
-        write_json(d / "state.json", {"state": "queued", "attempt": attempt + 1, "note": note})
+        kept = {"voids": voids} if voids else {}  # CAMPAIGN_VOID_RETRIES bounds the job's voids, not each attempt's
+        write_json(d / "state.json", {"state": "queued", "attempt": attempt + 1, **kept, "note": note})
         return True
     began = attempt_dir(job) / "began"
     st.update(state=state, exit=code, ended=time.time())
@@ -905,12 +906,13 @@ def shell_dirs(text: str, moved: bool = False) -> Shell:
 
 @functools.lru_cache(maxsize=1 << 10)
 def _job_dirs(cmd: str, build: str, cwd: str) -> Dirs:
-    def at(names: Collection[str]) -> frozenset[str]:
-        return frozenset(os.path.normpath(os.path.join(cwd, x)) for x in names)
+    def at(names: Collection[str], where: str = cwd) -> frozenset[str]:
+        return frozenset(os.path.normpath(os.path.join(where, x)) for x in names)
 
-    c, b = shell_dirs(cmd), shell_dirs(build)
-    builds, verbs, names = at(vouches(build)), at(c.verbs | b.verbs), at(c.names | b.names)
-    configures, creates = at(c.configures | b.configures) - builds, at(c.creates | b.creates) - builds
+    c, b = shell_dirs(cmd), shell_dirs(build)  # the command runs in --cwd, its --build at the root
+    builds, verbs, names = at(vouches(build), ""), at(c.verbs) | at(b.verbs, ""), at(c.names) | at(b.names, "")
+    configures = (at(c.configures) | at(b.configures, "")) - builds
+    creates = (at(c.creates) | at(b.creates, "")) - builds
     every = c.unknown or b.unknown or not (verbs | names | configures)  # an unknown program, or naming none
     writes = builds | verbs | configures | ({ALL} if every else set())
     return Dirs(writes, names - builds - verbs, builds, creates | configures)
