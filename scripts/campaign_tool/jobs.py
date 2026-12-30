@@ -90,18 +90,44 @@ def named_code(cmd: str, cwd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+DOTTED = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\w/-])")  # a dotted id: test_x.Case.test_y
+
+
+@functools.lru_cache(maxsize=1 << 12)
+def dotted_ids(cmd: str) -> tuple[str, ...]:
+    """The dotted ids a command holds, file names aside: `tests.test_x`, `test_x.Case.test_y`."""
+    return tuple(x for x in DOTTED.findall(cmd) if not x.endswith(".py"))
+
+
+def names_path(cmd: str, cwd: str, path: str) -> bool:
+    """Whether command CMD, run in CWD, names the root-relative PATH: its text holds PATH, whole or
+    relative to CWD, or the dotted module id of the Python file PATH (`-m tools.check`,
+    `run.py test_x.Case.test_y`: an id that starts with the module's dotted path or a tail of it).
+    The one name test: `job_reads` and `evidence.mutant_moved` ask it."""
+    if path in cmd or (cwd and os.path.relpath(path, cwd) in cmd):
+        return True
+    if not path.endswith(".py"):
+        return False
+    parts = path[:-3].split("/")
+    tails = {".".join(parts[i:]) for i in range(len(parts))}
+    return any(x == t or x.startswith(f"{t}.") for x in dotted_ids(cmd) for t in tails)
+
+
 def job_reads(spec: Json) -> Callable[[str], bool]:
-    """The files job SPEC reads, as a test of a root-relative path: what its --inputs globs match, the
-    build files (BUILD_FILES), and what its command makes code (named_code). The one definition:
-    `input_files` lists them, and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
-    globs, named = spec.get("inputs") or [], named_code(spec["cmd"], spec.get("cwd") or "")
+    """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
+    or makes code (`named_code`), what its --inputs globs match, and the build files (BUILD_FILES).
+    The one definition: `input_files` lists them, `reuse.doc_path` calls none of them documentation,
+    and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
+    globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
+    code = named_code(cmd, cwd)
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         return (
-            any(fnmatch.fnmatchcase(path, g) for g in globs)
+            names_path(cmd, cwd, path)
+            or any(path == x or path.startswith(x + "/") for x in code)
+            or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
-            or any(path == x or path.startswith(x + "/") for x in named)
         )
 
     return reads
@@ -127,7 +153,7 @@ def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
     scope = json.dumps([spec["inputs"], spec["cmd"], spec.get("cwd", "")])
-    tag = "inputs:" + hashlib.sha256(scope.encode()).hexdigest()[:16]
+    tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name for `job_reads`' rule
     digest: str = on_commits(
         (tag, str(repo), commit),
         lambda: hashlib.sha256("\n".join(input_files(repo, commit, spec)).encode()).hexdigest(),

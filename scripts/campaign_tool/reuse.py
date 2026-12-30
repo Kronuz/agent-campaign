@@ -35,7 +35,6 @@ from .core import (
 )
 from .jobs import (
     ALL,
-    BUILD_FILES,
     Line,
     _jobs,
     all_jobs,
@@ -49,7 +48,6 @@ from .jobs import (
     load_job,
     moved_since,
     mover,
-    named_code,
     outside_only,
     read_stamp,
     runs_on,
@@ -111,20 +109,20 @@ CARRY_DEPTH = 40  # how many first-parent commits back evidence is looked for (d
 
 
 def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> bool:
-    """Whether PATH is documentation that the command CMD, run in CWD, does not name (named_code),
-    and that no TESTED glob (config `tested_docs`: docs that tests execute) matches."""
+    """Whether PATH is documentation that the command CMD, run in CWD, does not read (`job_reads`:
+    what it names or makes code, and the build files), and that no TESTED glob (config `tested_docs`:
+    docs that tests execute) matches."""
     return docs_unnamed(path, cmd, tuple(tested), cwd)
 
 
 @functools.lru_cache(maxsize=1 << 16)
 def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool:
-    named = path in cmd or any(path == x or path.startswith(x + "/") for x in named_code(cmd, cwd))
     parts = path.split("/")
-    if named or any(fnmatch.fnmatchcase(path, g) for g in tested) or set(parts[:-1]) & set(CODE_DIRS):
+    if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
         return False
-    return not any(fnmatch.fnmatchcase(parts[-1], g) for g in (*BUILD_FILES, *DEPENDENCY_LISTS)) and any(
-        fnmatch.fnmatchcase(path, g) for g in DOC_PATHS
-    )
+    if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
+        return False
+    return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
 
 
 def tested_docs(spec: Json) -> list[str]:

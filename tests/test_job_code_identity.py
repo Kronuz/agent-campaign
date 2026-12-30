@@ -230,5 +230,109 @@ class CoveredCheck(CampaignCase):
         self.assertNotIn("(reused", self.ok(self.home, "verify", "b").out)
 
 
+IN_A_TOKEN = "echo x,docs/page.md | cut -d, -f2 | xargs cat | grep -q ok"  # reads docs/page.md
+
+
+class NamedReads(Reruns):
+    """Review F6: a job reads every path its command names (`names_path`): one its text holds inside
+    a token, and a Python file it runs by its module id, as well as the paths `named_code` finds."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env["CAMPAIGN_STRACE"] = ""  # whole-tree identity on every platform: no read sets
+        files = {"docs/page.md": "ok\n", "tools/check.py": "raise SystemExit(0)\n", "lib/other.txt": "1\n"}
+        self.commit(self.home, files)
+        self.b = self.started("b", files="lib/**")
+        self.commit(self.b, {"lib/util.py": "X = 2\n"})
+
+    def passed(self, *args: str) -> str:
+        probe = self.submit(self.b, "--quest", "b", *args)
+        self.ok(self.home, "wait", probe, "--timeout", "60")
+        self.assertEqual(self.job(probe)["state"], "done")
+        return probe
+
+    def main_moves(self, files: dict[str, str]) -> None:
+        self.commit(self.home, files)
+        self.git(self.b, "merge", "-q", "--no-edit", "main")
+
+    def assert_reruns(self, probe: str) -> None:
+        line = self.rerun(probe)[1][probe]
+        self.assertNotIn("(reused)", line)
+        self.assertNotEqual(self.new_id(line), probe)
+
+    def test_f6_a_merge_that_changes_a_doc_named_inside_a_token_reruns(self) -> None:
+        probe = self.passed("--", IN_A_TOKEN)
+        self.main_moves({"docs/page.md": "bad\n"})
+        self.assert_reruns(probe)
+
+    def test_f6_a_quest_commit_that_changes_a_doc_named_inside_a_token_reruns(self) -> None:
+        probe = self.passed("--", IN_A_TOKEN)
+        self.commit(self.b, {"docs/page.md": "bad\n"})
+        self.assert_reruns(probe)
+
+    def test_f6_with_inputs_a_change_to_a_doc_named_inside_a_token_reruns(self) -> None:
+        """The identity of a job with --inputs is `input_files`' digest: the doc is in it."""
+        probe = self.passed("--inputs", "lib/other.txt", "--", IN_A_TOKEN)
+        self.commit(self.b, {"docs/page.md": "bad\n"})
+        self.assert_reruns(probe)
+
+    def test_f6_a_merge_that_changes_the_module_the_command_runs_reruns(self) -> None:
+        probe = self.passed("--", "python3 -m tools.check")
+        self.main_moves({"tools/check.py": "raise SystemExit(1)\n"})
+        self.assert_reruns(probe)
+
+    def test_f6_a_merge_that_changes_a_module_the_command_does_not_run_carries_its_pass(self) -> None:
+        probe = self.passed("--", "python3 -m tools.check")
+        self.main_moves({"other/tool.py": "X = 1\n"})
+        self.assertIn("(reused)", self.rerun(probe)[1][probe])
+
+
+class Names(unittest.TestCase):
+    """Review F6: the one name test, and what a job reads beyond the paths its command names."""
+
+    def test_f6_a_command_names_a_path_by_its_text_or_its_module_id(self) -> None:
+        names_path = campaign_module().names_path
+        self.assertTrue(names_path("cat x,docs/page.md", "", "docs/page.md"), "inside a token")
+        self.assertTrue(names_path("cat page.md", "docs", "docs/page.md"), "relative to its directory")
+        self.assertTrue(names_path("python3 -m tools.check", "", "tools/check.py"), "its module id")
+        self.assertTrue(names_path("python3 run.py test_x.Case.test_y", "", "tests/test_x.py"), "a tail of it")
+        self.assertFalse(names_path("python3 -m tools.check", "", "tools/other.py"))
+        self.assertFalse(names_path("python3 -m tools.check", "", "tools/check.md"))
+        self.assertFalse(names_path("sh tests/check.sh", "", "tests/other.sh"), "a sibling is read, not named")
+
+    def test_f6_a_job_reads_what_it_names_and_what_its_command_makes_code(self) -> None:
+        job_reads = campaign_module().job_reads
+        reads = job_reads({"cmd": "sh tests/check.sh --files a.md,docs/b.md && python3 -m tools.check"})
+        for path in ("tests/check.sh", "tests/other.sh", "docs/b.md", "tools/check.py", "sub/CMakeLists.txt"):
+            self.assertTrue(reads(path), path)
+        for path in ("docs/c.md", "tools/other.py", "lib/util.py"):
+            self.assertFalse(reads(path), path)
+        self.assertTrue(job_reads({"cmd": "true", "inputs": ["lib/**"]})("lib/util.py"))
+
+
+class KillHolds(sc.Superseded):
+    """Review F6, `mutant_moved`'s side of the name test: a fails-without result holds across a change
+    to a sibling of the script its command names, and goes with a change to the script."""
+
+    def test_f6_a_kill_moves_with_the_script_its_command_names_not_its_siblings(self) -> None:
+        self.commit(self.fix, {"tests/check.sh": "python3 app.py | grep -q 2\n", "tests/other.sh": "true\n"})
+        self.git(self.fix, "checkout", "-q", "--detach")
+        mutant = self.commit(self.fix, {"app.py": "print(1)\n"}, "revert the fix")
+        self.git(self.fix, "checkout", "-q", "quest/demo/fix")
+        kill = self.queued("--commit", mutant, "--for", "A1", "--fails-without", "--", "sh tests/check.sh")
+        self.commit(self.fix, {"tests/other.sh": "false\n"}, "a sibling of the script")
+        self.worker_ticked()
+        self.assert_queued(kill)
+        c3 = self.commit(self.fix, {"tests/check.sh": "python3 app.py | grep -q 3\n"}, "the test it ran")
+        self.assert_cancelled(
+            kill, f"the code its mutation reverts, or its test, changed by {c3[:12]} (tests/check.sh)"
+        )
+
+
+for _name in dir(sc.Superseded):  # run only KillHolds' own test here
+    if _name.startswith("test_") and _name not in vars(KillHolds):
+        setattr(KillHolds, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main()
