@@ -633,7 +633,10 @@ def plan(
     end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
     (`free_since`) goes ahead of it whatever its length; work ready after R starts only if expected to end
     by max(D, E), E the expected end of the work running. From D no light job that has not started goes
-    ahead of a due drain. The two ceilings:
+    ahead of a due drain; while it waits on running light work, queued work whose length runs have
+    measured and that is expected to end by E starts beside it as backfill, shortest first, within the
+    free light slots and the fair share. Work no run has measured never backfills, and once E passes
+    none starts. The two ceilings:
     - a due drain waits at most for the work running at D to end (plus what it overruns its expectation
       by), after the due drains ahead of it in drain order, plus one batch cap's yield per full batch
       ahead of it: after a batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one
@@ -701,6 +704,11 @@ def plan(
         if j["id"].endswith(":build") and run_kind(spec) not in took and last:
             return min(60.0 * LIGHT_RUN, max(last))
         return expected_seconds(spec, took)
+
+    def measured(j: Json) -> bool:
+        """Whether view J's expectation comes from runs: its command's, or for a new build its repository's builds."""
+        spec = j["spec"]
+        return run_kind(spec) in took or (j["id"].endswith(":build") and bool(builds.get(str(spec.get("repo", "")))))
 
     # when each slot's last job, and each job, ended: the work behind them waited for them
     freed: dict[str, float] = {}
@@ -816,6 +824,8 @@ def plan(
     if batch:
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
+    # a due drain waits on running light work: what starts beside it is backfill, shortest first, measured
+    backfill = bool(overdue) and bool(lights)
     # drains admitted by campaign in the turn
     since = float(turn.get("since") or turn.get("opened") or now)
     taken = Counter(
@@ -831,7 +841,7 @@ def plan(
         if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
-            return (1,)
+            return (1, expect(j) if backfill else 0.0)
         return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
 
     # the overdue drains ready for their hold (built, or with nothing to build) and not admitted, ahead of
@@ -880,6 +890,8 @@ def plan(
         by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
         if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
             continue  # a drain would wait past its due (a full batch's yield: past YIELD_SECONDS more)
+        if (weight or is_heavy) and not mine(j) and backfill and not measured(j):
+            continue  # backfill takes only work whose length runs have measured
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
         if is_late and not is_heavy and late >= max(1, slots // 2):
