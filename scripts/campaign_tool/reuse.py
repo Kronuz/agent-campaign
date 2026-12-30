@@ -518,7 +518,7 @@ def slot_races(
                 for may in [may_write(jobs[x]["spec"], dirs)]
             ]
             plain: Json = {**spec, "after": list[str]()}
-            moved = [x for i, x in enumerate(between) if any(mover(plain, between, d, i - 1) is x for d in dirs)]
+            moved = [x for x in between if x.code != slot_code(b["spec"]) and plain]
             out.append((bid, [(x.job, x.code) for x in moved]))
     return out
 
