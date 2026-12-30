@@ -66,9 +66,14 @@ from .runner import admit, held_slots, reap, slot_claim, spawn, worker_alive, wo
 from .state import branches
 
 
+def declared_seconds(spec: Json) -> float:
+    """A job's --minutes in seconds: the bound its hold ends at, where it is killed."""
+    return 60.0 * int(spec.get("minutes") or 30)
+
+
 def expected_seconds(spec: Json, took: dict[tuple[str, str, str], list[float]]) -> float:
     """How long a job should run: the longest of its command's last three runs, at most its --minutes."""
-    declared = 60.0 * int(spec.get("minutes") or 30)
+    declared = declared_seconds(spec)
     last = took.get(run_kind(spec), [])[-3:]
     return min(declared, max(last)) if last else declared
 
@@ -637,12 +642,13 @@ def plan(
     end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
     (`free_since`) goes ahead of it whatever its length; work ready after R starts only if expected to end
     by max(D, E), E the expected end of the work running. From D no light job that has not started goes
-    ahead of a due drain; while it waits on running light work, queued work whose length runs have
-    measured and that is expected to end by E starts beside it as backfill, in the queue's order with its
-    expectation for its --minutes (shortest first), within the free light slots and the fair share. Once
-    the light work running since before the drain fell due (at D, or when a window made it due) overruns
-    E, backfill is work expected to end within DRAIN_SLACK of now. Work no run has measured never
-    backfills. The two ceilings:
+    ahead of a due drain; while it waits on running light work, queued work expected to end by E starts
+    beside it as backfill, in the queue's order with its expectation for its --minutes (shortest first),
+    within the free light slots and the fair share. While the light work running since before the drain
+    fell due (at D, or when a window made it due) overruns E, short of its --minutes, backfill is work
+    expected to end within DRAIN_SLACK of now. A job's expectation is what its command's runs measured,
+    at most its --minutes; with no run, its --minutes, where it is killed: no job backfills on a guess,
+    and work at its --minutes is ending, not overrunning. The two ceilings:
     - a due drain waits at most for the work running at D to end, plus DRAIN_SLACK for backfill started
       while that work overran E, plus what a backfill overruns its own expectation by, after the due
       drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
@@ -710,11 +716,6 @@ def plan(
         if j["id"].endswith(":build") and run_kind(spec) not in took and last:
             return min(60.0 * LIGHT_RUN, max(last))
         return expected_seconds(spec, took)
-
-    def measured(j: Json) -> bool:
-        """Whether view J's expectation comes from runs: its command's, or for a new build its repository's builds."""
-        spec = j["spec"]
-        return run_kind(spec) in took or (j["id"].endswith(":build") and bool(builds.get(str(spec.get("repo", "")))))
 
     # when each slot's last job, and each job, ended: the work behind them waited for them
     freed: dict[str, float] = {}
@@ -798,6 +799,10 @@ def plan(
     def ends(r: Json) -> float:
         return float(r["state"].get("started") or now) + expect(r)
 
+    def killed(r: Json) -> float:
+        """When running work R reaches its --minutes."""
+        return float(r["state"].get("started") or now) + declared_seconds(r["spec"])
+
     lights_end = max((ends(r) for r in lights), default=now)
     # an overdue drain also waits for a running strict job, which light work may share
     free_at = max([lights_end, *(ends(r) for r in running if r["spec"].get("level") == "strict")])
@@ -815,14 +820,15 @@ def plan(
 
     # the work a due drain waits on is the light work running since before it fell due: at its due, or when
     # the window made it due (its turn's opening, or its readiness after that); what started since is backfill.
-    # Once that work overruns its expectation, backfill may end DRAIN_SLACK past now instead of by its end:
-    # never on a backfill's own overrun, so backfill can't chain past it
+    # While that work overruns its expectation, short of its --minutes, backfill may end DRAIN_SLACK past now
+    # instead of by its end: never on a backfill's own overrun, so backfill can't chain past it
     opened = float(turn.get("opened") or now)
     fell_due = min([now, *(min(due_at(j), max(opened, became_ready(j))) for j in ready_drains if j["id"] in overdue)])
-    waited_on = [ends(r) for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
-    slack = drain_slack if waited_on and max(waited_on) <= now else 0.0
-    # a due drain waits on running light work: what starts beside it is backfill, measured, and shortest
-    # first by its expectation within the queue's order
+    waited_on = [r for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
+    overruns = bool(waited_on) and max(map(ends, waited_on)) <= now < max(map(killed, waited_on))
+    slack = drain_slack if overruns else 0.0
+    # a due drain waits on running light work: what starts beside it is backfill, shortest first by its
+    # expectation within the queue's order
     backfill = bool(overdue) and bool(lights)
     queued = queue_order(queued, aged, holds, first, expect if backfill else None)
 
@@ -907,8 +913,6 @@ def plan(
         by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
         if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
             continue  # a drain would wait past its due (a full batch's yield: past YIELD_SECONDS more)
-        if (weight or is_heavy) and not mine(j) and backfill and not measured(j):
-            continue  # backfill takes only work whose length runs have measured
         if weight and holding:
             continue  # a drain holds the machine: light work starts once it ends
         if is_late and not is_heavy and late >= max(1, slots // 2):

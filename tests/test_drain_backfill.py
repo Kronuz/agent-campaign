@@ -1,7 +1,7 @@
-"""A due drain backfills: while it waits on running light work, the queued work whose length runs have
-measured and that is expected to end by E (the running work's expected end) starts beside it, shortest
-first; once the work it waits on overruns E, backfill is work expected to end within DRAIN_SLACK of now.
-Work no run has measured waits for the drain."""
+"""A due drain backfills: while it waits on running light work, the queued work expected to end by E (the
+running work's expected end) starts beside it, shortest first; once the work it waits on overruns E,
+backfill is work expected to end within DRAIN_SLACK of now. A job is as long as its command's runs
+measured, or with no run as its --minutes, where it is killed."""
 
 from __future__ import annotations
 
@@ -129,8 +129,9 @@ class DrainBackfill(unittest.TestCase):
         """A done run of CMD that took SECONDS: the history its expectation reads."""
         return self.job("light", cmd, NOW - DAY, state="done", started=NOW - DAY, ended=NOW - DAY + seconds)
 
-    def running(self, cmd: str, started: float) -> Any:
-        return self.job("light", cmd, started - 60, state="running", claimed=started, started=started)
+    def running(self, cmd: str, started: float, minutes: int = 120) -> Any:
+        """CMD running since STARTED, declared 2 h as the live stall's suite was: an overrun has room."""
+        return self.job("light", cmd, started - 60, minutes, state="running", claimed=started, started=started)
 
     def drain(self, submitted: float = NOW - 1500) -> Any:
         """A drain due at its submit plus DRAIN_WAIT (1200 s): by default at NOW - 300."""
@@ -166,28 +167,59 @@ class DrainBackfill(unittest.TestCase):
         got = self.started([*history, *lights, self.drain(), *queued])
         self.assertEqual({queued[1]["id"], queued[2]["id"]}, set(got) & {j["id"] for j in queued}, got)
 
-    def test_work_no_run_has_measured_never_backfills(self) -> None:
-        """A2: a queued job whose --minutes (5) would end by E, but whose command never ran, waits for the
-        drain; the same job once a run measured it starts."""
-        suite = self.running("suite", NOW - 600)
-        new = self.job("light", "new", NOW - 300, minutes=5)
-        jobs = [self.ran("suite", 1600), suite, self.drain(), new]
-        self.assertNotIn(new["id"], self.started(jobs))
-        self.assertIn(new["id"], self.started([*jobs, self.ran("new", 240)]))
+    def test_unmeasured_work_backfills_when_its_minutes_fit(self) -> None:
+        """A2: a job no run has measured is as long as its --minutes, where it is killed. Before E (NOW +
+        1000) one declared 16 minutes (960 s) starts and one declared 17 (1020 s) waits; past E (the suite
+        overruns since NOW - 400) one declared 10 minutes (DRAIN_SLACK) starts and one declared 11 waits.
+        The job that waits starts once a run measured it at 240 s."""
+        for name, suite_started, drain_submitted, fits, over in (
+            ("before E", NOW - 600, NOW - 1500, 16, 17),
+            ("past E", NOW - 2000, NOW - 3000, 10, 11),
+        ):
+            with self.subTest(name):
+                self.n = 0
+                suite = self.running("suite", suite_started)
+                short, long = (self.job("light", f"new {m}", NOW - 300, minutes=m) for m in (fits, over))
+                jobs = [self.ran("suite", 1600), suite, self.drain(drain_submitted), short, long]
+                got = self.started(jobs)
+                self.assertIn(short["id"], got)
+                self.assertNotIn(long["id"], got)
+                self.assertIn(long["id"], self.started([*jobs, self.ran(f"new {over}", 240)]))
 
     def test_past_E_backfill_ends_within_the_slack(self) -> None:
         """A2: the suite the drain waits on (running since before the drain fell due at NOW - 1800)
-        overruns its expectation (E was NOW - 400): measured work expected to end within DRAIN_SLACK (600 s)
-        of now starts, work expected to end past it and work no run has measured wait for the drain."""
+        overruns its expectation (E was NOW - 400): work expected to end within DRAIN_SLACK (600 s) of now
+        starts, a job no run has measured by its --minutes (5); work expected to end past it waits for the
+        drain, measured (610 s) or declared (30 minutes)."""
         suite = self.running("suite", NOW - 2000)
         drain = self.drain(NOW - 3000)
         fits = [self.job("light", cmd, NOW - 300) for cmd in ("quick", "mid")]
-        late = self.job("light", "long", NOW - 300)
-        new = self.job("light", "new", NOW - 300, minutes=5)
+        fits.append(self.job("light", "new", NOW - 300, minutes=5))
+        late = [self.job("light", cmd, NOW - 300) for cmd in ("long", "unknown")]
         history = [self.ran(cmd, s) for cmd, s in (("suite", 1600), ("quick", 15), ("mid", 590), ("long", 610))]
-        got = self.started([*history, suite, drain, *fits, late, new])
+        got = self.started([*history, suite, drain, *fits, *late])
         self.assertEqual(got.get(drain["id"], {}).get("phase"), "built", got)
         self.assertEqual({j["id"] for j in fits} | {drain["id"]}, set(got))
+
+    def test_work_at_its_minutes_opens_no_slack(self) -> None:
+        """A2: the slack is for an overrun, past the expectation and short of the --minutes, where the work
+        is killed. A suite at its --minutes is ending: a 15-second job waits for the drain, whether no run
+        measured the suite (E is its --minutes, as in the replayed queue) or runs did; so does it once the
+        last of two suites reaches its own. It starts while one suite past E is short of its --minutes."""
+        for name, suites, measured, starts in (
+            ("unmeasured, at its 30 minutes", [(1810, 30)], None, False),
+            ("measured, past its 30 minutes", [(1810, 30)], 1600, False),
+            ("measured, short of its 30 minutes", [(1790, 30)], 1600, True),
+            ("two measured, one short of its 60", [(1810, 30), (1810, 60)], 1600, True),
+            ("two measured, both past theirs", [(3610, 30), (3610, 60)], 1600, False),
+        ):
+            with self.subTest(name):
+                self.n = 0
+                running = [self.running("suite", NOW - ran, minutes) for ran, minutes in suites]
+                quick = self.job("light", "quick", NOW - 300)
+                history = [self.ran("quick", 15), *([self.ran("suite", measured)] if measured else [])]
+                got = self.started([*history, *running, self.drain(NOW - 1300), quick])  # due since NOW - 100
+                self.assertEqual(starts, quick["id"] in got, got)
 
     def test_a_backfills_overrun_opens_no_slack(self) -> None:
         """A2: only backfill runs (started after the drain fell due), past its own expectation: the drain
