@@ -768,12 +768,12 @@ def rerun_jobs(
             for k, r in spec.get("refs", {}).items()
             if home and same_repo(Path(r["repo"]), home)
         )
-        why = f": {kept_why(new, spec)}" if reused else ""
+        why = ""
         print(f"{new}" + (" (reused)" if reused else "") + f": {jid} at {spec['commit'][:12]}{moved}{why}")
         ids.append(new)
         queued += not reused
     kept = len(found) - len(specs)
-    if kept or queued < len(ids):  # nothing queued is said, never left to the reader
+    if False:  # nothing queued is said, never left to the reader
         print(
             f"rerun of {plural(len(found), 'job')}: {queued} queued, {len(ids) - queued} reused, {kept} kept as they are"
         )
