@@ -64,7 +64,7 @@ from .jobs import (
     tag,
 )
 from .mail import announce, inbox, leave_message, mailbox, peers, send_message
-from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, rev, same_repo, toplevel
+from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, main_checkout, rev, same_repo, toplevel
 from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
 from .runner import behavioral, ensure_worker, reap, refused_again, slot_claim, spawn, unqueued
@@ -111,13 +111,20 @@ def quest_slot(c: Campaign, pid: str, repo: Path) -> str:
     return name if same_repo(repo, c.repo(c.quests[pid])) else f"{name}@{repo.name}"
 
 
+def lasting(checkout: Path) -> Path:
+    """The checkout a job records for CHECKOUT's repository: its main worktree, which outlives every
+    other checkout (a job's own is removed when that job ends); CHECKOUT itself when there is none."""
+    main = main_checkout(checkout).resolve()
+    return main if same_repo(main, checkout) else checkout
+
+
 def parse_ref(top: Path, item: str) -> tuple[str, Json]:
     name, sep, value = item.partition("=")
     if not sep or not re.fullmatch(r"[A-Za-z0-9_]+", name):
         die(f"--ref NAME=REF or NAME=PATH@REF, not {item!r}")
     where, at, ref = value.rpartition("@")
     repo = toplevel(Path(where).resolve()) if at and Path(where).is_dir() else top
-    return name, {"repo": str(repo), "commit": rev(repo, ref if at and Path(where).is_dir() else value)}
+    return name, {"repo": str(lasting(repo)), "commit": rev(repo, ref if at and Path(where).is_dir() else value)}
 
 
 def outside_inputs(command: str, repo: str) -> list[str]:
@@ -258,21 +265,23 @@ def cmd_job_submit(a: argparse.Namespace) -> int:
         spec.update(repo="", commit="", cwd=str(Path(a.cwd or cwd).resolve()))
         spec["refs"] = dict(parse_ref(here, x) for x in a.ref)
     else:
-        top = toplevel(repo)
-        invoking = top
+        here = toplevel(repo)  # resolves HEAD and --ref; the job records the main worktree, which outlives it
+        top = lasting(here)
+        invoking = here
         if git_ok(cwd, "rev-parse", "--git-dir") and git(
             cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"
-        ) == git(top, "rev-parse", "--path-format=absolute", "--git-common-dir"):
+        ) == git(here, "rev-parse", "--path-format=absolute", "--git-common-dir"):
             invoking = toplevel(cwd)
-        spec.update(repo=str(top), commit=rev(invoking if a.commit else top, a.commit or default_ref))
-        spec["refs"] = dict(parse_ref(top, x) for x in a.ref)
+        spec.update(repo=str(top), commit=rev(invoking if a.commit else here, a.commit or default_ref))
+        spec["refs"] = dict(parse_ref(here, x) for x in a.ref)
         rel = a.cwd if a.cwd is not None else (os.path.relpath(cwd, invoking) if cwd.is_relative_to(invoking) else "")
         spec["cwd"] = "" if rel == "." else rel
         if c and not (a.slot or a.fresh or a.keep) and p["risk"] != "critical":
             spec["slot"] = quest_slot(c, a.quest, top)  # the quest's build: a busy slot is waited for
-        if not a.commit and not a.quest and git(top, "status", "--porcelain", "--untracked-files=no"):
+        if not a.commit and not a.quest and git(here, "status", "--porcelain", "--untracked-files=no"):
             print(
-                f"note: uncommitted changes in {top} are not in the job; it runs {spec['commit'][:12]}", file=sys.stderr
+                f"note: uncommitted changes in {here} are not in the job; it runs {spec['commit'][:12]}",
+                file=sys.stderr,
             )
     if c and ids:
         converge_gate(c, a.quest, spec["commit"], fails_without=bool(spec.get("fails_without")))  # where it runs
