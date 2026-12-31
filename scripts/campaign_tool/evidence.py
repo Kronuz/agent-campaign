@@ -29,7 +29,6 @@ from .core import (
     die,
     git,
     jobs_dir,
-    read_object,
     section,
     table_cells,
 )
@@ -55,10 +54,9 @@ from .repo import (
     main_branch,
     merge_base,
     on_commits,
-    parent_of,
+    read_object,
     rev,
     same_repo,
-    worktree_paths,
 )
 from .reuse import (
     build_test,
@@ -114,28 +112,18 @@ def journal_states(c: Campaign, p: Json, name: str, branch: str) -> tuple[str, l
 def read_states(home: Path, repo: Path, path: str, head: str, journal: str) -> tuple[str, list[State], str]:
     """`journal_states` at the code's HEAD and the journal's JOURNAL commit. In one repository it walks
     only the commits since the code; across two, the journal's history back to the code's time."""
-    code = str(
-        on_commits(
-            ("code-commit", str(repo), head),
-            lambda: git(repo, "log", "-1", "--first-parent", "--format=%H %ct", head, "--", ".", ":(exclude).campaign"),
-        )
-    )
+    code = git(repo, "log", "-1", "--first-parent", "--format=%H %ct", head, "--", ".", ":(exclude).campaign")
     k, k_at = code.split() if code else ("", "0")
     mine = same_repo(repo, home)
-    base = parent_of(home, k) if mine and k else ""  # the code's parent bounds the walk
+    base = f"{k}^" if mine and k and has_ref(home, f"{k}^") else ""  # the code's parent bounds the walk
     after: list[State] = []
-    walk = (f"{base}..{journal}" if base else journal, "--", path)
-    log = on_commits(
-        (f"log {path}", str(home), *([base] if base else []), journal),
-        lambda: git(home, "log", "--format=%H %ct", *walk),
-    )
-    for line in str(log).splitlines():
+    for line in git(home, "log", "--format=%H %ct", f"{base}..{journal}" if base else journal, "--", path).splitlines():
         commit, at = line.split()
-        shown = file_at(home, commit, path).strip()
+        shown = git(home, "show", f"{commit}:{path}", check=False)
         if k and (ancestor(repo, commit, k) and commit != k if mine else int(at) < int(k_at)):
             return k, after, state_of(shown)
         after.append((int(at), state_of(shown), commit))
-    return k, after, state_of(file_at(home, base, path).strip() if base else "")
+    return k, after, state_of(git(home, "show", f"{base}:{path}", check=False) if base else "")
 
 
 def set_at_head(states: list[State], found: str) -> bool:
@@ -268,7 +256,8 @@ def outside_roots(repo: str) -> list[Path]:
     """The job store and every checkout of REPO: where a command's paths are another job's files."""
     roots = [jobs_dir().resolve()]
     if repo:
-        roots += [Path(x).resolve() for x in worktree_paths(Path(repo))]
+        listing = git(Path(repo), "worktree", "list", "--porcelain", check=False)
+        roots += [Path(x[len("worktree ") :]).resolve() for x in listing.splitlines() if x.startswith("worktree ")]
     return roots
 
 
@@ -710,10 +699,7 @@ def set_moved(repo: Path, since: str, head: str, quest: Json | None) -> list[str
 @functools.cache
 def ran_at(repo: Path, head: str, at: int) -> str:
     """The commit on HEAD's first-parent line that was the head at time AT (its newest commit by then)."""
-    if not at:
-        return ""
-    ask = lambda: git(repo, "rev-list", "-1", "--first-parent", f"--before={at}", head)  # noqa: E731
-    return str(on_commits((f"ran-at {at}", str(repo), head), ask))
+    return git(repo, "rev-list", "-1", "--first-parent", f"--before={at}", head) if at else ""
 
 
 def own_line(repo: Path, spec: Json, quest: Json | None, head: str) -> str:
@@ -762,7 +748,7 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
         if named(moved) or MUTATES.search(cmd):
             return named(moved)
         return lapsed(commit)
-    parent = parent_of(repo, commit) or die(f"{repo}: {commit} has no parent")
+    parent = git(repo, "rev-parse", f"{commit}^")
     mutation, moved = hunks(repo, parent, commit), hunks(repo, parent, head)
     then = ran_at(repo, own_line(repo, spec, quest, head), int(float(spec.get("submitted") or 0)))
     unchanged = [x for x in mutation if x not in differ(repo, commit, then or head)]

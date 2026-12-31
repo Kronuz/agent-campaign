@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import atexit
-import contextlib
 import hashlib
 import json
 import os
@@ -11,7 +9,6 @@ import re
 import shlex
 import socket
 import subprocess
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -73,10 +70,8 @@ def die(message: str) -> NoReturn:
     raise CampaignError(message)
 
 
-def sh(
-    args: list[str], cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None, stdin: str = ""
-) -> str:
-    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", env=env, input=stdin or None)
+def sh(args: list[str], cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None) -> str:
+    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", env=env)
     if check and p.returncode != 0:
         die(f"{shlex.join(args)}: {(p.stderr or p.stdout).strip()}")
     return p.stdout.strip()
@@ -88,115 +83,12 @@ def git_env() -> dict[str, str]:
     return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 
 
-def git(repo: Path, *args: str, check: bool = True, stdin: str = "") -> str:
-    return sh(["git", "-C", str(repo), *args], check=check, env=git_env(), stdin=stdin)
+def git(repo: Path, *args: str, check: bool = True) -> str:
+    return sh(["git", "-C", str(repo), *args], check=check, env=git_env())
 
 
 def git_ok(repo: Path, *args: str) -> bool:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=git_env()).returncode == 0
-
-
-_cat: dict[str, tuple[int, subprocess.Popen[bytes]]] = {}
-_cat_lock = threading.Lock()  # pool threads share each reader's pipe
-
-
-READER = ("cat-file", "--batch")
-
-
-class ReaderGone(Exception):
-    """A `cat-file` reader that exited or answered out of protocol: no answer, never "missing"."""
-
-
-def read_object(repo: Path, name: str) -> tuple[str, str, bytes] | None:
-    """An object's id, type and raw content (`REF:path`, `COMMIT^{tree}`, `COMMIT^`), or None when it
-    does not exist, through one `git cat-file --batch` per repository: the one reader of git objects.
-    A reader that fails is reaped and started again once; a second failure dies, so no failure is
-    ever an answer (nor a fact `on_commits` keeps). Outside a repository nothing exists: None."""
-    with _cat_lock:
-        for attempt in (1, 2):
-            proc = object_reader(repo)
-            try:
-                return ask_reader(proc, name)
-            except ReaderGone:
-                reap_reader(repo, proc)
-                if proc.returncode == 128 and not git_ok(repo, "rev-parse", "--git-dir"):
-                    return None  # not a repository: git's own answer, as rev-parse gives there
-                if attempt == 2:
-                    die(f"{repo}: git cat-file failed twice (exit {proc.returncode}) reading {name}")
-    return None  # unreachable: the loop returns or dies
-
-
-def object_reader(repo: Path) -> subprocess.Popen[bytes]:
-    held = _cat.get(str(repo))
-    if not held or held[0] != os.getpid():
-        proc = subprocess.Popen(
-            ["git", "-C", str(repo), *READER],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=git_env(),
-        )
-        held = _cat[str(repo)] = (os.getpid(), proc)
-    return held[1]
-
-
-def ask_reader(proc: subprocess.Popen[bytes], name: str) -> tuple[str, str, bytes] | None:
-    """One request and its answer; ReaderGone when the reader cannot give one."""
-    assert proc.stdin is not None and proc.stdout is not None
-    try:
-        proc.stdin.write(name.encode() + b"\n")
-        proc.stdin.flush()
-    except OSError as e:
-        raise ReaderGone from e
-    line = proc.stdout.readline()
-    if line.endswith((b" missing\n", b" ambiguous\n")):
-        return None
-    header = line.split()
-    if len(header) != 3 or not header[2].isdigit():
-        raise ReaderGone(line)
-    size = int(header[2])
-    data = proc.stdout.read(size)
-    if len(data) != size or proc.stdout.read(1) != b"\n":
-        raise ReaderGone(line)
-    return header[0].decode(), header[1].decode(), data
-
-
-def reap_reader(repo: Path, proc: subprocess.Popen[bytes]) -> None:
-    """Ends and waits a failed reader and forgets it, so the next request starts a new one."""
-    _cat.pop(str(repo), None)
-    with contextlib.suppress(OSError):
-        proc.kill()
-    close_pipes(proc)
-
-
-def close_pipes(proc: subprocess.Popen[bytes]) -> None:
-    for pipe in (proc.stdin, proc.stdout):
-        if pipe:
-            with contextlib.suppress(OSError):  # a dead reader's unflushed request
-                pipe.close()
-    proc.wait()
-
-
-@atexit.register
-def close_readers() -> None:
-    """Ends the `git cat-file` processes this process started."""
-    for pid, proc in _cat.values():
-        if pid == os.getpid():
-            close_pipes(proc)
-    _cat.clear()
-
-
-FIXED_REV = re.compile(r"([0-9a-f]{40}|[0-9a-f]{64})(\^\{commit\}|\^\{tree\}|\^[0-9]*|~[0-9]*)*")
-
-
-def resolve(repo: Path, expr: str) -> str:
-    """The id a revision expression rooted at a full commit id names (`C^`, `C~2`, `C^{tree}`), or ""
-    when it names nothing: what `git rev-parse --verify` says of those forms (a bare missing id it
-    echoes; this gives ""), read through the repository's reader."""
-    if not FIXED_REV.fullmatch(expr):
-        die(f"{expr}: not an expression on a commit id")
-    found = read_object(repo, expr)
-    return found[0] if found else ""
 
 
 def stamp(t: float | None = None) -> str:

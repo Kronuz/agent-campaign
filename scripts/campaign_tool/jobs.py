@@ -34,7 +34,7 @@ from .core import (
     stamp,
     write_json,
 )
-from .repo import SHA, _heads, _listed, code_tree, is_meta, on_commits, tree_map
+from .repo import _heads, _listed, code_tree, is_meta, on_commits
 
 _derived: dict[tuple[str, int], tuple[list[Json], Any]] = {}
 
@@ -290,21 +290,17 @@ def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
     """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: the files it
     reads (`job_reads`), campaign files aside."""
     reads = job_reads(read_scope(spec))
-    return [f"{entry} {path}" for path, entry in code_entries(repo, commit).items() if reads(path)]
+    listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
+    return [
+        f"{meta.split()[0]} {meta.split()[2]} {path}"
+        for meta, _, path in (x.partition("\t") for x in listing if x)
+        if not is_meta(path) and reads(path)
+    ]
 
 
 def matches_inputs(repo: Path, commit: str, globs: list[str]) -> bool:
-    return any(fnmatch.fnmatchcase(x, g) for x in code_entries(repo, commit) for g in globs)
-
-
-def code_entries(repo: Path, commit: str) -> dict[str, str]:
-    """Each path of COMMIT's code (without .campaign/) to its `mode object`: listed once per commit
-    (`tree_map`), a branch's each time."""
-    if SHA.fullmatch(commit):
-        return {path: entry for path, entry in tree_map(repo, commit).items() if path != "**"}
-    listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
-    found = {path: " ".join(meta.split()[::2]) for meta, _, path in (x.partition("\t") for x in listing if x)}
-    return {path: entry for path, entry in found.items() if not is_meta(path)}
+    listing = git(repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit).split("\0")
+    return any(fnmatch.fnmatchcase(x, g) for x in listing if x and not is_meta(x) for g in globs)
 
 
 READS_RULE = 2  # `job_reads`' version: digests on disk (`on_commits`) under another are not asked
