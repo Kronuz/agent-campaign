@@ -903,20 +903,21 @@ def failed_at(
 
 def check_runs(c: Campaign, p: Json, text: str, jobs: list[Json]) -> list[tuple[Json, bool]]:
     """The failed runs among JOBS of the one gate check a criterion's TEXT names (`named_check`):
-    its command, level and inputs, in any directory of the quest's repository, each with whether it
-    carries across merges from main by `job_for_check`'s rule (`failed_at` places them)."""
+    jobs of the identity `verify` queues it with (`check_spec`: its build and behavioral flag too), in
+    any directory of the quest's repository, each with whether it carries across merges from main by
+    `job_for_check`'s rule (`failed_at` places them)."""
     names = list(dict.fromkeys(NAMED_CHECK.findall(text)))
     check = {x["name"]: x for x in gates(p)}.get(names[0]) if len(names) == 1 else None
     if check is None or check["cmd"].startswith(CI_CHECK):
         return []
-    want = run_identity({"cmd": check["cmd"], "level": check["level"], "inputs": check.get("inputs")})
+    want = run_identity(check_spec(c.repo(p), "", check))  # its commit aside, as run_identity is
     merged = ci_covers(c) or not build_test(check)
     return [(j, merged) for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
 
 
 def run_identity(spec: Json) -> list[Any]:
     """What makes two jobs runs of one command, their code aside: a gate check's job is any job with
-    its command, level and inputs, and no directory, environment, other repository or build."""
+    its `check_spec` command, level, inputs, environment and build, and no directory or other repository."""
     fields = ("cmd", "cwd", "level", "inputs", "env", "refs", "build")
     return [spec.get(k) or None for k in fields]
 

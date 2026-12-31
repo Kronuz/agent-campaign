@@ -4,10 +4,12 @@ as `job submit --build` and `--behavioral` do; a check with neither queues as be
 from __future__ import annotations
 
 import json
+import os
 import re
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 from harness import CampaignCase, campaign_module
@@ -66,6 +68,7 @@ class CheckBuildSpec(unittest.TestCase):
 BUILD = "python3 -c \"open('built.out', 'w').write('built')\""
 READS_BUILD = "python3 -c \"import sys; sys.exit(open('built.out').read() != 'built')\""
 PASSES = "python3 app.py"
+EXITS_3 = 'python3 -c "import sys; sys.exit(3)"'
 
 
 class CheckBuildJobs(CampaignCase):
@@ -148,6 +151,26 @@ class CheckBuildJobs(CampaignCase):
         state = self.job(jid)
         self.assertEqual((state["state"], state["exit"]), ("done", 0), state)
         self.assertIn("a behavioral run, never a measurement", state["note"])
+
+    def test_a5_check_runs_finds_a_failed_run_of_a_check_with_a_build_or_behavioral_flag(self) -> None:
+        wt = self.started("fix", files="app.py")
+        self.ok(self.home, "set", "fix", "--check", f"built:light:5={EXITS_3}", "--build", f"built={BUILD}")
+        self.ok(self.home, "set", "fix", "--check", f"soak:behavioral:5={EXITS_3}")
+        self.commit(wt, {"app.py": "print(2)\n"})
+        queued = self.queued("fix")
+        for name in ("built", "soak"):
+            self.ok(self.home, "wait", queued[name], "--timeout", "90", timeout=120)
+            state = self.job(queued[name])
+            self.assertEqual((state["state"], state["exit"]), ("failed", 3), state)
+        mine = {k: v for k, v in self.env.items() if k.startswith(("CAMPAIGN_", "QUIET_"))}
+        with mock.patch.dict(os.environ, mine):
+            m = campaign_module()
+            c = m.Campaign(self.home)
+            every = m.jobs.all_jobs()
+            for name in ("built", "soak"):
+                with self.subTest(name):
+                    runs = m.evidence.check_runs(c, c.quests["fix"], f"it holds: the `{name}` check", every)
+                    self.assertEqual([j["id"] for j, _ in runs], [queued[name]])
 
 
 if __name__ == "__main__":
