@@ -128,21 +128,24 @@ def bulky(j: Json) -> bool:
 
 def prune_plan(days: float) -> Json:
     """What `job prune` does to finished jobs older than DAYS: deletes those nothing names, slims those
-    only landed or dropped quests name, and removes idle build slots. Jobs of open quests, and of
-    campaigns this machine does not know ("unknown", counted per campaign), are kept whole."""
+    only landed or dropped quests name, and removes idle build slots. Pending jobs, the jobs they run
+    --after, jobs of open quests, and of campaigns this machine does not know ("unknown", counted per
+    campaign), are kept whole."""
     reap()
     cutoff = time.time() - days * 86400
     needs = job_needs()
+    jobs = all_jobs()
+    waited = {x for j in jobs if j["state"].get("state") not in TERMINAL for x in j["spec"].get("after", [])}
     plan: Json = {"delete": [], "slim": [], "slots": [], "unknown": {}}
-    for j in all_jobs():
+    for j in jobs:
         st, spec = j["state"], j["spec"]
         owner = spec.get("campaign", "")
         if owner and owner not in needs["known"]:
             plan["unknown"][owner] = plan["unknown"].get(owner, 0) + 1
             continue
         ended = st.get("ended") or mtime(j["dir"] / "state.json") or time.time()
-        if st.get("state") not in TERMINAL or ended > cutoff or j["id"] in needs["whole"]:
-            continue
+        if st.get("state") not in TERMINAL or ended > cutoff or j["id"] in needs["whole"] or j["id"] in waited:
+            continue  # a pending job runs --after a WAITED job: gone, it would be skipped
         if (owner, spec.get("quest")) in needs["open"]:
             continue
         if j["id"] in needs["record"]:
@@ -192,7 +195,9 @@ def prune(
 ) -> None:
     """Carries out prune_plan and build_plan, logging each deletion and slimming in the job store's prune.log."""
     plan = prune_plan(days)
+    beat()
     builds = build_plan(build_days)
+    beat()
     for j in plan["delete"]:
         print(f"delete {j['id']}  {j['state'].get('state')}  {j['spec'].get('what', '')}")
     for j in plan["slim"]:
@@ -245,14 +250,19 @@ def prune(
     print(f"deleted {jobs}, slimmed {slim} and removed {slots} (older than {days:g} days) and {dirs}")
 
 
+PRUNE_EVERY = 86400.0  # the worker's prune runs this often, whatever its queue holds
+
+
 def daily_prune(beat: Callable[[], None]) -> bool:
-    """The worker's housekeeping once its queue empties: `job prune` with its defaults, at most once a
-    day (CAMPAIGN_AUTO_PRUNE=0 turns it off). True when it ran."""
+    """The worker's housekeeping on any tick, whatever its queue holds: `job prune` with its defaults,
+    at most every PRUNE_EVERY (CAMPAIGN_AUTO_PRUNE=0 turns it off), then a warning, logged and
+    notified, while free disk stays under disk_warn. It keeps every pending job, its slot and its
+    afters (`prune_plan`). True when it ran."""
     if os.environ.get("CAMPAIGN_AUTO_PRUNE") == "0":
         return False
     mark = jobs_dir() / ".pruned"
     last = mtime(mark)
-    if last is not None and time.time() - last < 86400:
+    if last is not None and time.time() - last < PRUNE_EVERY:
         return False
     mark.touch()
     try:
