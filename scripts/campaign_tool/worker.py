@@ -14,6 +14,7 @@ import shutil
 import signal
 import statistics
 import sys
+import threading
 import time
 from collections import ChainMap, Counter
 from collections.abc import Callable, Collection, Iterator
@@ -1402,6 +1403,57 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     return cancelled
 
 
+TICK_CAP = float(os.environ.get("CAMPAIGN_TICK_CAP_SECONDS", "900"))  # a tick this long is wedged: no beat
+
+
+class WorkerPulse:
+    """The worker's heartbeat, apart from its tick: a thread touches HOME's heartbeat once it is half
+    STALE old while HOME names ME and the current tick has run under TICK_CAP. A starter then finds a
+    live worker stale only once its process stops (killed, stopped) or its tick wedges."""
+
+    def __init__(self, home: Path, me: str) -> None:
+        self.home, self.me = home, me
+        self.began = time.monotonic()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.beat, daemon=True)
+
+    def beat(self) -> None:
+        capped = 0.0
+        while not self.done.wait(STALE / 10):
+            ran = time.monotonic() - self.began
+            if ran >= TICK_CAP:
+                if capped != self.began:
+                    capped = self.began
+                    worker_log(f"worker {self.me} stops beating: its tick has run {ran:.0f}s, past {TICK_CAP:.0f}s")
+                continue
+            with contextlib.suppress(OSError):
+                if (self.home / "pid").read_text() != self.me:
+                    return  # another worker took the home: its own beat keeps it
+                if time.time() - (mtime(self.home / "heartbeat") or 0.0) >= STALE / 2:
+                    (self.home / "heartbeat").touch()
+
+
+class TickLaps:
+    """How long each step of one tick took, to name the slowest of a tick past STALE."""
+
+    def __init__(self) -> None:
+        self.start = self.last = time.monotonic()
+        self.took: dict[str, float] = {}
+
+    def lap(self, step: str) -> None:
+        now = time.monotonic()
+        self.took[step] = self.took.get(step, 0.0) + now - self.last
+        self.last = now
+
+    def long_tick(self) -> str:
+        """The worker.log line for a tick that ran STALE or longer; "" for a shorter one."""
+        total = time.monotonic() - self.start
+        if total < STALE or not self.took:
+            return ""
+        step = max(self.took, key=lambda k: self.took[k])
+        return f"tick took {total:.0f}s, past the {STALE:.0f}s bound: slowest step {step} {self.took[step]:.0f}s"
+
+
 @contextlib.contextmanager
 def start_lock() -> Iterator[None]:
     """Starters check, clear and take the home one at a time, and a worker removes its own under the
@@ -1484,9 +1536,18 @@ def cmd_worker(a: argparse.Namespace) -> int:
     sampled = 0.0
     verdicts: dict[str, tuple[str, str]] = {}  # each queued job's superseded verdict (`cancel_superseded`)
     idle: Json = {}  # idle.log's last line (`note_idle`)
+    pulse = WorkerPulse(home, me)
     try:
         (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
+        pulse.thread.start()
+
+        def tick_ended(laps: TickLaps) -> None:
+            if line := laps.long_tick():
+                worker_log(f"worker {me} {line}")
+
         while True:
+            pulse.began = time.monotonic()
+            laps = TickLaps()
             try:
                 if (owner := (home / "pid").read_text()) != me:
                     worker_log(f"worker {me} stops: worker {owner} took the home")  # one worker at a time
@@ -1494,18 +1555,25 @@ def cmd_worker(a: argparse.Namespace) -> int:
             except FileNotFoundError:
                 worker_log(f"worker {me} stops: its home is gone")
                 return 0
-            (home / "heartbeat").touch()
+            (home / "heartbeat").touch()  # as each tick begins: tests' `worker_ticked` reads it
             reap_runners(runners)
             reap()
+            laps.lap("reap")
             watch_calls()
+            laps.lap("watch_calls")
             jobs = all_jobs()
+            laps.lap("all_jobs")
             if cancel_superseded(jobs, verdicts):
                 jobs = all_jobs()
+            laps.lap("cancel_superseded")
             from .todo import lead_todo  # noqa: PLC0415  # todo reads this module's slots: a cycle at import
 
             mailing = lead_todo(jobs, time.time())  # the leads' to-do, as mail, while one lives
+            laps.lap("lead_todo")
             if not any(j["state"].get("state") in ("queued", "running") for j in jobs):
                 if daily_prune((home / "heartbeat").touch):
+                    laps.lap("daily_prune")
+                    tick_ended(laps)
                     continue  # whatever arrived while it pruned
                 if not mailing:
                     worker_log(f"worker {me} stops: no job queued or running")
@@ -1519,6 +1587,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
                 for jid, u in measured.items():  # what queue health counts after the job ends
                     if u["slots"] > 1 and since:
                         add_charge(jd / jid, (u["slots"] - 1) * (sampled - since))
+                laps.lap("meter")
             turn = window_info()
             charges = {k: int(v["slots"]) for k, v in use.items()}
             why: Json = {}
@@ -1529,6 +1598,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
                     atomic_write(jobs_dir() / ".window", json.dumps(window) + "\n")
                 else:
                     (jobs_dir() / ".window").unlink(missing_ok=True)
+            laps.lap("plan")
             for j in skip:
                 if claim(j):
                     finish(load_job(j["dir"]), -1, "skipped", "a job it runs after did not succeed")
@@ -1537,6 +1607,8 @@ def cmd_worker(a: argparse.Namespace) -> int:
                     admit(j)  # built: its runner takes its hold
                 elif slot_claim(j):
                     runners.add(spawn(["_run", str(j["dir"])], j["dir"] / "runner.log").pid)
+            laps.lap("start")
+            tick_ended(laps)
             if "stop" in asked:
                 worker_log(f"worker {me} stops: asked to")
                 return 0
@@ -1549,6 +1621,9 @@ def cmd_worker(a: argparse.Namespace) -> int:
             worker_log(f"worker {me} stops: {type(e).__name__}: {e}")
         raise
     finally:
+        pulse.done.set()
+        if pulse.thread.is_alive():
+            pulse.thread.join()  # no beat lands in the home it removes
         with contextlib.suppress(OSError, ValueError), start_lock():
             if int((home / "pid").read_text()) == os.getpid():
                 shutil.rmtree(home, ignore_errors=True)
