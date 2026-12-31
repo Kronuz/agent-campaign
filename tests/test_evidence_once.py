@@ -113,7 +113,7 @@ class Hold(CampaignCase):
         set_state(self, wt, "fix", "working")
         brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         return wt
 
@@ -233,7 +233,7 @@ class Hold(CampaignCase):
         self.ok(self.home, "new", "later", "--title", "later", "--risk", "low", "--check", "unit=true")
         brief = self.records / ".campaign/demo/quests/later.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 holds: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         cmd = ("job", "submit", "--quest", "later", "--for", "A1", "--", "true")
         self.fails(self.home, *cmd, match="held: the journal State is ''")  # planned, no branch: no State
 

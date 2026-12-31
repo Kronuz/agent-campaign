@@ -218,7 +218,7 @@ class LeadDriver(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         self.started("oncl", files="oncl.py", check="unit=true")
         pushed = self.commit(self.wt("oncl"), {"oncl.py": "done\n"})  # CI runs only at this commit
@@ -251,7 +251,7 @@ class LeadDriver(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "queued", "conclusion": ""}]\'\n')
         gh.chmod(0o755)
@@ -357,7 +357,7 @@ class LeadDriver(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         asked, gh = self.root / "gh-calls", self.root / "bin" / "gh"
         queued = '[{"name": "build", "status": "queued", "conclusion": ""}]'
         gh.write_text(f"#!/bin/sh\necho \"$*\" >> {asked}\necho '{queued}'\n")
@@ -385,7 +385,7 @@ class LeadDriver(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         r = self.root
         (r / "gh-answer").write_text(answer + "\n")
         (r / "gh-exit").write_text("0\n")

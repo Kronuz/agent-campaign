@@ -358,7 +358,7 @@ class WorkerWatchdog(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.parent.mkdir(exist_ok=True)
         queued = '[{"name": "build", "status": "queued", "conclusion": ""}]'

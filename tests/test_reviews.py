@@ -173,12 +173,12 @@ class ReviewBinding(CampaignCase):
         self.ok(self.home, "accept", "feat", "correctness")  # commits the review with its acceptance
         self.assertEqual(self.git(self.records, "status", "--porcelain", "--", str(review)), "")
         accepted = self.quest("feat")["accepted"]["correctness"]["review"]
-        self.assertEqual(accepted, self.git(self.records, "rev-parse", f"HEAD:{review.relative_to(self.home)}"))
+        self.assertEqual(accepted, self.git(self.records, "rev-parse", f"HEAD:{review.relative_to(self.records)}"))
         review.write_text(
             review.read_text().replace("Verdict: APPROVE", "Verdict: CHANGES")
             + "| C1 | yes | defect | leak | p | f |\n"
         )
-        self.git(self.home, "commit", "-qam", "the reviewer changed its ruling")
+        self.git(self.records, "commit", "-qam", "the reviewer changed its ruling")
         self.fails(self.home, "land", "feat", match="correctness review changed after it was accepted")
 
     def test_an_acceptance_without_review_content_reads_as_void(self) -> None:
@@ -549,8 +549,8 @@ class ReviewAfterEvidence(CampaignCase):
         folder = self.records / ".campaign/demo/reviews"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "feat-correctness.md").write_text(text)
-        self.git(self.home, "add", ".campaign/demo/reviews")
-        self.git(self.home, "commit", "-q", "-m", "review feat correctness")
+        self.git(self.records, "add", ".campaign/demo/reviews")
+        self.git(self.records, "commit", "-q", "-m", "review feat correctness")
 
     def head(self) -> str:
         return self.git(self.wt("feat"), "rev-parse", "HEAD")
@@ -578,7 +578,7 @@ class ReviewAfterEvidence(CampaignCase):
         jid = self.submit(self.wt("feat"), "--quest", "feat", "--", "python3 gate.py")  # the review waits on it
         hunt = self.records / ".campaign/demo/hunt.md"
         hunt.write_text(hunt.read_text() + "| slow merge | job J1 row 3 | lib/merge.py | . | open |\n")
-        self.git(self.home, "commit", "-qam", "hunt row")
+        self.git(self.records, "commit", "-qam", "hunt row")
         deadline = time.monotonic() + 60  # a queued job holds the advice back: wait until it runs
         while self.job(jid)["state"] != "running" and time.monotonic() < deadline:
             time.sleep(0.1)

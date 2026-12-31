@@ -241,7 +241,7 @@ class Map(CampaignCase):
         wt = self.started("fix", files="app.py,docs/**", milestone="M1")
         brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("## Outcome\n", "## Outcome\n\nPrints two instead of one.\n", 1))
-        self.git(self.home, "commit", "-q", "-am", "fix outcome")
+        self.git(self.records, "commit", "-q", "-am", "fix outcome")
         journal = ".campaign/demo/journal/fix.md"
         result = (
             self.record_path(wt, journal)
@@ -312,7 +312,7 @@ class Map(CampaignCase):
         self.assertNotIn("none yet", out)  # reviewed by the process of its time
         plan = self.records / ".campaign/demo/PLAN.md"
         plan.write_text(plan.read_text().replace("| <M1> | <ids> | <command> |", "| M9 | | grep -E 'a\\|b' x |"))
-        self.git(self.home, "commit", "-q", "-am", "an empty milestone")
+        self.git(self.records, "commit", "-q", "-am", "an empty milestone")
         out = self.ok(self.home, "map").out
         self.assertIn("## ⬜ M9: no quests yet", out)
         self.assertIn("Validation on main: grep -E 'a|b' x\n", out, "an escaped pipe split the cell")

@@ -218,7 +218,7 @@ class QuestPRs(CampaignCase):
         state = self.state()  # the record lost: the branch's open PR is taken, never a second one
         del state["pull_requests"]
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-qam", "lose the PR record")
+        self.git(self.records, "commit", "-qam", "lose the PR record")
         self.assertIn("feat: PR #1 adopted", self.ok(self.home, "pr", "feat").out)
         self.assertEqual(self.state()["pull_requests"]["feat"]["number"], 1)
         self.assertEqual(len(self.prs()), 1)
@@ -402,7 +402,7 @@ class QuestPRs(CampaignCase):
         state = self.state()
         del state["pull_requests"]
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-qam", "lose the PR record")
+        self.git(self.records, "commit", "-qam", "lose the PR record")
         self.assertIn("feat: closed PR #1 reopened and adopted", self.ok(self.home, "pr", "feat").out)
         self.assertEqual([(p["number"], p["state"]) for p in self.prs()], [(1, "OPEN")])
         self.assertEqual(self.state()["pull_requests"]["feat"]["number"], 1)
@@ -552,7 +552,7 @@ class QuestPRs(CampaignCase):
         state = self.state()
         del state["pull_requests"]
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-qam", "lose the PR record")
+        self.git(self.records, "commit", "-qam", "lose the PR record")
 
     def test_c5_a_landing_killed_at_its_check_merge_records_nothing_and_a_rerun_lands_once(self) -> None:
         _, head = self.landable("feat")

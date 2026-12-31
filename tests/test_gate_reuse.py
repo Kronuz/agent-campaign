@@ -12,7 +12,7 @@ class GateReuse(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)

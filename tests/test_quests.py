@@ -453,7 +453,7 @@ class Ownership(CampaignCase):
         state["quests"]["words"].update(status="blocked", reason="needs seg (D43)")
         state["quests"]["book"].update(status="blocked", reason="owner: later, after seg")
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-qam", "old blocks")
+        self.git(self.records, "commit", "-qam", "old blocks")
         self.assertIn("words planned", self.ok(self.home, "brief").out)
         self.ok(self.home, "set", "seg", "title=segmenter")
         words, book = self.quest("words"), self.quest("book")

@@ -525,16 +525,17 @@ repository moves with `--campaign NAME --to DIR`.
 |---|---|---|---|---|
 | M0 on main | main tracks `.campaign/NAME/`; no DIR | the code checkout | preflight, copy, verify, marker: M1 | a `DIR.migrating` is discarded and copied again |
 | M1 copied | DIR has the marker; the registry names the code | the code checkout | preflight; copies again if main's `.campaign/NAME` tree is not the marker's, else registry and pointer to DIR, mail and ledgers to DIR's `.git`, each in-flight journal to `DIR-wt`: M2 | the rerun continues |
-| M2 switched | registry and pointers name DIR; `migrated.moving` lists the journals not yet done; main still tracks the tree, unread | DIR | preflight; per journal in `moving`: its branch of the code resets its records to its base (one commit), then its name leaves `moving` (one commit in DIR), and a quest gone since the copy is not recreated; one commit on main deletes `.campaign/NAME/`: M3 | the rerun continues |
+| M2 switched | registry and pointers name DIR; `migrated.moving` lists the journals not yet done; main still tracks the tree, unread | DIR | preflight; the mail and ledgers still in the code's `.git` (DIR's are never replaced: a message whose id DIR gave out since gets the next); per journal in `moving`: its branch of the code resets its records to its base (one commit), then its name leaves `moving` (one commit in DIR), and a quest gone since the copy is not recreated; one commit on main deletes `.campaign/NAME/`: M3 | the rerun continues |
 | M3 done | main's last commit on `.campaign/NAME` is the removal; `moving` is empty | DIR | prints "migrated at SHA", writes nothing | - |
 
 Preflight: the code's main checkout is on main with no uncommitted change and no untracked record.
 `--undo` at M1 removes DIR. At M2 or M3 it commits DIR's `.campaign/NAME/` on main as it is now (one
 commit; `code`, `migrated`, `"../<Repo>"` and the moved `ident` undone), points the registry and the
-quest worktrees back, moves the mail and ledgers back, gives each in-flight journal its place in the
-code repository again with DIR's latest text, removes DIR's journal worktrees, and commits
-`migrated.undone` in DIR, which keeps its history: a later `migrate` refuses DIR until it is moved
-away, never discards it.
+quest worktrees back, moves the mail and ledgers back, gives each journal still in flight its place
+in the code repository again with DIR's latest text (a quest landed since stays as it landed),
+removes DIR's journal worktrees, and commits `migrated.undone` in DIR, which keeps its history: a
+later `migrate` refuses DIR until it is moved away, never discards it. It refuses, naming it, a
+quest started since the move: its journal lives only in DIR.
 
 `campaign migrate` in a home whose quests are all elsewhere, or that names its `code`, answers
 "records already apart". `CAMPAIGN_MIGRATE_STOP=copy|switch` ends a run after that step (tests).

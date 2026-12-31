@@ -117,7 +117,7 @@ class Evidence(CampaignCase):
         self.fails(self.home, "land", "fix", match=": A3 (")
         plan = self.records / ".campaign/demo/PLAN.md"
         plan.write_text(plan.read_text() + "| D1 | 2026-11-08 | name it fix | owner | short |\n")
-        self.git(self.home, "commit", "-qam", "decision D1")
+        self.git(self.records, "commit", "-qam", "decision D1")
         out = self.ok(self.home, "status", "fix").out
         self.assertIn("A4  met      [manual] the output reads well", out)
         self.ok(self.home, "land", "fix")
@@ -144,10 +144,10 @@ class Evidence(CampaignCase):
         refused = self.fails(self.home, "land", "fix", match="criteria without evidence at")
         self.assertIn(": A3-A4 (", refused.text)  # two checks named, and no evidence at all
         brief.write_text(brief.read_text().replace("the `unit` check and the `lint` check", "the `lint` check"))
-        self.git(self.home, "commit", "-qam", "one check")
+        self.git(self.records, "commit", "-qam", "one check")
         self.submit(wt, "--quest", "fix", "--for", "A4", "--fails-without", "--", "true")  # passes: no failing test
         brief.write_text(brief.read_text().replace("a regression test", "the `unit` check"))
-        self.git(self.home, "commit", "-qam", "named")
+        self.git(self.records, "commit", "-qam", "named")
         self.run_cli(self.home, "wait", "--quest", "fix", "--timeout", "60")
         self.fails(self.home, "land", "fix", match=": A4 (")  # a passing check, but no failing job without the fix
         mutant = self.submit(wt, "--quest", "fix", "--for", "A4", "--fails-without", "--", FAILS)
@@ -465,7 +465,7 @@ class Evidence(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)
@@ -476,7 +476,7 @@ class Evidence(CampaignCase):
         b = self.started("b", files="lib/**,notes/**")
         brief = self.records / ".campaign/demo/quests/b.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the probe passes: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(b, {"lib/util.py": "X = 2\n", "notes/n.txt": "1\n2\n3\n4\n5\n6 b\n"})
         check = "grep -q 2 lib/util.py && grep -q 6 notes/n.txt"  # also reads the file main changes below
         probe = self.submit(b, "--quest", "b", "--", check)
@@ -629,7 +629,7 @@ class Evidence(CampaignCase):
         bad_only = self.started("other", files="lib/**")
         brief = self.records / ".campaign/demo/quests/other.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 holds: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(bad_only, {"lib/util.py": "X = 2\n"})
         test = failing("grep -q 2 lib/util.py")
         plain = self.submit(bad_only, "--quest", "other", "--for", "A1", "--", test)
@@ -1157,7 +1157,7 @@ class Askers(CampaignCase):
                 status="landed", landed=[{"final": True, "commit": main, "at": "2026-12-01T00:00:00"}]
             )
             state.write_text(json.dumps(data, indent=2) + "\n")
-            self.git(self.home, "commit", "-qam", "perf: q2 landed")
+            self.git(self.records, "commit", "-qam", "perf: q2 landed")
             after = look()
         self.assertIn(f"`campaign job rerun {shared}`", after)
         self.env["CAMPAIGN"] = "demo"

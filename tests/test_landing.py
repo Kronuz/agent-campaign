@@ -21,7 +21,7 @@ class FeatureModel(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)
@@ -239,7 +239,7 @@ class Increments(CampaignCase):
         self.git(self.records, "commit", "-qam", "nothing lands early")
         self.fails(self.home, "land", "big", "--upto", first, "--reason", why, match="says None under 'May land early'")
         brief.write_text(text)  # the template's placeholder: internal code behind tests may land early
-        self.git(self.home, "commit", "-qam", "the default")
+        self.git(self.records, "commit", "-qam", "the default")
         self.verified("big")
         self.fails(self.home, "land", "big", "--upto", "quest/demo/big", "--reason", why, match="the whole quest")
         self.ok(self.home, "land", "big", "--upto", first, "--reason", why)
@@ -405,7 +405,7 @@ class Integration(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         wt = self.started("fix", files="app.py", check="unit=true")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.verified("fix")
@@ -422,7 +422,7 @@ class Integration(CampaignCase):
         state = self.state()
         state["ci"] = "github"
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         wt = self.started("fix", files="app.py", check="unit=true")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.verified("fix")
@@ -543,7 +543,7 @@ class Recovery(CampaignCase):
         state = self.state()
         state["landing"] = {"id": "fix", "target": head, "final": True, "mode": "ff", "at": "now"}
         (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "intent on disk")
+        self.git(self.records, "commit", "-q", "-am", "intent on disk")
         r = self.ok(self.home, "new", "next", "--title", "next")
         self.assertIn("main never moved", r.err)
         self.assertEqual(self.quest("fix")["status"], "active")
