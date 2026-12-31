@@ -256,7 +256,7 @@ class CiReuse(CampaignCase):
         self.git(b, "merge", "-q", "--no-edit", "main")  # a clean merge, not pushed: no runs
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home)
+            c = tool.Campaign(self.records)
             self.assertTrue(tool.ci.ci_waiting(c, c.quests["b"]))
 
     def test_a_ci_criterion_counts_the_heads_ci_across_a_clean_merge(self) -> None:

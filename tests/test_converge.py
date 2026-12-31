@@ -203,7 +203,7 @@ class Converge(CampaignCase):
         self.quest_with_criteria()
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
             self.assertEqual(tool.reviews.converge_open(c, "feat", []), "")
             with mock.patch.object(tool.status, "treadmill", return_value="barren"):
                 self.assertIn(
@@ -327,7 +327,7 @@ class Converge(CampaignCase):
     def history(self, lens: str, pid: str = "feat") -> list[str]:
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            return tool.reviews.review_history(tool.Campaign(self.home, "demo"), pid, lens)
+            return tool.reviews.review_history(tool.Campaign(self.records, "demo"), pid, lens)
 
     def test_f1_a_task_head_is_gated_too(self) -> None:
         wt = self.quest_with_criteria()

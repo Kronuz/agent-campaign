@@ -1144,7 +1144,7 @@ class Askers(CampaignCase):
         rev = self.git(self.home, "rev-parse", "quest/demo/fix")
 
         def look() -> str:
-            c = tool.campaign.Campaign(self.home, "demo")
+            c = tool.campaign.Campaign(self.records, "demo")
             gaps = tool.reviews.landing_gap_kinds(c, "fix", rev, final=True, ci=False)
             return next((g.text for g in gaps if g.kind == "stale"), "")
 

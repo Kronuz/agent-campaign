@@ -293,7 +293,7 @@ class FailedRuns(CampaignCase):
         mine = {k: v for k, v in self.env.items() if k.startswith(("CAMPAIGN_", "QUIET_"))}
         with mock.patch.dict(os.environ, mine):
             m = campaign_module()
-            c = m.Campaign(self.home)
+            c = m.Campaign(self.records)
             journals = m.journals_at(c, self.home, head, "fix")
             once = m.criteria_evidence(c, "fix", [head], journals)["A1"]
             twice = m.criteria_evidence(c, "fix", [head, head], journals)["A1"]

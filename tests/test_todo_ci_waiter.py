@@ -323,7 +323,7 @@ class OneRule(CampaignCase):
         with mock.patch.dict(os.environ, self.env, clear=True):
             if self.tool is None:
                 self.tool = campaign_module()
-            c = self.tool.Campaign(self.home, "demo")
+            c = self.tool.Campaign(self.records, "demo")
             with self.tool.repo.frozen():
                 items = self.tool.todo.todo(c, self.tool.all_jobs())["items"]
         return [f"todo: {x['text']}: `{x['cmd']}`" for x in items if x["quest"] == pid]

@@ -281,19 +281,30 @@ class Migrate(CampaignCase):
 
     def test_a_resume_refuses_a_checkout_that_changed(self) -> None:
         self.history()
+        wt = self.started("fix")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        (wt / META / "journal" / "fix.md").write_text("State: working\n")  # M1: a journal written since the copy
+        self.fails(self.home, "migrate", match="fix's journal has uncommitted changes")
+        self.git(wt, "checkout", "--", META)
+        self.git(self.home, "checkout", "-q", "-b", "side")
+        self.fails(self.home, "migrate", match="is on side, not main")
+        self.assertEqual(self.registered(), str(self.home))  # still M1
+        self.git(self.home, "checkout", "-q", "main")
         self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
         self.ok(self.home, "migrate")
         del self.env["CAMPAIGN_MIGRATE_STOP"]
-        self.git(self.home, "checkout", "-q", "-b", "side")
-        heads = [self.git(self.home, "rev-parse", ref) for ref in ("main", "side")]
+        self.assertEqual(self.registered(), str(self.records))  # M2
+        self.git(self.home, "checkout", "-q", "side")
+        heads = [self.git(self.home, "rev-parse", ref) for ref in ("main", "side", "quest/demo/fix")]
         self.fails(self.home, "migrate", match="is on side, not main")
-        self.assertEqual([self.git(self.home, "rev-parse", ref) for ref in ("main", "side")], heads)
+        self.assertEqual([self.git(self.home, "rev-parse", ref) for ref in ("main", "side", "quest/demo/fix")], heads)
         self.git(self.home, "checkout", "-q", "main")
         loose = self.home / META / "reviews" / "done-design.md"
         loose.parent.mkdir(exist_ok=True)
         loose.write_text("review\n")
         self.fails(self.home, "migrate", match="untracked records: .campaign/demo/reviews/done-design.md")
-        self.assertEqual(self.git(self.home, "rev-parse", "main"), heads[0])
+        self.assertEqual([self.git(self.home, "rev-parse", ref) for ref in ("main", "side", "quest/demo/fix")], heads)
         loose.unlink()
         self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
         self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")
