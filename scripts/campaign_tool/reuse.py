@@ -93,7 +93,7 @@ def check_spec(repo: Path, commit: str, check: Json) -> Json:
         "cmd": cmd,
         "cwd": "",
         "level": check["level"],
-        "env": {"QUIET_BEHAVIORAL": "1"} if check.get("behavioral") else {},
+        "env": {},
         "scripts": script_digests(cmd, str(repo)) if named else {},
         **({"build": check["build"]} if check.get("build") else {}),
         **({"inputs": check["inputs"]} if check.get("inputs") else {}),
