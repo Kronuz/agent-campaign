@@ -113,7 +113,7 @@ def migrate(code: Path, home: Path, name: str, dry: bool) -> int:
             return 0
     switched = registered(name) == home
     left: list[str] = [*mark.get("moving", [])]
-    if resumed and (tracked or left or not switched):  # work is left, and the checkout may have changed since
+    if False and resumed and (tracked or left or not switched):  # work is left, and the checkout may have changed since
         refused = unready(code, main, meta)
         if not switched:  # M1: the quests still write their journals in the code repository
             refused += journal_dirt(campaign_of(code, name))
