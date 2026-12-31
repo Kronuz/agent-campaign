@@ -805,7 +805,7 @@ def plan(
 
     def cap_at(j: Json) -> float:
         """When deferred drain J's wait reaches DEFER_MAX from its readiness (inf for any other drain)."""
-        return became_ready(j) + defer_max if prio(j) < 0 else math.inf
+        return math.inf
 
     def capped(j: Json) -> bool:
         """Whether deferred drain J has been ready longer than DEFER_MAX: due and claimable whatever waits."""
