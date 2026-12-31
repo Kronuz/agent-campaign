@@ -614,8 +614,7 @@ def finish(job: Json, code: int, state: str, note: str = "", fence: int = 0) -> 
         shutil.rmtree(d / "claim", ignore_errors=True)  # the worker claims the next attempt anew
         shutil.rmtree(d / "admitted", ignore_errors=True)
         note = f"requeued at {stamp()}: attempt {attempt} {state}" + (f" (exit {code})" if state == "failed" else "")
-        kept = {"voids": voids} if voids else {}  # CAMPAIGN_VOID_RETRIES bounds the job's voids, not each attempt's
-        write_json(d / "state.json", {"state": "queued", "attempt": attempt + 1, **kept, "note": note})
+        write_json(d / "state.json", {"state": "queued", "attempt": attempt + 1, "note": note})
         return True
     began = attempt_dir(job) / "began"
     st.update(state=state, exit=code, ended=time.time())

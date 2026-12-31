@@ -1498,7 +1498,6 @@ def reap() -> None:
                     {
                         "state": "queued",
                         "attempt": attempt + 1,
-                        **({"voids": st["voids"]} if st.get("voids") else {}),  # its voids count across requeues
                         "note": f"requeued at {stamp()}: attempt {attempt} {why}",
                     },
                 )
