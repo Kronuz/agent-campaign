@@ -391,7 +391,7 @@ def undo(code: Path, home: Path, name: str) -> int:
     if git(code, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != main:
         refused.append(f"{code} is not on {main}")
     live = flying(campaign_of(home, name))  # a quest landed or dropped since the copy stays as HOME has it
-    flown: dict[str, Json] = {j: f for j, f in mark.get("flying", {}).items() if j in live}
+    flown: dict[str, Json] = mark.get("flying", {})
     refused += [f"{j} started since the move: land or drop it first" for j in live if j not in flown]
     if refused:
         die(f"{name} cannot move back:\n  " + "\n  ".join(refused))
