@@ -265,7 +265,10 @@ class Fairness(unittest.TestCase):
     def test_a_deferred_drain_behind_light_work_holds_no_later_turn_back(self) -> None:
         """C10 (stale_since): W's deferred drain waits behind priority-1 light work for hours after X's four
         drains. The turn X9 and Y's three newer drains fall due in counts from its own opening, and X9,
-        submitted first, is held first."""
+        submitted first, is held first. DEFER_MAX is past the 6 h stream, so W stays deferred throughout."""
+        pinned = mock.patch.dict(os.environ, {"CAMPAIGN_DEFER_MAX": str(7 * 3600)})
+        pinned.start()
+        self.addCleanup(pinned.stop)
         queue = light_stream(1000, "z", (0, 60), 1, took=240, minutes=5, priority=1)
         queue += light_stream(100, "z", (60, 6 * 3600), 60, took=240, minutes=5, priority=1)
         queue += [q(1 + i, "exclusive", "x", i, 600) for i in range(4)]
