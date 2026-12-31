@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from .core import (
 )
 from .jobs import (
     ALL,
+    BUILD_FILES,
     Line,
     _jobs,
     all_jobs,
@@ -49,6 +50,7 @@ from .jobs import (
     moved_since,
     mover,
     outside_only,
+    read_scope,
     read_stamp,
     runs_on,
     shown,
@@ -108,21 +110,44 @@ CODE_DIRS = ("tests", "test", "bench", "benches")  # what lies under these runs,
 CARRY_DEPTH = 40  # how many first-parent commits back evidence is looked for (docs-only commits, merges from main)
 
 
-def doc_path(path: str, cmd: str, tested: Sequence[str] = (), cwd: str = "") -> bool:
-    """Whether PATH is documentation that the command CMD, run in CWD, does not read (`job_reads`:
-    what it names or makes code, and the build files), and that no TESTED glob (config `tested_docs`:
-    docs that tests execute) matches."""
-    return docs_unnamed(path, cmd, tuple(tested), cwd)
+def doc_path(path: str, tested: Sequence[str] = ()) -> bool:
+    """Whether PATH is documentation (DOC_PATHS, outside CODE_DIRS; never a dependency list or a build
+    file) that no TESTED glob (config `tested_docs`: docs that tests execute) matches. Job-free: what a
+    job reads besides is `job_code`'s."""
+    return docs_only(path, tuple(tested))
 
 
 @functools.lru_cache(maxsize=1 << 16)
-def docs_unnamed(path: str, cmd: str, tested: tuple[str, ...], cwd: str) -> bool:
-    parts = path.split("/")
-    if job_reads({"cmd": cmd, "cwd": cwd})(path) or any(fnmatch.fnmatchcase(path, g) for g in tested):
+def docs_only(path: str, tested: tuple[str, ...]) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    if any(fnmatch.fnmatchcase(path, g) for g in tested) or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES):
         return False
+    return prose(path)
+
+
+WRITE_UPS = ("*.md", "*.mdx", "*.rst")  # prose no script reads as data (.txt often is)
+
+
+def write_up(path: str) -> bool:
+    """Whether PATH is a write-up: prose (`prose`) in markup, which a script beside it never reads."""
+    return prose(path) and any(fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], g) for g in WRITE_UPS)
+
+
+def prose(path: str) -> bool:
+    """Whether PATH is documentation by its name and place: DOC_PATHS outside CODE_DIRS, and no
+    dependency list."""
+    parts = path.split("/")
     if set(parts[:-1]) & set(CODE_DIRS) or any(fnmatch.fnmatchcase(parts[-1], g) for g in DEPENDENCY_LISTS):
         return False
     return any(fnmatch.fnmatchcase(path, g) for g in DOC_PATHS)
+
+
+def job_code(spec: Json, tested: Sequence[str]) -> Callable[[str], bool]:
+    """The paths that are code to job SPEC, as a test of a root-relative path: what it reads
+    (`job_reads`), and every other path but the documentation `doc_path` finds. The one test:
+    evidence carries across, and a script-made mutant holds across, changes to none."""
+    reads = job_reads(read_scope(spec))
+    return lambda path: reads(path) or not doc_path(path, tested)
 
 
 def tested_docs(spec: Json) -> list[str]:
@@ -156,28 +181,26 @@ def carried_ancestors(
 ) -> list[tuple[str, list[str], int]]:
     """COMMIT's nearest first-parent ancestors whose evidence counts at COMMIT, each with the docs it
     ignores and the merges from main it crosses: every commit between changes only documentation the
-    job does not read (`job_reads`: its --inputs, the build files, what its command names), or, with
-    MERGED, brings main's changes that touch none of the quest's FILES (its file set and own changes)
-    nor a file the job reads. A measurement (strict, exclusive) without --inputs crosses only main's
-    documentation."""
-    cmd, cwd, reads = spec["cmd"], spec.get("cwd", ""), job_reads(spec)
+    job does not read (`job_code`: no code to it), or, with MERGED, brings main's changes that touch
+    none of the quest's FILES (its file set and own changes) nor a file the job reads (`job_reads`),
+    whatever its level: a check's job and an evidence job carry by this one rule."""
+    reads, code_to = job_reads(read_scope(spec)), job_code(spec, tested)
     line = on_commits(
         ("first-parents", str(repo), commit),
         lambda: git(repo, "rev-list", "--first-parent", f"--max-count={CARRY_DEPTH + 1}", commit).split(),
     )
     main_head = rev(repo, main_branch(repo)) if merged else ""
-    own = set(own_code(repo, main_head, commit, cmd, tested, cwd=cwd)) if merged else set()
-    measured = spec.get("level") in HEAVY and not spec.get("inputs")
+    own = set(own_code(repo, main_head, commit)) if merged else set()
 
     def touches(path: str) -> bool:
-        return measured or path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
+        return path in own or any(fnmatch.fnmatch(path, g) for g in files) or reads(path)
 
     out: list[tuple[str, list[str], int]] = []
     ignored: set[str] = set()
     merges, newer = 0, commit
     for older in line[1:]:
         paths = [x for x in changed(repo, older, newer) if not is_meta(x)]
-        code = [x for x in paths if reads(x) or not doc_path(x, cmd, tested, cwd)]
+        code = [x for x in paths if code_to(x)]
         if merged and from_main(repo, newer, main_head):
             if any(touches(x) for x in code):
                 break
@@ -227,11 +250,11 @@ def placed_at(spec: Json, commit: str, *, merged: bool, files: Sequence[str], ke
     return any(job_key({**spec, "commit": x}) == key for x, _, _ in carried)
 
 
-def own_code(repo: Path, main_head: str, commit: str, cmd: str, tested: Sequence[str], *, cwd: str) -> dict[str, str]:
-    """The quest's own code at COMMIT: the paths it changes against its merge base with main, with
-    their blobs, documentation CMD run in CWD does not name aside."""
+def own_code(repo: Path, main_head: str, commit: str) -> dict[str, str]:
+    """The quest's own changes at COMMIT: the paths it changes against its merge base with main, with
+    their blobs. Job-free: a reader keeps those that are code to its job (`job_code`)."""
     own: dict[str, str] = on_commits(("own", str(repo), main_head, commit), lambda: own_blobs(repo, main_head, commit))
-    return {x: b for x, b in own.items() if not doc_path(x, cmd, tested, cwd)}
+    return own
 
 
 def docs_note(job: Json) -> str:

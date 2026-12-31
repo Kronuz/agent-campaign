@@ -10,7 +10,7 @@ state as `status` reads it, through the same functions, in any process, however 
 | Input | Read by | What it answers |
 |---|---|---|
 | Quest status | `state.json` | planned, active, review, blocked: which items apply at all |
-| Journal State | `state_of(journal_text(...))`, the line `status` prints as `journal:` | what the contributor asks for: a round (ready for review, waiting on jobs/CI), the lead, the owner, or nothing yet (working, fixing) |
+| Journal State | `state_of(journal_text(...))`, the line `status` prints as `journal:` | what the contributor asks for: a round (evidence round, waiting on jobs/CI, ready for review), the lead, the owner, or nothing yet (working, fixing) |
 | Named waiters | `waiters` (campaign.py) | the job ids (full `YYMMDD-HHMMSS-hex6`, or `HHMMSS-hex6`) and CI run ids (`CI run N`, `run N`) the State names, of any quest, task or campaign, and CI at the head when it names CI with no run id: live while queued or running. A named job stands for its key: its reruns (jobs with its `key`) are its later attempts |
 | Own jobs | the job store, by `--quest`/`--task` tag | waiters only of a State that waits on jobs or CI and names none, beside CI at the head |
 | CI at the head | `ci_waiting`, `head_ci`, `ci_stuck` (ci.py) | a run queued or running at the head, listed or not (`unlisted_ci`); one queued past `QUEUE_LIMIT` is the lead's |
@@ -34,9 +34,9 @@ process: the worker and a long `wait --commits` see every job submitted since th
 | land Q | no landing gap (what `status` prints as "ready to land") | held |
 | review Q | active, has lenses, the round exists at the head (`round_at_head`) | held (State names live waiters); a hold (`iterating`) open |
 | finish Q | the lead's (`activity`), State ready, the hold closed; says `missing[0]` | held |
-| answer Q | the State waits on the lead | |
+| answer Q | the State waits on the lead | an open message to Q is newer than the journal's last commit (`lead_answer`) |
 | park Q | the State waits on the owner and nothing runs | |
-| resume Q / Q--T | the lead's: its named jobs ended, nothing moved it for `CAMPAIGN_IDLE`, CI stuck, or the hold keeps a ready State's round open | held |
+| resume Q / Q--T | the lead's: its named jobs ended, nothing moved it for `CAMPAIGN_IDLE`, CI stuck, the lead's answer to Q unread past `CAMPAIGN_IDLE`, or the hold keeps a ready State's round open | held |
 | slots | at least half the light slots idle, nothing queued, nothing draining (`drains()`), hunt rows open | |
 
 At most one of land, review, finish, answer, park, resume per quest: the first that fires, in

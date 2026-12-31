@@ -314,7 +314,7 @@ class SlotDeadlock(CampaignCase):
             "import argparse, os, signal, sys\n"
             f"sys.path.insert(0, {str(harness.CAMPAIGN.parent)!r})\n"
             "from campaign_tool import jobs, todo, worker\n"
-            "def plan(js, now, turn, charges=None, quiet_holds=None):\n"
+            "def plan(js, now, turn, charges=None, quiet_holds=None, **_):\n"
             "    os.kill(os.getpid(), signal.SIGTERM)  # the worker stops after this tick's starts\n"
             "    return [jobs.load_job(jobs.jobs_dir() / sys.argv[1])], [], {}\n"
             "worker.plan, worker.watch_calls, todo.lead_todo = plan, lambda: None, lambda *a: False\n"

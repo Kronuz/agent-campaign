@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -205,6 +206,19 @@ def worker_log(line: str) -> None:
         fh.write(f"{stamp()} {line}\n")
 
 
+def unmarked_env() -> dict[str, str]:
+    """This environment without the marks (`job_mark`) of jobs in the store it serves: a worker or
+    runner a job starts for its own store serves every job there, never that job alone. A mark of
+    another store's job stays: a suite's private store dies with the job that runs the suite."""
+    store = store_key()
+    return {k: v for k, v in os.environ.items() if not (k.startswith(MARK_PREFIX) and os.path.realpath(v) == store)}
+
+
+def store_key() -> str:
+    """The job store a mark names: its real path, so a symlinked spelling of it (/tmp, /private/tmp) is one store."""
+    return os.path.realpath(jobs_dir())
+
+
 def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
     with open(log, "ab") as fh:
         return subprocess.Popen(
@@ -215,6 +229,7 @@ def spawn(args: list[str], log: Path) -> subprocess.Popen[bytes]:
             start_new_session=True,
             close_fds=True,
             cwd=jobs_dir(),  # never the caller's directory: a removed worktree would break every runner
+            env=unmarked_env(),
         )
 
 
@@ -230,6 +245,7 @@ def detach(args: list[str], log: Path) -> None:
             start_new_session=True,
             close_fds=True,
             cwd=jobs_dir(),
+            env=unmarked_env(),
             check=False,
         )
 
@@ -261,29 +277,93 @@ def runs(pid: int, what: str) -> bool:
     return what in sh(["ps", "-o", "command=", "-p", str(pid)], check=False)
 
 
-def sweep(sid: int, beat: Path | None = None) -> None:
-    """Kills every process left in a job's session: helpers never outlive their job."""
+MARK_PREFIX = "CAMPAIGN_JOB_"
+
+
+def job_mark(jid: str) -> str:
+    """The environment variable every process of job JID inherits, set to its store (`jobs_dir`): one
+    that left the job's session (setsid, a daemon reparented to init) still carries it, so the job's
+    end finds it (`marked`)."""
+    return MARK_PREFIX + re.sub(r"\W", "_", jid)
+
+
+def marked(mark: str) -> list[int]:
+    """This user's live processes whose environment sets MARK (`job_mark`), this one aside: Linux's
+    /proc/PID/environ, macOS's KERN_PROCARGS2 (`darwin_environ`), else `ps`'s environment column."""
+    me, uid, key = os.getpid(), os.getuid(), mark.encode() + b"="
+    found: list[int] = []
+    if Path("/proc/self/environ").exists():
+        for path in Path("/proc").glob("[0-9]*/environ"):
+            with contextlib.suppress(OSError, ValueError):
+                if path.parent.stat().st_uid == uid and int(path.parent.name) != me:
+                    data = path.read_bytes()
+                    if data.startswith(key) or b"\0" + key in data:
+                        found.append(int(path.parent.name))
+        return found
+    if sys.platform == "darwin":
+        for pid, data in darwin_environ(uid):
+            if pid != me and (data.startswith(key) or b"\0" + key in data):
+                found.append(pid)
+        return found
+    word = re.compile(rf"(?:^|\s){re.escape(mark)}=")
+    for line in sh(["ps", "-U", str(uid), "-ww", "-e", "-o", "pid=,command="], check=False).splitlines():
+        pid, _, rest = line.strip().partition(" ")
+        if pid.isdigit() and int(pid) != me and word.search(rest):
+            found.append(int(pid))
+    return found
+
+
+def darwin_environ(uid: int) -> Iterator[tuple[int, bytes]]:
+    """Each process of UID with its environment block (NUL-separated), read in-process: libproc lists
+    the pids, sysctl KERN_PROCARGS2 copies each one's arguments and environment. About 40 ms for 550
+    processes, where `ps -E` takes a second and prints 5 MB."""
+    libc = ctypes.CDLL(None)  # libSystem: sysctl and libproc's proc_listpids
+    count = libc.proc_listpids(4, uid, None, 0)  # PROC_UID_ONLY: its byte count
+    pids = (ctypes.c_int * (count // 4 + 64))()
+    listed = libc.proc_listpids(4, uid, pids, ctypes.sizeof(pids)) // 4
+    argmax, size = ctypes.c_int(), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    libc.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0)  # KERN_ARGMAX
+    buf = ctypes.create_string_buffer(argmax.value)
+    for pid in pids[:listed]:
+        size.value = argmax.value
+        if not pid or libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buf, ctypes.byref(size), None, 0):
+            continue  # gone, or not readable
+        raw = ctypes.string_at(buf, size.value)  # argc, the exec path, NUL padding, argv, then the environment
+        with contextlib.suppress(ValueError, IndexError):
+            at = raw.index(b"\0", 4)
+            while raw[at] == 0:
+                at += 1
+            for _ in range(int.from_bytes(raw[:4], sys.byteorder)):
+                at = raw.index(b"\0", at) + 1
+            yield pid, raw[at:]
+
+
+def sweep(sid: int, beat: Path | None = None, mark: str = "") -> None:
+    """Kills every process left in a job's session, and with MARK every process that carries it:
+    helpers never outlive their job, those that left its session included. It scans again only after
+    a signal, once what it signalled is gone or its grace has passed."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         if beat:
             beat.touch()
-        pids = session_pids(sid)
+        pids = (session_pids(sid) if sid else []) + (marked(mark) if mark else [])
         if not pids:
             return
         for pid in pids:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, sig)
-        time.sleep(2 if sig == signal.SIGTERM else 0.2)
+        end = time.time() + (2 if sig == signal.SIGTERM else 0.2)
+        while time.time() < end and any(signalable(pid) for pid in pids):
+            time.sleep(0.1)
 
 
-def tracees(sid: int) -> list[int]:
-    """The processes traced by a process of session SID: a job's strace follows its command's helpers."""
-    found: list[int] = []
-    for status in Path("/proc").glob("[0-9]*/status"):
-        with contextlib.suppress(OSError, ValueError):
-            tracer = re.search(r"^TracerPid:\s*(\d+)", status.read_text(), re.M)
-            if tracer and int(tracer.group(1)) and os.getsid(int(tracer.group(1))) == sid:
-                found.append(int(status.parent.name))
-    return found
+def idle_tracer(ended: Path) -> int:
+    """The tracer of a traced command that ended (ENDED names its shell, its tracer and its exit) when
+    it still runs, following what the command left; 0 while the command runs or once the tracer ends."""
+    with contextlib.suppress(OSError, ValueError):
+        shell, pid, _ = (int(x) for x in ended.read_text().split())
+        if sh(["ps", "-o", "ppid=", "-p", str(shell)], check=False) != str(pid) and os.getsid(pid) == os.getsid(0):
+            return pid
+    return 0
 
 
 def kill_group(child: subprocess.Popen[bytes], beat: Path) -> None:
@@ -325,8 +405,35 @@ def worktree_remove(repo: str, path: Path) -> None:
     """Removes the runner's own checkout at PATH and its registration, locked by a killed add or not."""
     if path.exists():
         subprocess.run(["git", "-C", repo, "worktree", "remove", "-f", "-f", str(path)], capture_output=True)
-        shutil.rmtree(path, ignore_errors=True)
+        clear_tree(path)
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
+
+
+def clear_tree(path: Path) -> str:
+    """Removes directory PATH whole, "" once it is gone, else why not. What a test fixture locks is
+    cleared first: an ACL denying deletion (macOS `chmod -N`, Linux `setfacl -b`), a user-immutable
+    flag, a directory without the owner's write or search permission."""
+    with contextlib.suppress(OSError):
+        shutil.rmtree(path)
+    if not os.path.lexists(path):
+        return ""
+    if sys.platform == "darwin" or "bsd" in sys.platform:
+        subprocess.run(["chmod", "-R", "-N", str(path)], capture_output=True, check=False)
+        subprocess.run(["chflags", "-R", "nouchg", str(path)], capture_output=True, check=False)
+    elif shutil.which("setfacl"):
+        subprocess.run(["setfacl", "-R", "-b", str(path)], capture_output=True, check=False)
+    todo = [str(path)]
+    while todo:  # each directory opened before it is listed
+        top = todo.pop()
+        with contextlib.suppress(OSError):
+            os.chmod(top, stat.S_IMODE(os.lstat(top).st_mode) | stat.S_IRWXU)
+        with contextlib.suppress(OSError), os.scandir(top) as it:
+            todo += [e.path for e in it if e.is_dir(follow_symlinks=False)]
+    try:
+        shutil.rmtree(path)
+    except OSError as e:
+        return str(e)
+    return ""
 
 
 _slot_locks: dict[str, TextIO] = {}  # this runner's slot lock: the kernel drops it when the runner dies
@@ -466,9 +573,10 @@ def reset(tree: Path, commit: str) -> str:
 
 
 def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
-    """The job's sources at its exact commits; the agent's own worktree is never used. A slot that is
-    not a work tree git knows, or whose reset fails, is made again (SAY names why), its stamp with it.
-    The runner holds the slot's lock (`slot_lock`) and beats through it."""
+    """The job's checkout root at its exact commits (without a commit, its --cwd); the agent's own
+    worktree is never used. A slot that is not a work tree git knows, or whose reset fails, is made
+    again (SAY names why), its stamp with it. The runner holds the slot's lock (`slot_lock`) and beats
+    through it."""
     beat = d / "heartbeat"
     slot = jobs_dir() / "slots" / spec["slot"] if spec.get("commit") and spec.get("slot") else None
     with beating(beat):
@@ -483,7 +591,8 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
                     say(f"campaign: slot {slot.name} made again: {why}")
                 stamp_file(slot.name).unlink(missing_ok=True)  # a slot made again holds no job's outputs
                 digests_file(slot.name).unlink(missing_ok=True)
-                shutil.rmtree(slot, ignore_errors=True)
+                if gone := clear_tree(slot):
+                    die(f"slot {slot} made again: removing it failed: {gone}")
                 worktree_add(repo, slot, spec["commit"], beat)
                 if why := reset(slot, spec["commit"]):
                     die(f"slot {slot} made again: {why}")
@@ -493,7 +602,7 @@ def prepare(spec: Json, d: Path, say: Callable[[str], None]) -> Path:
             worktree_remove(str(repo), root)
             worktree_add(repo, root, spec["commit"], beat)
         checkout_refs(spec, d)
-        return root / spec["cwd"]
+        return root
 
 
 def restamp(spec: Json, jid: str, log: Path) -> str:
@@ -969,8 +1078,8 @@ def attend(
 ) -> tuple[int, bool, bool]:
     """Runs one command of a job in its own process group, appending to its log, beating its heart,
     and killing it on cancel, past LIMIT, or MINUTES after BEGAN appears: (exit, cancelled, timed out).
-    Once ENDED names the traced command's shell, the helpers it left are stopped: they keep its tracer,
-    and so the job, running."""
+    Once ENDED says the traced command ended, a tracer that still follows what the command left is
+    killed: its tracees run on, and the job's own are `sweep`'s to stop, by session and mark."""
     beat = d / "heartbeat"
     job = load_job(d)
     with open(attempt_dir(job) / "log", "ab") as out:
@@ -987,21 +1096,17 @@ def attend(
     st["pgid"] = child.pid
     write_json(d / "state.json", st)
     cancelled = timed_out = False
-    stopping = 0.0
+    idle = 0
     while True:
         try:
             return child.wait(timeout=BEAT if ended is None else min(BEAT, 1.0)), cancelled, timed_out
         except subprocess.TimeoutExpired:
             pass
         beat.touch()
-        shell = ended.read_text().strip() if ended is not None and ended.exists() else ""
-        if shell:
-            stopping = stopping or time.time()
-            sig = signal.SIGTERM if time.time() - stopping < KILL_GRACE else signal.SIGKILL
-            for pid in tracees(os.getsid(0)):
-                if str(pid) != shell:  # it exits on its own, with the command's code
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.kill(pid, sig)
+        seen, idle = idle, idle_tracer(ended) if ended is not None else 0
+        if idle and idle == seen:  # twice: a tracer with nothing left to follow ends on its own
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(idle, signal.SIGKILL)  # the one signal strace takes; TRACED answers with the command's exit
         if (d / "cancel").exists() and not cancelled:
             cancelled = True
             kill_group(child, beat)
@@ -1011,6 +1116,16 @@ def attend(
         ):
             timed_out = True
             kill_group(child, beat)
+
+
+def no_cwd(spec: Json, cwd: Path, ad: Path) -> str:
+    """Why job SPEC's command cannot start in CWD, its --cwd: "" when it is a directory. Never a result:
+    the command did not run (exit 125 in AD)."""
+    if cwd.is_dir():
+        return ""
+    (ad / "exit").write_text("125")
+    after = " after its build" if spec.get("build") else ""
+    return f"its --cwd {spec['cwd'] or cwd} is missing{after}: no directory {cwd}"
 
 
 def behavioral(spec: Json) -> bool:
@@ -1086,6 +1201,25 @@ def admit(job: Json) -> bool:
     return True
 
 
+def unnoticed(cmd: str) -> str:
+    """Shell that runs CMD with its stderr but sends the running shell's own notice of CMD's death by a
+    signal ("Segmentation fault") to /dev/null: a wrapper's notice is no line of the job's (`crash` reads the exit)."""
+    return f"{{ {cmd} 2>&3 3>&-; }} 3>&2 2>/dev/null"
+
+
+# runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer
+TRACED = unnoticed('"$@"') + '; s=$?; read -r _ _ e 2>/dev/null < "$JOB_DIR/ended" && s=${e:-$s}; exit $s'
+
+
+def traced_script(cmd: str) -> str:
+    """The script a traced job's tracer runs: CMD, then `ended` (its shell, its tracer, CMD's exit),
+    written however CMD ends: strace waits for every process CMD leaves, so the shell says when CMD
+    ended, and how."""
+    said = 'echo "$$ $PPID $s" > "$JOB_DIR/ended"'
+    body = unnoticed(f"(\n{cmd}\n)")
+    return f'date +%s > "$JOB_DIR/began"\n{body}\ns=$?\n{said}\nexit $s'
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     """One attempt of one job, supervised by this process, the leader of its own session."""
     d = Path(a.jobdir)
@@ -1121,7 +1255,7 @@ def cmd_run(a: argparse.Namespace) -> int:
             _watched[slot.name] = ({}, None)
     try:
         with open(ad / "log", "a") as note:
-            cwd = prepare(spec, d, lambda x: print(x, file=note, flush=True))
+            root = prepare(spec, d, lambda x: print(x, file=note, flush=True))
     except CampaignError as e:
         release(spec, d)
         (ad / "exit").write_text("125")
@@ -1129,6 +1263,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         with contextlib.suppress(CampaignError, OSError):
             drop_quest_slot(spec)
         return 0
+    cwd = root / spec["cwd"] if spec.get("commit") else root  # the command's; its --build runs at ROOT
     moved = restamp(spec, d.name, ad / "log") if slot_of(spec) else ""
     if moved:  # never a result, a --fails-without job's included: its command did not run
         release(spec, d)
@@ -1159,6 +1294,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         QUIET_WHO=f"campaign job {d.name}",
         QUIET_BESIDE=str(ad / "beside"),
     )
+    mark = job_mark(d.name)
+    env[mark] = store_key()  # what its processes carry wherever they go: its end stops them all (`sweep`)
     if spec.get("fails_without", 0) >= FAILS_WITHOUT:
         env["QUIET_EXPECT"] = "fail"  # its failing is its passing: no failure notice
     for name in spec.get("refs", {}):
@@ -1193,6 +1330,10 @@ def cmd_run(a: argparse.Namespace) -> int:
             with contextlib.suppress(CampaignError, OSError):
                 drop_quest_slot(spec)
             return 0
+    if not spec.get("build") and (missing := no_cwd(spec, cwd, ad)):
+        release(spec, d)
+        finish(job, 125, "failed", missing, fence=me)
+        return 0
     if gated:
         why = admitted(job, wait_max)
         if why:
@@ -1206,8 +1347,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         since = float(st.get("build", {}).get("started") or time.time())
         waited = bool(slot_of(spec)) and deferred(spec)  # a script: what it builds is read after it
         before = seen(spec) if waited else None
-        code, cancelled, timed_out = attend(built, cwd, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
-        sweep(os.getsid(0), beat)
+        code, cancelled, timed_out = attend(built, root, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
+        sweep(os.getsid(0), beat, mark)
         st["build"] = {"started": since, "ended": time.time(), "exit": code}
         if code == 0 and not cancelled and not timed_out and waited:
             try:  # what the build made is its own; a check that waited for it runs now
@@ -1235,12 +1376,15 @@ def cmd_run(a: argparse.Namespace) -> int:
             state, note = outcome(spec, code, cancelled, timed_out, built=code or None)
             finish(job, code, state, note, fence=me)
             return 0
+        if missing := no_cwd(spec, cwd, ad):
+            release(spec, d)
+            finish(job, 125, "failed", missing, fence=me)
+            return 0
     argv = ["bash", "-c", 'date +%s > "$JOB_DIR/began"\n' + spec["cmd"]]
     traced = tracer() if spec.get("commit") and spec["level"] in ("none", "light") and not spec.get("build") else ""
     if traced:  # what it reads decides where its result counts (record_reads)
-        # strace waits for every helper the command leaves: the shell says when the command ended
-        script = f'date +%s > "$JOB_DIR/began"\n(\n{spec["cmd"]}\n)\ns=$?\necho $$ > "$JOB_DIR/ended"\nexit $s'
-        argv = [traced, *STRACE_ARGS, "-o", str(ad / "strace"), "--", "bash", "-c", script]
+        script = traced_script(spec["cmd"])
+        argv = ["bash", "-c", TRACED, "_", traced, *STRACE_ARGS, "-o", str(ad / "strace"), "--", "bash", "-c", script]
     if spec["level"] != "none":
         argv = [
             *quiet_argv(),
@@ -1257,14 +1401,13 @@ def cmd_run(a: argparse.Namespace) -> int:
     code, cancelled, timed_out = attend(
         argv, cwd, env, d, began=began, ended=ended, minutes=spec["minutes"], limit=limit
     )
-    sweep(os.getsid(0), beat)
+    sweep(os.getsid(0), beat, mark)
     (ad / "exit").write_text(str(code))
     state, note = outcome(spec, code, cancelled, timed_out, log=ad / "log")
     if behavioral(spec) and state in ("done", "failed"):
         note = "; ".join(x for x in (note, BEHAVIORAL) if x)
     reads: Json | None = None
     if traced and state == "done":
-        root = jobs_dir() / "slots" / spec["slot"] if spec.get("slot") else d / "src"
         try:
             reads = record_reads(spec, root, cwd, ad / "strace")
         except Exception as e:  # recorded: the job keeps whole-tree identity
@@ -1278,15 +1421,46 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
+GIT_HELPER = re.compile(r"^\S*\bgit\b.* cat-file --batch")  # the tool's own (`repo.read_object`)
+# seconds past its minutes a started job may run nothing (a quiet hold's wait); past it reap reads it as stalled
+HOLD_WAIT = float(os.environ.get("CAMPAIGN_HOLD_WAIT_SECONDS", str(2 * 3600)))
+
+
+def stalled(job: Json) -> str:
+    """Why running JOB's live runner is stalled, "" when it is not: past its start by its minutes plus
+    HOLD_WAIT, its session runs nothing but the runner and the tool's own `git cat-file` helpers: no
+    quiet hold, held or waiting (quiet runs in it), no build, no command. Its heartbeat proves only
+    that the runner waits. A job waiting for the worker to admit it to its hold (phase build or built,
+    no start yet) is never stalled: that wait's one bound is CAMPAIGN_WAIT_MAX."""
+    st, spec = job["state"], job["spec"]
+    since = float(st.get("started") or 0)
+    if st.get("phase") in ("build", "built") or not since:
+        return ""
+    if time.time() < since + 60 * float(spec.get("minutes") or 0) + HOLD_WAIT:
+        return ""
+    runner, sid = int(st.get("runner") or 0), int(st.get("sid") or 0)
+    if st.get("host", HOST) != HOST or not same_boot(st.get("boot")) or not runner or sid != runner:
+        return ""
+    if not runs(runner, f"_run {job['dir']}"):
+        return ""  # gone: its heartbeat goes stale, and reap finds it lost
+    for pid in session_pids(sid):
+        command = sh(["ps", "-ww", "-o", "command=", "-p", str(pid)], check=False)
+        if pid != runner and command and not GIT_HELPER.search(command):
+            return ""
+    return f"stalled {(time.time() - since) / 60:.0f} minutes past its start with no quiet hold and no command"
+
+
 def reap() -> None:
-    """Finds jobs whose runner died (crash, kill, reboot): records, requeues or interrupts them."""
+    """Finds jobs whose runner died (crash, kill, reboot) or stalled (`stalled`): records, requeues or
+    interrupts them, every process the attempt started stopped (`sweep`)."""
     for job in all_jobs():
         d, st, spec = job["dir"], job["state"], job["spec"]
         if st.get("state") != "running":
             continue
         beat = d / "heartbeat"
         last = mtime(beat) or 0.0
-        if time.time() - last < STALE:
+        stall = stalled(job) if time.time() - last < STALE else ""
+        if time.time() - last < STALE and not stall:
             continue
         lock = d / "reaping"
         try:
@@ -1302,8 +1476,8 @@ def reap() -> None:
             booted_here = same_boot(st.get("boot"))
             sid = int(st.get("sid") or 0)
             # the runner leads its session; a live leader that is not this job's runner reused its id
-            if sid and booted_here and (not alive(sid) or runs(sid, f"_run {d}")):
-                sweep(sid)
+            if booted_here:
+                sweep(sid if sid and (not alive(sid) or runs(sid, f"_run {d}")) else 0, mark=job_mark(d.name))
             exit_file = attempt_dir(job) / "exit"
             if exit_file.exists() and booted_here:
                 code = int(exit_file.read_text().strip() or "1")
@@ -1314,15 +1488,17 @@ def reap() -> None:
             release(spec, d)
             attempt = int(st.get("attempt", 1))
             unstarted = not (attempt_dir(job) / "began").exists()  # its command never ran: safe to repeat
+            lost = stall or "lost its runner"
             if attempt <= int(spec.get("retries", 0)) or (unstarted and attempt < UNSTARTED_ATTEMPTS):
                 shutil.rmtree(d / "claim", ignore_errors=True)
                 shutil.rmtree(d / "admitted", ignore_errors=True)
-                why = "lost its runner before its command started" if unstarted else "lost its runner"
+                why = f"{lost} before its command started" if unstarted else lost
                 write_json(
                     d / "state.json",
                     {
                         "state": "queued",
                         "attempt": attempt + 1,
+                        **({"voids": st["voids"]} if st.get("voids") else {}),  # its voids count across requeues
                         "note": f"requeued at {stamp()}: attempt {attempt} {why}",
                     },
                 )
@@ -1331,7 +1507,7 @@ def reap() -> None:
                     job,
                     -1,
                     "interrupted",
-                    f"attempt {attempt} lost its runner"
+                    f"attempt {attempt} {lost}"
                     + (" before its command started" if unstarted else "" if booted_here else " (the host rebooted)")
                     + "; not retried",
                 )
