@@ -11,6 +11,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -148,14 +149,19 @@ class Daemons(CampaignCase):
         fake.chmod(0o755)
         tool = campaign_module()
         for cmd in ("kill -SEGV $$", "sh -c 'kill -SEGV $$'", "cd . && sh -c 'kill -SEGV $$'"):
+            notes = {}
             for strace in (str(fake), ""):
                 with self.subTest(cmd=cmd, traced=bool(strace)):
                     self.env["CAMPAIGN_STRACE"] = strace
                     r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "1", "--", cmd, timeout=180)
                     jid = r.out.split()[0]
                     code = self.job(jid).get("exit")
-                    note = tool.fails_without_shown(code, self.root / "jobs" / jid / "a1" / "log")
-                    self.assertEqual(note, "the test crashed: SIGSEGV", code)
+                    notes[bool(strace)] = tool.fails_without_shown(code, self.root / "jobs" / jid / "a1" / "log")
+            # bash before 5.1 forks for a compound's last command and writes its own notice, traced or not;
+            # that notice's line and pid are the named limit (traced-parity), so the two compare without them
+            said = {k: re.sub(r"line \d+: +\d+ ", "", v) for k, v in notes.items()}
+            self.assertEqual(said[True], said[False], cmd)
+            self.assertRegex(said[False], r"^(the test crashed: SIGSEGV|bash: Segmentation fault\b.*)$", cmd)
 
     def test_a1_a_daemon_dies_when_reap_finds_its_runner_lost(self) -> None:
         jid = self.submit(self.home, "--", f"{DAEMON}; sleep 300")
