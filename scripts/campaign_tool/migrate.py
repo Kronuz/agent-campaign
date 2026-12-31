@@ -151,7 +151,6 @@ def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bo
     if not switched:
         register(c.name, c.home)
         c.point()
-    move_machine(code, c)
     move_outbox(code, c.home, c.name)
     flown, live = mark.get("flying", {}), flying(c)
     left: list[str] = [*mark.get("moving", [])]
