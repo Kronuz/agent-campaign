@@ -674,8 +674,10 @@ def plan(
     or when a window made it due) and the due drains' builds; E is then that work's expected end, never
     backfill's. While it runs, queued work expected to end by E starts beside it as backfill, in the
     queue's order with its expectation for its --minutes (shortest first), within the free light slots
-    and the fair share; once it ends, nothing new starts beside the drain, so backfill never chains on
-    backfill. While that work overruns E, short of its --minutes, backfill is work expected to take no
+    and the fair share; once it ends, only the due drains' builds bound what starts beside the drain
+    (a later drain's build fits by what a built drain ahead waits for), so backfill never chains on
+    backfill. A drain falls due, for that split, no earlier than its build slot is free of other jobs:
+    work started while the slot kept it unplanned is work it waits on. While that work overruns E, short of its --minutes, backfill is work expected to take no
     longer than the overrun has lasted, DRAIN_SLACK at most: a second past E admits a second of
     backfill, never ten minutes. A job's expectation is what its command's runs measured,
     at most its --minutes; with no run, its --minutes, where it is killed: no job backfills on a guess,
@@ -857,14 +859,22 @@ def plan(
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
         window = True
 
-    # the work a due drain waits on is the light work running since before it fell due: at its due, or when
-    # the window made it due (its turn's opening, or its readiness after that); what started since is backfill.
-    # While that work overruns its expectation, short of its --minutes, backfill may end `slack` past now
-    # instead of by its end: never on a backfill's own overrun, so backfill can't chain past it
+    # the work a due drain waits on is the light work running since before it fell due: when it was first
+    # planned as due, at its due or when the window made it due (its turn's opening, or its readiness after
+    # that), and not before its build slot was free of other jobs (until then it is not in `ready_drains`,
+    # and nothing bounds what starts); what started since is backfill. While that work overruns its
+    # expectation, short of its --minutes, backfill may end `slack` past now instead of by its end: never
+    # on a backfill's own overrun, so backfill can't chain past it
     opened = float(turn.get("opened") or now)
 
+    def slot_free(j: Json) -> float:
+        """When drain J's build slot was last released by another job (0 with no slot)."""
+        slot = slot_of(j["spec"])
+        others = (v for v in jobs if slot and slot_of(v["spec"]) == slot and v.get("job", v)["id"] != j["id"])
+        return max((finished[v["id"]] for v in others), default=0.0)
+
     def fall_due(j: Json) -> float:
-        return min(due_at(j), max(opened, became_ready(j)))
+        return max(min(due_at(j), max(opened, became_ready(j))), slot_free(j))
 
     fell_due = min([now, *(fall_due(j) for j in ready_drains if j["id"] in overdue)])
 

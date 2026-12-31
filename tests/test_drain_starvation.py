@@ -154,6 +154,42 @@ class DrainStarvation(unittest.TestCase):
                 got = self.starts([self.ran("fill", 600), past, fill, d1, d2])
                 self.assertEqual(starts, d2["id"] in got, got)
 
+    def test_work_started_while_its_slot_held_the_drain_is_waited_on(self) -> None:
+        """A2, the slot site (review F1): S holds the drain's build slot to NOW - 10, past its due (NOW -
+        300), so the drain is not planned and L (measured 9000 s) starts at NOW - 200 unbounded. The drain
+        falls due when its slot is free: L is work it waits on, and a 300-second job starts beside it while
+        the drain is claimed; one measured past L's end (9000 s) waits."""
+        history = [self.ran("L", 9000), self.ran("short", 300), self.ran("long", 9000)]
+        s = self.job("light", "S", NOW - 2100, 60, state="done", claimed=NOW - 2000, started=NOW - 2000)
+        s["state"]["ended"] = NOW - 10
+        drain = self.drain()
+        for j in (s, drain):
+            j["spec"].update(commit="c0ffee", slot="s1")
+        light = self.running("L", NOW - 200, minutes=150)
+        short, long = (self.job("light", cmd, NOW - 30, minutes=150) for cmd in ("short", "long"))
+        start = {j["id"]: j for j in self.module.plan([*history, s, light, drain, short, long], NOW, {})[0]}
+        self.assertEqual(start.get(drain["id"], {}).get("state", {}).get("phase"), "built", start)
+        self.assertIn(short["id"], start)
+        self.assertNotIn(long["id"], start)
+
+    def test_a_deferred_drain_waits_on_the_work_started_before_it_fell_due(self) -> None:
+        """A2, the deferral site: a deferred drain (priority -1) falls due DRAIN_WAIT after work of higher
+        priority last waited (H, cancelled at NOW - 1500: due at NOW - 300). L (priority -1, measured 3000
+        s) started at NOW - 1400 is work it waits on: a deferred 300-second job starts beside it, and one
+        measured at 2000 s, past L's end, waits."""
+        drain = self.drain(NOW - DAY)
+        drain["spec"]["priority"] = -1
+        h = self.job("light", "H", NOW - 5000, state="cancelled", ended=NOW - 1500)
+        light = self.running("L", NOW - 1400)
+        short, long = (self.job("light", cmd, NOW - 30) for cmd in ("short", "long"))
+        for j in (light, short, long):
+            j["spec"]["priority"] = -1
+        history = [self.ran("L", 3000), self.ran("short", 300), self.ran("long", 2000)]
+        got = self.starts([*history, h, light, drain, short, long])
+        self.assertIn(drain["id"], got)
+        self.assertIn(short["id"], got)
+        self.assertNotIn(long["id"], got)
+
 
 if __name__ == "__main__":
     unittest.main()
