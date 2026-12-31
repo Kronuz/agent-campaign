@@ -358,8 +358,6 @@ def transcript_totals(log: Path, since: float) -> Json:
     st = log.stat()
     path = parse_dir() / hashlib.sha256(json.dumps([str(log), since]).encode()).hexdigest()[:32]
     kept: Json = {}
-    with contextlib.suppress(OSError, ValueError):
-        kept = json.loads(path.read_text())
     if kept.get("log") == str(log) and (kept.get("size"), kept.get("mtime")) == (st.st_size, st.st_mtime_ns):
         return dict(kept["totals"])
     state: Json = {"t": dict(FRESH), "seen": {}}
