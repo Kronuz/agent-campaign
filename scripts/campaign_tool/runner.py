@@ -1347,7 +1347,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         since = float(st.get("build", {}).get("started") or time.time())
         waited = bool(slot_of(spec)) and deferred(spec)  # a script: what it builds is read after it
         before = seen(spec) if waited else None
-        code, cancelled, timed_out = attend(built, root, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
+        code, cancelled, timed_out = attend(built, cwd, light_env, d, limit=time.time() + 60 * LIGHT_RUN + wait_max)
         sweep(os.getsid(0), beat, mark)
         st["build"] = {"started": since, "ended": time.time(), "exit": code}
         if code == 0 and not cancelled and not timed_out and waited:
