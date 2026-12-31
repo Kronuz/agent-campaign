@@ -1459,7 +1459,7 @@ def reap() -> None:
             continue
         beat = d / "heartbeat"
         last = mtime(beat) or 0.0
-        stall = stalled(job) if time.time() - last < STALE else ""
+        stall = ""
         if time.time() - last < STALE and not stall:
             continue
         lock = d / "reaping"
