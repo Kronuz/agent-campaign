@@ -161,7 +161,12 @@ class Daemons(CampaignCase):
             # that notice's line and pid are the named limit (traced-parity), so the two compare without them
             said = {k: re.sub(r"line \d+: +\d+ ", "", v) for k, v in notes.items()}
             self.assertEqual(said[True], said[False], cmd)
-            self.assertRegex(said[False], r"^(the test crashed: SIGSEGV|bash: Segmentation fault\b.*)$", cmd)
+            shown = (
+                r"^(the test crashed: SIGSEGV|bash: Segmentation fault\b.*)$"
+                if "&&" in cmd
+                else r"^the test crashed: SIGSEGV$"
+            )
+            self.assertRegex(said[False], shown, cmd)
 
     def test_a1_a_daemon_dies_when_reap_finds_its_runner_lost(self) -> None:
         jid = self.submit(self.home, "--", f"{DAEMON}; sleep 300")
