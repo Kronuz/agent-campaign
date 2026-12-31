@@ -13,7 +13,8 @@ A mechanical edit needs the suite and CI; a behavior change needs these.
    --fails-without` passes when the test fails: it fails without the fix. It holds until the code
    its mutation reverts, or a file its command names (the test), changes, so it never reruns at a
    new head. A mutant commit is the head with the fix reverted; a mutation a script makes that the
-   command does not show holds until any file of the quest's set changes. Nothing else needs a mutant.
+   command does not show holds until code of the quest's set changes (its documentation and
+   `.scratch/` aside, unless the job reads them (`job_reads`)). Nothing else needs a mutant.
 3. **An oracle or property test** where one exists: a reference implementation, a round trip, an
    invariant, an exhaustive small domain, a frozen copy of the old code.
 4. **Asserts are live only in Debug.** A claim that an `assert` guards something needs a Debug

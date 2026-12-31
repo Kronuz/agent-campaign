@@ -9,12 +9,19 @@ from __future__ import annotations
 import re
 import unittest
 from pathlib import Path
+from typing import Any
 
 from harness import CampaignCase, campaign_module
 
 E2E = "import sys\nfrom pathlib import Path\nroot = Path(sys.argv[1] if len(sys.argv) > 1 else 'site/docs')\n"
 E2E += "sys.exit('bug' in (root / 'quickstart.md').read_text())\n"
 RERUN = re.compile(r"^(\S+)( \(reused\))?: (\S+) at ", re.M)  # "NEW (reused): OLD at <commit>"
+
+
+def job_reads(spec: dict[str, Any]) -> Any:
+    """What job SPEC reads: `job_reads` of its read scope (`read_scope`)."""
+    tool = campaign_module()
+    return tool.job_reads(tool.read_scope(spec))
 
 
 class Reads(CampaignCase):
@@ -442,7 +449,6 @@ class Folders(unittest.TestCase):
     union that over-reads and never under-reads. Under it, the floor: a path the text holds."""
 
     def test_a_word_resolves_against_every_folder_the_command_enters(self) -> None:
-        job_reads = campaign_module().job_reads
         for cmd, cwd, inputs, path, read in FOLDER_READS:
             with self.subTest(cmd=cmd, cwd=cwd, inputs=inputs, path=path):
                 self.assertEqual(job_reads({"cmd": cmd, "cwd": cwd, "inputs": inputs})(path), read)
@@ -465,7 +471,6 @@ class ReadSet(unittest.TestCase):
     declared --inputs replace."""
 
     def test_a3_prose_beside_a_script_is_read_only_by_name(self) -> None:
-        job_reads = campaign_module().job_reads
         reads = job_reads({"cmd": "python3 docs/perf/repeat.py"})
         self.assertTrue(reads("docs/perf/repeat.py"))
         self.assertTrue(reads("docs/perf/helper.py"), "a code sibling")
@@ -477,12 +482,10 @@ class ReadSet(unittest.TestCase):
         self.assertTrue(job_reads({"cmd": "python3 docs/perf/repeat.py docs/perf/repeat.md"})("docs/perf/repeat.md"))
 
     def test_a1_a_folder_the_command_names_is_read_whole(self) -> None:
-        job_reads = campaign_module().job_reads
         self.assertTrue(job_reads({"cmd": "python3 run_e2e.py site/docs"})("site/docs/quickstart.md"))
         self.assertTrue(job_reads({"cmd": "true", "inputs": ["site/**"]})("site/a.md"))
 
     def test_a4_declared_inputs_replace_the_script_s_siblings(self) -> None:
-        job_reads = campaign_module().job_reads
         whole = job_reads({"cmd": "python3 tests/run.py test_x"})
         declared = job_reads({"cmd": "python3 tests/run.py test_x", "inputs": ["scripts/**"]})
         for path in ("tests/run.py", "tests/test_x.py", "scripts/lib.py", "CMakeLists.txt"):

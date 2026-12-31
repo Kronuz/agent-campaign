@@ -367,7 +367,11 @@ class Identity(CampaignCase):
         self.assertIn(f"{jid} at {before[:12]}", self.ok(self.home, "job", "rerun", jid, "--commit", before).out)
 
     def test_documentation_is_prose_the_command_does_not_name(self) -> None:
-        doc_path = campaign_module().doc_path
+        tool = campaign_module()
+
+        def doc_path(path: str, cmd: str, cwd: str = "") -> bool:  # documentation to a job: not its code
+            return not tool.job_code({"cmd": cmd, "cwd": cwd}, ())(path)
+
         for prose in ("README.md", "docs/guide.rst", "docs/site/a.mdx", "website/notes.txt"):
             self.assertTrue(doc_path(prose, "python3 app.py"), prose)
         for code in ("docs/public/assets/accounts.ndjson", "website/index.html", "docs/run.py", "data/words.txt"):
