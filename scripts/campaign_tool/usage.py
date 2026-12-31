@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -11,11 +13,12 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from style import mark, paint
 
 from .campaign import Campaign, find_campaign
-from .core import ASSIGNMENTS, LENSES, ROLES, CampaignError, Json, git, plural, span
+from .core import ASSIGNMENTS, LENSES, ROLES, CampaignError, Json, atomic_write, git, jobs_dir, plural, span
 from .jobs import all_jobs
 from .journals import HISTORY, JOURNAL_CAP, journal_place, live_lines
 from .journals import trim as trim_journal
@@ -328,74 +331,154 @@ def codex_runs(since: float) -> tuple[list[Json], list[Json]]:
     return runs, sessions
 
 
+def iso_seconds(value: str) -> float:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return 0.0
+
+
+PARSE_HEAD, PARSE_TAIL = 4096, 64  # bytes of a parsed prefix its record's check covers: its start and its end
+
+
+def prefix_check(f: BinaryIO, offset: int) -> str:
+    """What tells a transcript appended to since its record from one rewritten: a digest of the first
+    PARSE_HEAD and the last PARSE_TAIL bytes of its first OFFSET."""
+    f.seek(0)
+    head = f.read(min(offset, PARSE_HEAD))
+    f.seek(max(offset - PARSE_TAIL, 0))
+    return hashlib.sha256(head + f.read(min(offset, PARSE_TAIL))).hexdigest()[:32]
+
+
+def transcript_totals(log: Path, since: float) -> Json:
+    """The totals of LOG's responses logged at or after SINCE, through a record of its parse kept
+    per (transcript, SINCE) under the job store: an unchanged transcript is not read, an appended one
+    parses only its new lines, and any other change (shorter, or another start or end of the parsed
+    prefix: `prefix_check`) parses it whole."""
+    st = log.stat()
+    path = parse_dir() / hashlib.sha256(json.dumps([str(log), since]).encode()).hexdigest()[:32]
+    kept: Json = {}
+    with contextlib.suppress(OSError, ValueError):
+        kept = json.loads(path.read_text())
+    if kept.get("log") == str(log) and (kept.get("size"), kept.get("mtime")) == (st.st_size, st.st_mtime_ns):
+        return dict(kept["totals"])
+    state: Json = {"t": dict(FRESH), "seen": {}}
+    offset = 0
+    with log.open("rb") as f:
+        at = int(kept.get("offset") or 0)
+        if kept.get("log") == str(log) and 0 < at <= st.st_size and prefix_check(f, at) == kept.get("check"):
+            state, offset = kept["state"], at
+        f.seek(offset)
+        tail = b""
+        for line in f:
+            if not line.endswith(b"\n"):
+                tail = line  # being written: counted now, parsed again once it ends
+                break
+            fold(state, line, since)
+            offset += len(line)
+        check = prefix_check(f, offset)
+    whole = state
+    if tail:
+        whole = {"t": dict(state["t"]), "seen": dict(state["seen"])}
+        fold(whole, tail, since)
+    totals = folded_totals(whole)
+    record = {"log": str(log), "size": st.st_size, "mtime": st.st_mtime_ns, "offset": offset, "check": check}
+    with contextlib.suppress(OSError):
+        atomic_write(path, json.dumps({**record, "state": state, "totals": totals}))
+    return totals
+
+
+FRESH: Json = {"prompt": "", "cwd": "", "model": "", "effort": "", "began": "", "ended": "", "calls": 0}
+
+
+def fold(state: Json, line: bytes, since: float) -> None:
+    """Adds one transcript line to STATE: the run's fields in `t`, and per message id its usage
+    (fresh, written, cached and output tokens, thinking tokens) in `seen`, the last line's winning."""
+    try:
+        e = json.loads(line.decode(errors="replace"))
+    except ValueError:
+        return
+    t, seen = state["t"], state["seen"]
+    kind, stamp = e.get("type"), e.get("timestamp") or ""
+    if stamp:
+        t["began"] = t["began"] or stamp
+        t["ended"] = stamp
+    t["cwd"] = t["cwd"] or e.get("cwd") or ""
+    if kind == "api-request":
+        effort = ((e.get("params") or {}).get("output_config") or {}).get("effort")
+        t["effort"] = effort or t["effort"]
+        return
+    m = e.get("message") if isinstance(e.get("message"), dict) else {}
+    if kind == "user" and not t["prompt"]:
+        body = m.get("content")
+        t["prompt"] = body if isinstance(body, str) else ""
+    if kind != "assistant":
+        return
+    t["model"] = m.get("model") or t["model"]
+    content: list[Json] = m["content"] if isinstance(m.get("content"), list) else []
+    t["calls"] += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
+    if (u := m.get("usage")) and iso_seconds(stamp) >= since:
+        seen[m.get("id") or f"line{len(seen)}"] = [
+            int(u.get("input_tokens") or 0),
+            int(u.get("cache_creation_input_tokens") or 0),
+            int(u.get("cache_read_input_tokens") or 0),
+            int(u.get("output_tokens") or 0),
+            int((u.get("output_tokens_details") or {}).get("thinking_tokens") or 0),
+        ]
+
+
+def folded_totals(state: Json) -> Json:
+    """A folded transcript's totals: `t`'s fields and the token sums of its messages."""
+    totals: Json = dict.fromkeys(("tokens", *BREAKDOWN, *CONTEXT), 0)
+    contexts: list[int] = []
+    for fresh, made, cached, out, thinking in state["seen"].values():
+        totals["tokens"] += fresh + made + cached + out
+        totals["rewrites"] += bool(contexts and made > REWRITE)
+        contexts.append(fresh + made + cached)
+        totals["weighted"] += (
+            fresh * WEIGHTS["input"]
+            + made * WEIGHTS["cache_write"]
+            + cached * WEIGHTS["cache_read"]
+            + out * WEIGHTS["output"]
+        )
+        totals["cached_input_tokens"] += cached
+        totals["cache_write_tokens"] += made
+        totals["output_tokens"] += out
+        totals["reasoning_tokens"] += thinking
+    totals["requests"] = len(state["seen"])
+    totals["peak_context"] = max(contexts, default=0)
+    totals["median_context"] = int(statistics.median(contexts)) if contexts else 0
+    return {**state["t"], **totals}
+
+
+_pruned = [False]
+
+
+def parse_dir() -> Path:
+    """The transcripts' parse records; once a day, those whose transcript is gone are removed."""
+    folder = jobs_dir() / ".usage"
+    if not _pruned[0]:
+        _pruned[0] = True
+        stamp = folder / ".pruned"
+        with contextlib.suppress(OSError):
+            if folder.is_dir() and time.time() - (stamp.stat().st_mtime if stamp.exists() else 0) > 86400:
+                stamp.touch()
+                for x in folder.iterdir():
+                    with contextlib.suppress(OSError, ValueError):
+                        if not x.name.startswith(".") and not Path(json.loads(x.read_text()).get("log") or "").exists():
+                            x.unlink()
+    return folder
+
+
 def claude_runs(since: float) -> tuple[list[Json], list[Json]]:
     """Agent runs and lead sessions from Claude Code's transcripts: `<project>/<session>.jsonl` is the
     lead, `<project>/<session>/subagents/agent-<id>.jsonl` (with its `.meta.json`) each agent. A
     response's content blocks are logged as separate lines with one message id: each id counts once."""
     root = Path(os.environ.get("CAMPAIGN_CLAUDE_LOGS") or Path.home() / ".claude" / "projects")
 
-    def identof(value: str) -> float:
-        try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-        except (ValueError, AttributeError):
-            return 0.0
-
-    def read(log: Path) -> Json:
-        """Totals of the responses logged at or after `since` (a lead session may predate it)."""
-        seen: dict[str, Json] = {}
-        t: Json = {"prompt": "", "cwd": "", "model": "", "effort": "", "began": "", "ended": "", "calls": 0}
-        with log.open(errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                kind, stamp = e.get("type"), e.get("timestamp") or ""
-                if stamp:
-                    t["began"] = t["began"] or stamp
-                    t["ended"] = stamp
-                t["cwd"] = t["cwd"] or e.get("cwd") or ""
-                if kind == "api-request":
-                    effort = ((e.get("params") or {}).get("output_config") or {}).get("effort")
-                    t["effort"] = effort or t["effort"]
-                    continue
-                m = e.get("message") if isinstance(e.get("message"), dict) else {}
-                if kind == "user" and not t["prompt"]:
-                    body = m.get("content")
-                    t["prompt"] = body if isinstance(body, str) else ""
-                if kind != "assistant":
-                    continue
-                t["model"] = m.get("model") or t["model"]
-                content: list[Json] = m["content"] if isinstance(m.get("content"), list) else []
-                t["calls"] += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
-                if m.get("usage") and identof(stamp) >= since:
-                    seen[m.get("id") or f"line{len(seen)}"] = m["usage"]
-        totals: Json = dict.fromkeys(("tokens", *BREAKDOWN, *CONTEXT), 0)
-        contexts: list[int] = []
-        for u in seen.values():
-            fresh, made = int(u.get("input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0)
-            cached, out = int(u.get("cache_read_input_tokens") or 0), int(u.get("output_tokens") or 0)
-            totals["tokens"] += fresh + made + cached + out
-            totals["rewrites"] += bool(contexts and made > REWRITE)
-            contexts.append(fresh + made + cached)
-            totals["weighted"] += (
-                fresh * WEIGHTS["input"]
-                + made * WEIGHTS["cache_write"]
-                + cached * WEIGHTS["cache_read"]
-                + out * WEIGHTS["output"]
-            )
-            totals["cached_input_tokens"] += cached
-            totals["cache_write_tokens"] += made
-            totals["output_tokens"] += out
-            totals["reasoning_tokens"] += int((u.get("output_tokens_details") or {}).get("thinking_tokens") or 0)
-        totals["requests"] = len(seen)
-        totals["peak_context"] = max(contexts, default=0)
-        totals["median_context"] = int(statistics.median(contexts)) if contexts else 0
-        return {**t, **totals}
-
     def seconds(t: Json) -> float:
-        began = max(identof(t["began"]), since)
-        return max(0.0, identof(t["ended"]) - began) if t["ended"] else 0.0
+        began = max(iso_seconds(t["began"]), since)
+        return max(0.0, iso_seconds(t["ended"]) - began) if t["ended"] else 0.0
 
     runs: list[Json] = []
     sessions: list[Json] = []
@@ -406,7 +489,7 @@ def claude_runs(since: float) -> tuple[list[Json], list[Json]]:
             continue
         mine = 0
         for log in fresh:
-            t = read(log)
+            t = transcript_totals(log, since)
             what = launch(t["prompt"])
             if what is None:
                 continue
@@ -435,7 +518,7 @@ def claude_runs(since: float) -> tuple[list[Json], list[Json]]:
                 }
             )
         if mine or lead_log.stat().st_mtime >= since:
-            t = read(lead_log)
+            t = transcript_totals(lead_log, since)
             sessions.append(
                 {
                     "harness": "claude",

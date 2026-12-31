@@ -375,12 +375,14 @@ class Identity(CampaignCase):
         for code in ("docs/requirements.txt", "docs/CMakeLists.txt", "tests/README.md", "bench/rows.txt"):
             self.assertFalse(doc_path(code, ""), code)
         self.assertTrue(doc_path("docs/design/results.md", "docs/design/bench/run.sh row 1000"))
-        self.assertFalse(doc_path("docs/perf/notes.md", "docs/perf/run.sh measure"))  # a script's sibling
-        self.assertFalse(doc_path("docs/perf/lib/notes.md", "bash ./docs/perf/run.sh"))
-        self.assertFalse(doc_path("scripts/template.md", "bash scripts/gen.sh"))
-        self.assertFalse(doc_path("docs/perf/n.md", "bash run.sh", cwd="docs/perf"))
+        self.assertTrue(doc_path("docs/perf/notes.md", "docs/perf/run.sh measure"))  # a write-up beside a script
+        self.assertTrue(doc_path("docs/perf/lib/notes.md", "bash ./docs/perf/run.sh"))
+        self.assertFalse(doc_path("docs/perf/rows.txt", "docs/perf/run.sh measure"))  # its data
+        self.assertTrue(doc_path("scripts/template.md", "bash scripts/gen.sh"))  # read only if named or declared
+        self.assertFalse(doc_path("docs/perf/n.md", "bash run.sh", cwd="docs/perf"))  # the folder it enters, whole
+        self.assertFalse(doc_path("docs/perf/n.txt", "bash run.sh", cwd="docs/perf"))
         self.assertTrue(doc_path("docs/other/notes.md", "bash run.sh", cwd="docs/perf"))
-        self.assertFalse(doc_path("website/lib/a.md", "node --script=website/lib/b.js"))
+        self.assertFalse(doc_path("website/lib/a.txt", "node --script=website/lib/b.js"))
         self.assertFalse(doc_path("docs/design/results.md", "pytest docs/design"))
         self.assertFalse(doc_path("docs/design/results.md", "check docs/"))
         self.assertFalse(doc_path("docs/design/results.md", "cat docs/design/results.md"))
