@@ -369,8 +369,8 @@ the machine does not know (a home moved by hand). It slims a job only landed or 
 1 MiB go, its spec, state, log and smaller outputs stay, and it is never reused by identity again.
 It deletes the rest, with their checkouts and identity links, and removes build slots no open quest,
 pending job or quest job of the last 7 days uses. Every deletion and slimming is logged in the job
-store's `prune.log`. The worker runs it with these defaults once a day when its queue empties;
-`CAMPAIGN_AUTO_PRUNE=0` turns that off.
+store's `prune.log`. The worker runs it with these defaults once a day, whatever its queue holds; it
+keeps every pending job and the jobs it runs `--after`. `CAMPAIGN_AUTO_PRUNE=0` turns that off.
 
 ### When evidence runs
 

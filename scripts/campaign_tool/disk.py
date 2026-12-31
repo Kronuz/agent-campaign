@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fnmatch
-import math
 import os
 import shutil
 import subprocess
@@ -252,28 +251,18 @@ def prune(
 
 
 PRUNE_EVERY = 86400.0  # the worker's prune runs this often, whatever its queue holds
-PRUNE_EVERY_LOW = 3600.0  # and this often while free disk is under disk_warn
-LOW_LOOK = 60.0  # how long the worker trusts its last look at free disk
-_low: list[float] = [-LOW_LOOK, 0.0]  # [when the worker last looked, 1.0 when the disk was low then]
-
-
-def disk_low() -> bool:
-    """Whether the job store's disk has under `disk_floor` free, looked at most every LOW_LOOK."""
-    if time.monotonic() - _low[0] >= LOW_LOOK:
-        _low[:] = [time.monotonic(), float(shutil.disk_usage(jobs_dir()).free < disk_floor() * 2**30)]
-    return bool(_low[1])
 
 
 def daily_prune(beat: Callable[[], None]) -> bool:
     """The worker's housekeeping on any tick, whatever its queue holds: `job prune` with its defaults,
-    at most every PRUNE_EVERY, or PRUNE_EVERY_LOW while the disk is low (CAMPAIGN_AUTO_PRUNE=0 turns
-    it off). It keeps every pending job, its slot and its afters (`prune_plan`). True when it ran."""
+    at most every PRUNE_EVERY (CAMPAIGN_AUTO_PRUNE=0 turns it off), then a warning, logged and
+    notified, while free disk stays under disk_warn. It keeps every pending job, its slot and its
+    afters (`prune_plan`). True when it ran."""
     if os.environ.get("CAMPAIGN_AUTO_PRUNE") == "0":
         return False
     mark = jobs_dir() / ".pruned"
     last = mtime(mark)
-    age = math.inf if last is None else time.time() - last
-    if age < PRUNE_EVERY_LOW or (age < PRUNE_EVERY and not disk_low()):
+    if last is not None and time.time() - last < PRUNE_EVERY:
         return False
     mark.touch()
     try:

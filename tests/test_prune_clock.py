@@ -1,6 +1,6 @@
-"""The worker's prune runs on its own clock, whatever its queue holds (prune-clock): daily, hourly
-while free disk is under disk_warn, and never touching a pending job, its slot, its build directory
-or the jobs it runs --after."""
+"""The worker's prune runs on its own daily clock, whatever its queue holds (prune-clock), warns
+once per prune while free disk stays under disk_warn, and never touches a pending job, its slot, its
+build directory or the jobs it runs --after."""
 
 from __future__ import annotations
 
@@ -66,25 +66,25 @@ class PruneClock(CampaignCase):
                 pulse.done.set()
                 pulse.thread.join()
 
-    def test_a2_under_disk_warn_the_prune_runs_hourly_and_warns(self) -> None:
-        def ran(floor: float, hours: float) -> tuple[bool, list[str]]:
-            module = campaign_module()  # a look at free disk of its own
+    def test_a2_a_prune_under_disk_warn_warns_once_and_keeps_its_daily_clock(self) -> None:
+        log = self.root / "jobs" / "prune.log"
+
+        def ran(floor: float, hours: float) -> tuple[bool, list[str], int]:
+            module = campaign_module()
             mark = self.pruned_hours_ago(hours)
+            log.unlink(missing_ok=True)
             env = {**self.env, "CAMPAIGN_AUTO_PRUNE": "1", "CAMPAIGN_DISK_WARN_GB": str(floor)}
             with mock.patch.dict(os.environ, env), mock.patch.object(module.disk, "notify") as told:
                 done = module.disk.daily_prune(lambda: None)
             if done:
                 self.assertGreater(mark.stat().st_mtime, time.time() - 60, "a prune that ran left its mark old")
-            return done, [str(c.args[0]) for c in told.call_args_list]
+            warned = (log.read_text() if log.exists() else "").count(" warning: ")
+            return done, [str(c.args[0]) for c in told.call_args_list], warned
 
-        log = self.root / "jobs" / "prune.log"
-        self.assertEqual(ran(10**9, 2), (True, ["campaign: disk low"]))  # under disk_warn: an hour is enough
-        self.assertIn("warning: ", log.read_text())
-        self.assertEqual(ran(10**9, 0.5), (False, []))  # at most hourly
-        self.assertEqual(ran(0, 2), (False, []))  # disk to spare: at most daily
-        log.unlink()
-        self.assertEqual(ran(0, 25), (True, []))
-        self.assertNotIn("warning: ", log.read_text() if log.exists() else "")
+        self.assertEqual(ran(10**9, 25), (True, ["campaign: disk low"], 1))  # under disk_warn: one warning
+        self.assertEqual(ran(10**9, 2), (False, [], 0))  # still daily, however low the disk
+        self.assertEqual(ran(0, 2), (False, [], 0))
+        self.assertEqual(ran(0, 25), (True, [], 0))  # disk to spare: no warning
 
     def test_a3_a_prune_mid_queue_keeps_pending_jobs_their_slots_and_afters(self) -> None:
         jobs = self.root / "jobs"
