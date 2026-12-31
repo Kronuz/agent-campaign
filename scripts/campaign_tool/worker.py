@@ -686,11 +686,11 @@ def plan(
     none past its deadline. While one holds, the drain stays unadmitted, since quiet keeps every new light
     hold out behind a waiting drain, backfill too; it is admitted at a tick that starts no light work. The
     two ceilings:
-    - a due drain waits at most for the work it waits on, and the outside holds granted before it ends,
-      to end (an outside hold by its deadline), or to reach E when it ends sooner (the backfill started
-      by then may run to E), plus as long as that work had overrun E when backfill
-      last started (DRAIN_SLACK at most), plus what a backfill overruns its own expectation by, after the due
-      drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
+    - a due drain waits at most until the work it waits on, and the outside holds granted before it
+      ends, have ended (an outside hold by its deadline), and so has the backfill started meanwhile: by E,
+      or by as long past it as that work had overrun E when backfill last started (DRAIN_SLACK at most),
+      plus what a backfill overruns its own expectation by; after the due drains ahead of it in drain
+      order, plus one batch cap's yield per full batch ahead of it: after a
       batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes
       first, ahead of the drains' builds, each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
     - light work waits at most one drain turn (DRAIN_TURN) once a drain is due: the batch cap ends each
