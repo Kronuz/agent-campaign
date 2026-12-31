@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import io
 import os
+import sys
 import tempfile
 import unittest
 from typing import Any
@@ -266,7 +267,7 @@ class Fairness(unittest.TestCase):
         """C10 (stale_since): W's deferred drain waits behind priority-1 light work for hours after X's four
         drains. The turn X9 and Y's three newer drains fall due in counts from its own opening, and X9,
         submitted first, is held first. DEFER_MAX is past the 6 h stream, so W stays deferred throughout."""
-        pinned = mock.patch.dict(os.environ, {"CAMPAIGN_DEFER_MAX": str(7 * 3600)})
+        pinned = mock.patch.object(sys.modules[self.module.plan.__module__], "DEFER_MAX", 7 * 3600)
         pinned.start()
         self.addCleanup(pinned.stop)
         queue = light_stream(1000, "z", (0, 60), 1, took=240, minutes=5, priority=1)
@@ -275,6 +276,7 @@ class Fairness(unittest.TestCase):
         queue += [q(20, "exclusive", "w", 300, 600, priority=-1), q(9, "exclusive", "x", 200 * 60, 600)]
         queue += [q(31 + i, "exclusive", "y", 200 * 60 + 10 * (i + 1), 600) for i in range(3)]
         held = self.held(queue)
+        self.assertGreater(held[20][0], 200 * 60, f"W {held[20]}: still deferred when X9 is submitted")
         self.assertEqual(min((9, 31, 32, 33), key=lambda n: held[n][0]), 9, {n: held[n] for n in (9, 31, 32, 33)})
 
     def test_a_drain_ready_late_is_due_a_drain_wait_after_it_became_ready(self) -> None:
