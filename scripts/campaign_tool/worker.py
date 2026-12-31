@@ -882,12 +882,6 @@ def plan(
         return float(r["state"].get("started") or now) < fell_due
 
     waited_on = [r for r in lights if overdue and before_due(r)]
-    if overdue:
-        # backfill ends by the work the drain waits on, the due drains' own builds with it: never by other
-        # backfill, so once that work ends nothing new starts beside the drain
-        building = [r for r in lights if mine(r) and r.get("job", r)["id"] in overdue and not before_due(r)]
-        strict = [r for r in running if r["spec"].get("level") == "strict" and before_due(r)]
-        free_at = max([max(map(ends, [*waited_on, *building]), default=now), *map(ends, strict)])
     # the light holds a due drain ready for its hold also waits on: quiet's, not the worker's (job-ID, and
     # job-ID-build), granted before the drain could first take its hold. One granted since got in only while
     # the drain stayed out of quiet's queue for backfill: it keeps no drain out
