@@ -1204,7 +1204,7 @@ def admit(job: Json) -> bool:
 def unnoticed(cmd: str) -> str:
     """Shell that runs CMD with its stderr but sends the running shell's own notice of CMD's death by a
     signal ("Segmentation fault") to /dev/null: a wrapper's notice is no line of the job's (`crash` reads the exit)."""
-    return f"{{ {cmd} 2>&3 3>&-; }} 3>&2 2>/dev/null"
+    return cmd
 
 
 # runs a job's tracer ("$@"): its exit is the command's own (`ended`), also when `attend` killed the tracer
