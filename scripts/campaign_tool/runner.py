@@ -1295,7 +1295,6 @@ def cmd_run(a: argparse.Namespace) -> int:
         QUIET_BESIDE=str(ad / "beside"),
     )
     mark = job_mark(d.name)
-    env[mark] = store_key()  # what its processes carry wherever they go: its end stops them all (`sweep`)
     if spec.get("fails_without", 0) >= FAILS_WITHOUT:
         env["QUIET_EXPECT"] = "fail"  # its failing is its passing: no failure notice
     for name in spec.get("refs", {}):
