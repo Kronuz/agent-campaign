@@ -381,7 +381,7 @@ def transcript_totals(log: Path, since: float) -> Json:
     if tail:
         whole = {"t": dict(state["t"]), "seen": dict(state["seen"])}
         fold(whole, tail, since)
-    totals = finish(whole)
+    totals = folded_totals(whole)
     record = {"log": str(log), "size": st.st_size, "mtime": st.st_mtime_ns, "offset": offset, "check": check}
     with contextlib.suppress(OSError):
         atomic_write(path, json.dumps({**record, "state": state, "totals": totals}))
@@ -427,7 +427,7 @@ def fold(state: Json, line: bytes, since: float) -> None:
         ]
 
 
-def finish(state: Json) -> Json:
+def folded_totals(state: Json) -> Json:
     """A folded transcript's totals: `t`'s fields and the token sums of its messages."""
     totals: Json = dict.fromkeys(("tokens", *BREAKDOWN, *CONTEXT), 0)
     contexts: list[int] = []
