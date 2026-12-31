@@ -469,12 +469,13 @@ class CampaignCase(unittest.TestCase):
     def round_ended(self, wt: Path, pid: str) -> None:
         """Commits State `ready for review at <code head>` in the quest's journal unless it says so."""
         rel = f".campaign/demo/journal/{pid}.md"
-        if not (wt / rel).exists():
-            wt = self.journal_of(pid).parents[3]  # a library quest's journal: apart, in the records' worktrees
-        if not (wt / rel).exists():
+        held = self.records_of(wt, rel)  # apart, the quest's journal worktree: the code head is still WT's
+        if not (held / rel).exists():
+            wt = held = self.journal_of(pid).parents[3]  # a library quest's journal: in the home's worktrees
+        if not (held / rel).exists():
             return
         code = self.git(wt, "log", "-1", "--first-parent", "--format=%h", "--", ".", ":(exclude).campaign")
-        text = (wt / rel).read_text()
+        text = (held / rel).read_text()
         if f"State: ready for review at {code}\n" not in text:
             text = re.sub(r"^State:.*\n", "", text, flags=re.M)
             self.commit(wt, {rel: f"State: ready for review at {code}\n{text}"})
