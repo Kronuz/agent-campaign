@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import atexit
 import hashlib
 import json
 import os
@@ -10,7 +9,6 @@ import re
 import shlex
 import socket
 import subprocess
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -72,10 +70,8 @@ def die(message: str) -> NoReturn:
     raise CampaignError(message)
 
 
-def sh(
-    args: list[str], cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None, stdin: str = ""
-) -> str:
-    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", env=env, input=stdin or None)
+def sh(args: list[str], cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None) -> str:
+    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", env=env)
     if check and p.returncode != 0:
         die(f"{shlex.join(args)}: {(p.stderr or p.stdout).strip()}")
     return p.stdout.strip()
@@ -87,69 +83,12 @@ def git_env() -> dict[str, str]:
     return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 
 
-def git(repo: Path, *args: str, check: bool = True, stdin: str = "") -> str:
-    return sh(["git", "-C", str(repo), *args], check=check, env=git_env(), stdin=stdin)
+def git(repo: Path, *args: str, check: bool = True) -> str:
+    return sh(["git", "-C", str(repo), *args], check=check, env=git_env())
 
 
 def git_ok(repo: Path, *args: str) -> bool:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=git_env()).returncode == 0
-
-
-_cat: dict[str, tuple[int, subprocess.Popen[bytes]]] = {}
-_cat_lock = threading.Lock()  # pool threads share each reader's pipe
-
-
-def read_object(repo: Path, name: str) -> tuple[str, str, bytes] | None:
-    """An object's id, type and raw content (`REF:path`, `COMMIT^{tree}`, `COMMIT^`), or None when it
-    does not exist, through one `git cat-file --batch` per repository: the one reader of git objects."""
-    with _cat_lock:
-        held = _cat.get(str(repo))
-        if not held or held[0] != os.getpid():
-            proc = subprocess.Popen(
-                ["git", "-C", str(repo), "cat-file", "--batch"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                env=git_env(),
-            )
-            held = _cat[str(repo)] = (os.getpid(), proc)
-        proc = held[1]
-        assert proc.stdin is not None and proc.stdout is not None
-        try:
-            proc.stdin.write(name.encode() + b"\n")
-            proc.stdin.flush()
-        except OSError:  # not a repository: git has exited
-            return None
-        header = proc.stdout.readline().split()
-        if len(header) != 3 or header[-1] in (b"missing", b"ambiguous"):
-            return None
-        data = proc.stdout.read(int(header[2]))
-        proc.stdout.read(1)
-        return header[0].decode(), header[1].decode(), data
-
-
-@atexit.register
-def close_readers() -> None:
-    """Ends the `git cat-file` processes this process started."""
-    for pid, proc in _cat.values():
-        if pid == os.getpid():
-            for pipe in (proc.stdin, proc.stdout):
-                if pipe:
-                    pipe.close()
-            proc.wait()
-    _cat.clear()
-
-
-FIXED_REV = re.compile(r"([0-9a-f]{40}|[0-9a-f]{64})(\^\{commit\}|\^\{tree\}|\^[0-9]?|~[0-9]*)*")
-
-
-def resolve(repo: Path, expr: str) -> str:
-    """The id a revision expression rooted at a full commit id names (`C^`, `C~2`, `C^{tree}`), or ""
-    when it names nothing; what `git rev-parse --verify` says, read through the repository's reader."""
-    if not FIXED_REV.fullmatch(expr):
-        die(f"{expr}: not an expression on a commit id")
-    found = read_object(repo, expr)
-    return found[0] if found else ""
 
 
 def stamp(t: float | None = None) -> str:
