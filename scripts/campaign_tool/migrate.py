@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from .core import META, Json, die, git, git_ok, read_json, write_json
 from .journals import journal_worktree
-from .mail import leave_message
+from .mail import leave_message, outbox_ref
 from .repo import common_dir, file_at, has_ref, locked, main_branch, main_checkout, toplevel
 from .state import campaigns, campaigns_in, read_pointer, register, worktree_path, write_pointer, writes
 
@@ -152,6 +152,7 @@ def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bo
         register(c.name, c.home)
         c.point()
     move_machine(code, c)
+    move_outbox(code, c.home, c.name)
     flown, live = mark.get("flying", {}), flying(c)
     left: list[str] = [*mark.get("moving", [])]
     for jname in left:  # a quest cleaned up since the copy is never recreated
@@ -199,6 +200,18 @@ def move_machine(src: Path, c: Campaign) -> None:
             here = (read_json(new / ledger) if (new / ledger).exists() else None) or {}
             write_json(new / ledger, {c.ident: there.pop(c.ident), **here})
             write_json(old / ledger, there)
+
+
+def move_outbox(src: Path, dst: Path, name: str) -> None:
+    """Brings DST's outbox up to SRC's when it only adds to it: the messages campaign NAME sent from SRC since
+    DST took it, never over what DST sent since."""
+    ref = outbox_ref(name)
+    theirs = git(src, "rev-parse", "--verify", "--quiet", ref, check=False)
+    if not theirs or not git_ok(dst, "fetch", "-q", str(src), ref):
+        return
+    ours = git(dst, "rev-parse", "--verify", "--quiet", ref, check=False)
+    if not ours or git_ok(dst, "merge-base", "--is-ancestor", ours, theirs):
+        git(dst, "update-ref", ref, theirs)
 
 
 def keep_base(wt: Path, main: str, c: Campaign) -> None:
@@ -311,9 +324,7 @@ def copy(c: Campaign, home: Path, main: str) -> Json:
     if main != "main":
         git(work, "branch", "-q", "-M", main, "main")
     git(work, "reset", "-q", "--hard", "main")
-    outbox = f"refs/campaign/outbox/{name}"
-    if has_ref(code, outbox):
-        git(work, "fetch", "-q", str(code), f"{outbox}:{outbox}")
+    move_outbox(code, work, name)
     git(work, "repack", "-a", "-d", "-q")
     alternates.unlink()
     git(work, "fsck", "--connectivity-only", "--no-progress")
@@ -396,6 +407,7 @@ def undo(code: Path, home: Path, name: str) -> int:
     campaign_of(home, name).point(False)
     register(name, code)
     move_machine(home, campaign_of(code, name))
+    move_outbox(home, code, name)
     back = read_json(code / meta / "state.json") or {}
     for jname, f in flown.items():
         wt = (code / record(back, jname)["worktree"]).resolve()

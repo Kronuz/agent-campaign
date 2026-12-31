@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
-from harness import CampaignCase
+from harness import CampaignCase, campaign_module
 
 META = ".campaign/demo"
 MAIL = "campaign-mail/demo"  # in a home's `.git`: its messages and peer-import ledger
+OUTBOX = "refs/campaign/outbox/demo"  # the messages it sent to campaigns on other machines
 LEDGERS = ("campaign-todo-mail.json", "campaign-seen.json")  # and each campaign's entry, by ident
 
 
@@ -248,6 +251,26 @@ class Migrate(CampaignCase):
         self.assertFalse(old.parent.exists())
         self.assertIn("left behind", self.ok(self.records, "brief").out)
 
+    def test_the_outbox_follows_the_records_and_comes_back(self) -> None:
+        self.ok(self.home, "config", "peers=far=/nowhere")
+        self.ok(self.home, "message", "far:", "one", "--from", "lead")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        copied = self.git(self.records, "rev-parse", OUTBOX)
+        self.ok(self.home, "message", "far:", "two", "--from", "lead")  # M1: sent from the code after the copy
+        sent = self.git(self.home, "rev-parse", OUTBOX)
+        self.assertNotEqual(sent, copied)
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.git(self.records, "rev-parse", OUTBOX), sent)
+        self.ok(self.records, "message", "far:", "three", "--from", "lead")
+        later = self.git(self.records, "rev-parse", OUTBOX)
+        self.assertEqual(self.git(self.records, "rev-parse", f"{later}~1"), sent)
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)  # a rerun never takes the home's back
+        self.assertEqual(self.git(self.records, "rev-parse", OUTBOX), later)
+        self.ok(self.home, "migrate", "--undo")
+        self.assertEqual(self.git(self.home, "rev-parse", OUTBOX), later)
+
     def test_a_rerun_recreates_no_cleaned_up_journal(self) -> None:
         wt = self.started("fix")
         self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
@@ -460,6 +483,9 @@ class BornApart(CampaignCase):
         self.ok(tool, "config", "ci_later=weekly")  # the code's main checkout writes, as the home does
         self.assertEqual(json.loads((home / ".campaign/born/state.json").read_text())["ci_later"], ["weekly"])
         self.fails(slot, "config", "ci_later=nightly", match="written from the campaign's main checkout")
+        module = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):  # the lead works in the home and in the code
+            self.assertEqual(module.find_campaign(slot).lead_places(), [home.resolve(), tool.resolve()])
         self.assertIn("already apart", self.ok(tool, "migrate").out)
         other = self.repo("other", {"other.py": "1\n"})
         self.ok(home, "config", "code=../other")  # the pointer follows `code`
