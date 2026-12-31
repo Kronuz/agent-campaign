@@ -1025,7 +1025,7 @@ def plan(
             if yielded or (drain_busy and of["state"].get("state") == "queued" and of["id"] not in overdue):
                 continue  # light work goes first after a full batch; one drain is claimed at a time until due
             # it is due, or a lull in light work (a deferred drain has its stretch instead)
-            lull = prio(of) >= 0 and not before_due and (drain_ok or of["state"].get("state") == "running")
+            lull = prio(of) >= 0 and not wanting and (drain_ok or of["state"].get("state") == "running")
             if of["id"] not in overdue and not lull:
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
