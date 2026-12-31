@@ -664,7 +664,8 @@ def split_criteria(c: Campaign, pid: str, new: str, ids: list[str]) -> str:
 
 def cmd_converge(a: argparse.Namespace) -> int:
     """Closes a quest's converge item with one recorded choice: a ruling (the count resets once a design
-    review approves after it), a split (criteria move to a new quest), or an extension (an owner decision)."""
+    review approves after it), a split (criteria move to a new quest), or an extension (an owner decision);
+    a split or extension keeps a ruling still waiting for its design APPROVE."""
     chosen = [x for x in (a.ruling, a.split, a.extend) if x is not None]
     if len(chosen) != 1:
         die("give one of --ruling TEXT, --split NEWID --criteria A3,A7, --extend N --reason PLAN-DECISION-ID")
@@ -681,6 +682,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             "base": {lens: len(review_history(c, a.id, lens)) for lens in p["lenses"]},
             "evidence": evidence_rounds(c, a.id, all_jobs()),
         }
+        if ruling_waits(c, a.id):  # a split or extension keeps the waiting ruling; a new ruling replaces it
+            conv["ruling"] = c.state["converge"][a.id]["ruling"]
         if a.ruling is not None:
             conv["ruling"] = {"text": a.ruling}
             what = f"ruling: {a.ruling}; the count resets after a design-lens APPROVE reviewed after it"
