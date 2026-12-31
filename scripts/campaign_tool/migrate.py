@@ -75,8 +75,6 @@ def cmd_migrate(a: argparse.Namespace) -> int:
         held.enter_context(locked(code))
         if not a.undo:
             return migrate(code, home, name, a.dry_run)
-        if (home / ".git").is_dir():
-            held.enter_context(locked(home))
         return undo(code, home, name)
 
 
