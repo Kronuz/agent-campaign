@@ -547,6 +547,7 @@ def stalls(jobs: list[Json], now: float) -> list[tuple[str, str]]:
 BATCH_JOBS = int(os.environ.get("CAMPAIGN_BATCH_JOBS") or 6)
 BATCH_MINUTES = float(os.environ.get("CAMPAIGN_BATCH_MINUTES") or 30)
 YIELD_SECONDS = 2 * 3600.0  # a full batch's yield starts light work expected to end within this of the running work
+DEFER_MAX = 2 * 3600.0  # seconds a deferred drain may wait from its readiness; 2 h: replayed at 2, 3 and 4 h
 
 
 def batch_of(jobs: list[Json]) -> Json:
@@ -664,7 +665,9 @@ def plan(
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
     every due one; a drain takes its hold once it is due (or in a lull) and no light job runs
     (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
-    drain (priority below 0) is due only a DRAIN_WAIT after work of higher priority last waited.
+    drain (priority below 0) is due a DRAIN_WAIT after work of higher priority last waited, or once it has
+    been ready longer than DEFER_MAX (2 h) whatever work waits (`capped`): then it is claimed and served as
+    any due drain of its priority, after the due drains of higher priority.
 
     One order by readiness until a drain is due: a drain ready at R (its submit, or its `--after` jobs'
     end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
@@ -684,9 +687,10 @@ def plan(
     none past its deadline. While one holds, the drain stays unadmitted, since quiet keeps every new light
     hold out behind a waiting drain, backfill too; it is admitted at a tick that starts no light work. The
     two ceilings:
-    - a due drain waits at most for the work running at D, and the outside holds granted before it ends,
-      to end (an outside hold by its deadline), plus as long as that work had overrun E when backfill
-      last started (DRAIN_SLACK at most), plus what a backfill overruns its own expectation by, after the due
+    - a due drain waits at most until the work running at D, and the outside holds granted before it
+      ends, have ended (an outside hold by its deadline), and so has the backfill started meanwhile: by E
+      even when that work ends sooner, or by as long past E as that work had overrun it when backfill last
+      started (DRAIN_SLACK at most), plus what a backfill overruns its own expectation by; after the due
       drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
       batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes
       first, ahead of the drains' builds, each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
@@ -711,6 +715,7 @@ def plan(
     drain_wait = float(os.environ.get("CAMPAIGN_DRAIN_WAIT", str(2 * SHORT_RUN * 60)))
     drain_slack = float(os.environ.get("CAMPAIGN_DRAIN_SLACK", "600"))
     drain_turn = float(os.environ.get("CAMPAIGN_DRAIN_TURN", "3600"))
+    defer_max = float(os.environ.get("CAMPAIGN_DEFER_MAX", str(DEFER_MAX)))
     age = float(os.environ.get("CAMPAIGN_AGE", "3600"))  # seconds before a queued job outranks shorter ones
     states = {j["id"]: j["state"].get("state") for j in jobs}
     queued = [j for j in jobs if states[j["id"]] == "queued"]
@@ -776,8 +781,9 @@ def plan(
             waited[prio(j)] = max(waited.get(prio(j), 0.0), stop)
 
     def eligible(j: Json) -> bool:
-        """Whether drain J may be claimed: a deferred one only while no work of higher priority waits."""
-        return prio(j) >= 0 or top is None or top <= prio(j)
+        """Whether drain J may be claimed: a deferred one only while no work of higher priority waits, or
+        once `capped`."""
+        return prio(j) >= 0 or top is None or top <= prio(j) or capped(j)
 
     def became_ready(j: Json) -> float:
         """When drain J became ready: its submit, or its `--after` jobs' end (its own build does not count)."""
@@ -791,11 +797,23 @@ def plan(
 
     def due_at(j: Json) -> float:
         """When drain J falls due: DRAIN_WAIT after it became ready, whatever drain ran since; a deferred
-        one DRAIN_WAIT after work of higher priority last waited."""
+        one DRAIN_WAIT after work of higher priority last waited, unless `capped` first."""
         since = became_ready(j)
         if prio(j) < 0:  # a stretch with no work of higher priority waiting
             since = max([since, *(t for p, t in waited.items() if p > prio(j))])
         return since + drain_wait
+
+    def cap_at(j: Json) -> float:
+        """When deferred drain J's wait reaches DEFER_MAX from its readiness (inf for any other drain)."""
+        return became_ready(j) + defer_max if prio(j) < 0 else math.inf
+
+    def capped(j: Json) -> bool:
+        """Whether deferred drain J has been ready longer than DEFER_MAX: due and claimable whatever waits."""
+        return now > cap_at(j)
+
+    def due_by(j: Json) -> float:
+        """When drain J is due at the latest: its due, or its cap's."""
+        return min(due_at(j), cap_at(j))
 
     # one drain at a time in a lull, from its claim (its build, or its wait for admission) to its end; a deferred
     # one claimed before work of higher priority came waits aside, so it holds no other drain back
@@ -848,7 +866,7 @@ def plan(
     # an open window: every ready drain is due, back to back
     window = window_until(turn, now) > 0
     # a drain waiting for its build slot, or a deferred one behind work of higher priority, holds no one up
-    overdue = {j["id"] for j in ready_drains if window or now >= due_at(j)}
+    overdue = {j["id"] for j in ready_drains if window or now >= due_at(j) or capped(j)}
     if overdue and not window:
         # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
@@ -861,7 +879,7 @@ def plan(
     opened = float(turn.get("opened") or now)
 
     def fall_due(j: Json) -> float:
-        return min(due_at(j), max(opened, became_ready(j)))
+        return min(due_by(j), max(opened, became_ready(j)))
 
     fell_due = min([now, *(fall_due(j) for j in ready_drains if j["id"] in overdue)])
     waited_on = [r for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
@@ -907,7 +925,7 @@ def plan(
         bounds it."""
         if overdue:
             return max(now + slack, free_at)
-        dues = [due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
+        dues = [due_by(d) for d in ready_drains if became_ready(d) <= free_since(j)]
         return max(min(dues), free_at) if dues else math.inf
 
     # while the last heavy job's drain holds and its batch has room, the next heavy job goes first, so
@@ -1048,7 +1066,7 @@ def plan(
             holds=[d["id"] for d in claimed if d not in pending],
             due=[d["id"] for d in due],
             since=min(map(fall_due, due), default=0.0),
-            ready={d["id"]: due_at(d) for d in ready_drains if d["id"] not in overdue},
+            ready={d["id"]: due_by(d) for d in ready_drains if d["id"] not in overdue},
             behind=[
                 {
                     "job": r.get("job", r)["id"],
