@@ -147,7 +147,7 @@ DETACH = (
 
 def masked(text: str) -> str:
     """TEXT with the pid a shell's notice names masked: two runs of one command differ only there."""
-    return re.sub(r"(line \d+: +)\d+ ", r"\1PID ", text)
+    return re.sub(r"(line \d+: ) *\d+ ", r"\1PID ", text)  # bash right-aligns the pid: its width varies
 
 
 def real_strace() -> str:
