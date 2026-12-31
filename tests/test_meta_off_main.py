@@ -3,14 +3,18 @@ repository with their history, and every command works with the records there.""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from harness import CampaignCase
 
 META = ".campaign/demo"
+MAIL = "campaign-mail/demo"  # in a home's `.git`: its messages and peer-import ledger
+LEDGERS = ("campaign-todo-mail.json", "campaign-seen.json")  # and each campaign's entry, by ident
 
 
 class Migrate(CampaignCase):
@@ -169,29 +173,80 @@ class Migrate(CampaignCase):
         asks = (("rev-parse", "main"), ("worktree", "list"), ("branch", "--list"))
         return [self.git(repo, *ask) for repo in (self.home, self.records) for ask in asks]
 
+    def mail(self, repo: Path) -> list[str]:
+        """The texts of the messages waiting in REPO's `.git`, the lead's and every quest's."""
+        found = [json.loads(f.read_text()) for f in (repo / ".git" / MAIL).rglob("msg-*.json")]
+        return sorted(m["text"] for m in found if "settles" not in m)  # but those the tool left by itself
+
+    def peer_message(self, text: str) -> None:
+        """A message for the lead from a campaign on another machine, imported from its outbox by a wait."""
+        bare = self.root / "far.git"
+        self.git(self.root, "init", "-q", "--bare", str(bare))
+        far = self.repo("far", {"f.py": "1\n"})
+        self.git(far, "remote", "add", "origin", str(bare))
+        here = self.env["CAMPAIGN_JOBS"]
+        self.env["CAMPAIGN_JOBS"] = str(self.root / "far-machine" / "jobs")  # its registry is beside it
+        self.ok(far, "init", "--name", "far")
+        self.ok(far, "config", f"peers=demo={self.root / 'demo.git'}")
+        self.ok(far, "message", "demo:", text, "--from", "explorer")
+        self.env["CAMPAIGN_JOBS"] = here
+        self.ok(self.home, "config", f"peers=far={bare}")
+        self.env["CAMPAIGN_PEER_SECONDS"] = "0"
+        self.assertIn(text, self.ok(self.home, "wait", "--commits", "--timeout", "30").out)
+
     def test_messages_and_machine_files_move_with_the_records(self) -> None:
         wt = self.started("fix")
         self.ok(self.root, "message", "demo:", "the runner moved", "--from", "owner")
         self.ok(self.home, "message", "fix", "cache the parse", "--from", "owner")
+        self.peer_message("the encoder drops the last byte")
+        texts = ["cache the parse", "the encoder drops the last byte", "the runner moved"]
+        self.assertEqual(self.mail(self.home), texts)
         ident, old, new = str(self.home / META), self.home / ".git", self.records / ".git"
-        (old / "campaign-mail" / "demo" / "imported.json").write_text(json.dumps({"uids": ["far:msg-1"]}))
-        ledgers = ("campaign-todo-mail.json", "campaign-seen.json")
-        for ledger in ledgers:  # this campaign's entry, and another's that stays
-            (old / ledger).write_text(json.dumps({ident: {"todo": {}}, "/elsewhere/.campaign/x": {}}))
+        imported = (old / MAIL / "imported.json").read_bytes()
+        self.assertEqual(len(json.loads(imported)["uids"]), 1)
+        entries: dict[str, Any] = {}
+        for ledger in LEDGERS:  # this campaign's entry, and another's that stays
+            held = json.loads((old / ledger).read_text()) if (old / ledger).exists() else {}
+            entries[ledger] = held.setdefault(ident, {"todo": {}})
+            (old / ledger).write_text(json.dumps({**held, "/elsewhere/.campaign/x": {}}))
         self.ok(self.home, "migrate")
-        for ledger in ledgers:
-            self.assertEqual(json.loads((new / ledger).read_text()), {ident: {"todo": {}}}, ledger)
+        for ledger in LEDGERS:
+            self.assertEqual(json.loads((new / ledger).read_text()), {ident: entries[ledger]}, ledger)
             self.assertEqual(json.loads((old / ledger).read_text()), {"/elsewhere/.campaign/x": {}}, ledger)
-        self.assertFalse((old / "campaign-mail" / "demo").exists())
-        imported = json.loads((new / "campaign-mail" / "demo" / "imported.json").read_text())
-        self.assertEqual(imported, {"uids": ["far:msg-1"]})  # no peer's message is imported again
+        self.assertFalse((old / MAIL).exists())
+        self.assertEqual((new / MAIL / "imported.json").read_bytes(), imported)
+        self.assertEqual(self.mail(self.records), texts)
         self.assertIn("the runner moved", self.ok(self.records, "brief").out)
-        self.assertIn("cache the parse", self.ok(wt, "brief").out)
+        self.assertIn("unanswered messages: msg-1", self.ok(wt, "brief").out)  # it still gates fix's landing
+        self.run_cli(self.records, "wait", "--commits", "--timeout", "5")  # an exchange with the peer
+        self.assertEqual(self.mail(self.records), texts)  # no peer's message is imported again
         self.ok(self.home, "migrate", "--undo")
-        self.assertFalse((new / "campaign-mail" / "demo").exists())
-        self.assertEqual(len(list((old / "campaign-mail" / "demo").rglob("msg-*.json"))), 2)
-        self.assertIn(ident, json.loads((old / "campaign-seen.json").read_text()))
+        self.assertFalse((new / MAIL).exists())
+        self.assertEqual(self.mail(self.home), texts)
+        self.assertEqual(json.loads((old / MAIL / "imported.json").read_text()), json.loads(imported))
+        for ledger in LEDGERS:
+            self.assertIn(ident, json.loads((old / ledger).read_text()), ledger)
+            self.assertNotIn(ident, json.loads((new / ledger).read_text()), ledger)
         self.assertIn("the runner moved", self.ok(self.home, "brief").out)
+
+    def test_a_message_the_move_left_behind_keeps_a_free_id(self) -> None:
+        self.ok(self.root, "message", "demo:", "before the move", "--from", "owner")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        old, new = self.home / ".git" / MAIL / "@", self.records / ".git" / MAIL / "@"
+        moved = json.loads((new / "msg-1.json").read_text())
+        old.mkdir(parents=True)  # as a crash in the move leaves it: a message behind, and one left since under its id
+        (old / "msg-1.json").write_text(json.dumps({**moved, "text": "left behind"}))
+        (old.parent / "imported.json").write_text(json.dumps({"uids": ["far-1"]}))
+        (new.parent / "imported.json").write_text(json.dumps({"uids": ["far-2"]}))
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.mail(self.records), ["before the move", "left behind"])
+        self.assertEqual(json.loads((new / "msg-1.json").read_text()), moved)
+        self.assertEqual(json.loads((new / "msg-2.json").read_text()), {**moved, "id": "msg-2", "text": "left behind"})
+        self.assertEqual(json.loads((new.parent / "imported.json").read_text()), {"uids": ["far-1", "far-2"]})
+        self.assertFalse(old.parent.exists())
+        self.assertIn("left behind", self.ok(self.records, "brief").out)
 
     def test_a_rerun_recreates_no_cleaned_up_journal(self) -> None:
         wt = self.started("fix")
@@ -243,6 +298,48 @@ class Migrate(CampaignCase):
         self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
         self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")
         self.assertEqual(self.git(self.home, "rev-parse", "side"), heads[1])
+
+    def test_a_quest_landed_since_the_move_stays_as_it_landed(self) -> None:
+        """A rerun and an undo after a real landing: neither brings its journal's worktree or branch back."""
+        wt = self.started("fix", files="app.py", check="unit=true")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: fixing it\n\n## Next\n\n1. Fix it.\n"}, "fix journal")
+        self.commit(wt, {"app.py": "print('fixed')\n"}, "fix it")
+        self.ok(self.home, "migrate")
+        self.ok(self.records, "verify", "fix")
+        self.ok(self.records, "wait", "--quest", "fix", "--timeout", "90", timeout=120)
+        self.ok(self.records, "land", "fix")
+        jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        self.assertFalse(jwt.exists())
+        before = self.shape()
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(self.shape(), before)
+        landed = self.git(self.records, "show", f"main:{META}/journal/fix.md")
+        self.assertIn("Fix it.", landed)
+        self.assertIn("records back on main", self.ok(self.home, "migrate", "--undo").out)
+        self.assertEqual(self.git(self.home, "show", f"main:{META}/journal/fix.md"), landed)
+        self.assertEqual(
+            json.loads(self.git(self.home, "show", f"main:{META}/state.json"))["quests"]["fix"]["status"], "landed"
+        )
+        self.assertEqual(self.git(self.home, "branch", "--list", "quest/demo/fix"), "")
+        self.assertEqual(self.git(self.home, "status", "--porcelain"), "")
+        self.assertIn("demo", self.ok(self.home, "status").out)
+
+    def test_undo_holds_the_records_homes_lock_and_refuses_a_quest_started_since(self) -> None:
+        self.history()
+        self.ok(self.home, "migrate")
+        heads = (self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main"))
+        with open(self.records / ".git" / "campaign.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)  # a command writing the records, for as long as it takes
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.run_cli(self.home, "migrate", "--undo", timeout=10)
+        self.assertEqual((self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main")), heads)
+        self.assertEqual(self.registered(), str(self.records))
+        self.ok(self.records, "new", "late", "--title", "late", "--risk", "low", "--check", "unit=true")
+        self.ok(self.records, "start", "late")
+        heads = (self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main"))
+        self.fails(self.home, "migrate", "--undo", match="late started since the move: land or drop it first")
+        self.assertEqual((self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main")), heads)
+        self.assertEqual(self.registered(), str(self.records))
 
     def test_undo_after_the_move(self) -> None:
         for stop in ("switch", ""):

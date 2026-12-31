@@ -953,10 +953,10 @@ def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]
 @contextlib.contextmanager
 def repo_lock(c: Campaign, repo: Path) -> Generator[None, None, None]:
     """The lock of a repository other than the home: one campaign writes to it at a time."""
-    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    if common == Path(git(c.home, "rev-parse", "--path-format=absolute", "--git-common-dir")):
+    if c.in_home(repo):
         yield
         return
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     deadline = time.time() + float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))
     with open(common / "campaign.lock", "w") as fh:
         while True:

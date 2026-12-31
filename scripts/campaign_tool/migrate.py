@@ -16,8 +16,9 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .core import META, Json, die, git, read_json, write_json
+from .core import META, Json, die, git, git_ok, read_json, write_json
 from .journals import journal_worktree
+from .mail import leave_message
 from .repo import common_dir, file_at, has_ref, locked, main_branch, main_checkout, toplevel
 from .state import campaigns, campaigns_in, read_pointer, register, worktree_path, write_pointer, writes
 
@@ -137,6 +138,8 @@ def migrate(code: Path, home: Path, name: str, dry: bool) -> int:
                 remove(code, meta, name, home)
     removed = git(code, "log", "-1", "--format=%H", main, "--", meta)
     print(f"{name}: migrated at {removed[:12]}; its records are in {home}")
+    if not git_ok(home, "remote", "get-url", "origin"):
+        print(f"  {home.name} has no origin: its landings push no record until `git -C {home} remote add origin URL`")
     return 0
 
 
@@ -146,7 +149,7 @@ def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bo
     if not switched:
         register(c.name, c.home)
         c.point()
-    move_machine(code, c.home, c.name, c.ident)
+    move_machine(code, c)
     flown, live = mark.get("flying", {}), flying(c)
     left: list[str] = [*mark.get("moving", [])]
     for jname in left:  # a quest cleaned up since the copy is never recreated
@@ -161,25 +164,38 @@ def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bo
     return True
 
 
-def move_machine(src: Path, dst: Path, name: str, ident: str) -> None:
-    """Moves campaign NAME's machine files from SRC's common git directory to DST's, where the tool reads them
-    once DST is the home: its mail (the peer-import ledger with it) and its entries in LEDGERS."""
-    old, new = Path(common_dir(src)), Path(common_dir(dst))
-    mail = old / MAIL / name
+def move_machine(src: Path, c: Campaign) -> None:
+    """Moves campaign C's machine files from SRC's common git directory to its home's, where the tool reads
+    them: its mail (the peer-import ledger with it) and its entries in LEDGERS. Nothing the home already holds
+    is replaced and only what moved leaves SRC, so a rerun moves what is left."""
+    old, new = Path(common_dir(src)), Path(common_dir(c.home))
+    mail = old / MAIL / c.name
     for f in sorted(x for x in mail.rglob("*") if x.is_file()):
-        to = new / MAIL / name / f.relative_to(mail)
+        to = new / MAIL / c.name / f.relative_to(mail)
         to.parent.mkdir(parents=True, exist_ok=True)
-        if to.exists() and f.name == "imported.json":  # both imported: neither's messages come again
-            uids = {*(read_json(to) or {}).get("uids", []), *(read_json(f) or {}).get("uids", [])}
-            write_json(to, {"uids": sorted(uids)})
-        elif not to.exists():
+        if not to.exists():
             os.replace(f, to)
-    shutil.rmtree(mail, ignore_errors=True)
+            continue
+        ours, theirs = read_json(f) or {}, read_json(to) or {}
+        if f.name == "imported.json":  # both imported: neither's messages come again
+            write_json(to, {"uids": sorted({*ours.get("uids", []), *theirs.get("uids", [])})})
+        elif ours != theirs:  # a message left since the switch took its id: this one gets the next
+            pid = "" if to.parent.name == "@" else to.parent.name
+            if f.parent.parent != mail or "text" not in ours or (pid and pid not in c.quests):
+                continue  # no message of a mailbox the home has: it stays
+            rest = {k: v for k, v in ours.items() if k not in ("id", "by", "text", "origin")}
+            leave_message(
+                c, pid, str(ours["text"]), str(ours["by"]), ours.get("origin", ""), wake=False, quietly=True, **rest
+            )
+        f.unlink()
+    for d in sorted((x for x in [*mail.rglob("*"), mail] if x.is_dir()), reverse=True):
+        with contextlib.suppress(OSError):  # one that still holds a file stays
+            d.rmdir()
     for ledger in LEDGERS:
         there = (read_json(old / ledger) if (old / ledger).exists() else None) or {}
-        if ident in there:
+        if c.ident in there:
             here = (read_json(new / ledger) if (new / ledger).exists() else None) or {}
-            write_json(new / ledger, {**here, ident: there.pop(ident)})
+            write_json(new / ledger, {c.ident: there.pop(c.ident), **here})
             write_json(old / ledger, there)
 
 
@@ -360,9 +376,11 @@ def undo(code: Path, home: Path, name: str) -> int:
     refused = [f"{r} has uncommitted changes" for r in (code, home) if git(r, "status", "--porcelain", "--", ".")]
     if git(code, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != main:
         refused.append(f"{code} is not on {main}")
+    live = flying(campaign_of(home, name))  # a quest landed or dropped since the copy stays as HOME has it
+    flown: dict[str, Json] = {j: f for j, f in mark.get("flying", {}).items() if j in live}
+    refused += [f"{j} started since the move: land or drop it first" for j in live if j not in flown]
     if refused:
         die(f"{name} cannot move back:\n  " + "\n  ".join(refused))
-    flown: dict[str, Json] = mark.get("flying", {})
     state = read_json(home / meta / "state.json") or {}
     texts = {j: file_at(home, f["branch"], f"{meta}/journal/{j}.md") for j, f in flown.items()}
     if (code / meta).is_dir():
@@ -373,10 +391,9 @@ def undo(code: Path, home: Path, name: str) -> int:
     git(code, "add", "-A", "--", meta)
     if git(code, "diff", "--cached", "--name-only", "--", meta):
         git(code, "commit", "-q", "-m", f"campaign: {name}'s records return from ../{home.name}", "--", meta)
-    was = campaign_of(home, name)
-    was.point(False)
+    campaign_of(home, name).point(False)
     register(name, code)
-    move_machine(home, code, name, was.ident)
+    move_machine(home, campaign_of(code, name))
     back = read_json(code / meta / "state.json") or {}
     for jname, f in flown.items():
         wt = (code / record(back, jname)["worktree"]).resolve()
