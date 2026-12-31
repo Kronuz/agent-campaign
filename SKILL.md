@@ -317,13 +317,14 @@ Jobs run at their submitted commit, a quest's in its build slot, with the submit
 `--build CMD` builds there under light first. A result is reused for identical code
 (without `.campaign/`), command, directory, level, `--env`, host and toolchain, by read sets, and
 across prose-only commits and merges from `main` touching neither the quest's files nor a file the
-job reads (what its command names or enters (`cd`, `--cwd`), the files beside a named script or an
-entered folder but write-ups (declared `--inputs GLOBS` replace the entered folders and those
-files), the GLOBS, build files; a measurement without `--inputs`: only docs). Name a mutable input
-with `--env`; rerun with `--force` what depends on more. A strict or exclusive job lasts at most 10
-minutes, a light fuzz or soak 30, each stopped at its deadline (`--long REASON` lifts it, deferred).
-Declare the `--minutes` a job needs: drains and the shortest-first order plan by it until the job
-has run once. `campaign job rerun J... [--commit REF] [--minutes N]` resubmits jobs at the quest's
+job reads (what its command and `--build` name or enter (`cd`, `--cwd`), the files beside a named
+script or an entered folder but write-ups (declared `--inputs GLOBS` replace the entered folders and
+those files), the GLOBS, build files; a strict or exclusive job with `--build` and no `--inputs`:
+all code), at any level. Name a mutable input with `--env`; rerun with `--force` what depends on
+more. A strict or exclusive job lasts at most 10 minutes, a light fuzz or soak 30, each stopped at
+its deadline (`--long REASON` lifts it, deferred). Declare the `--minutes` a job needs: drains and
+the shortest-first order plan by it until the job has run once.
+`campaign job rerun J... [--commit REF] [--minutes N]` resubmits jobs at the quest's
 head, keeping their command, level, directory, `--env`, tags and other repositories; `--minutes`
 gives a timed-out job the time it needs. Every process a job starts dies with it; long local work is a job, never a
 loose background process, stopped with `campaign job cancel ID`. Cancel what you supersede before

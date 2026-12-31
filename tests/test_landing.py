@@ -55,11 +55,12 @@ class FeatureModel(CampaignCase):
         self.assertIn("A1  pending", out)
         self.assertIn(f"{probe} ran other code", out)
 
-    def test_a_measurement_carries_across_main_only_through_its_inputs(self) -> None:
+    def test_a_measurement_carries_across_main_by_what_it_reads(self) -> None:
+        """A strict job reads what any job reads (its command's paths, the quest's files) and its --inputs."""
         self.env["COLUMNS"] = "400"
         self.commit(self.home, {"src/core.py": "1\n", "lib/util.py": "X = 1\n"})
         b = self.started("b", files="bench/**,docs/**")
-        self.criteria("b", "- A1 the whole tree holds: a timing\n- A2 the library holds: a timing")
+        self.criteria("b", "- A1 the bench holds: a timing\n- A2 the library holds: a timing")
         self.commit(b, {"bench/run.sh": "cat lib/util.py src/core.py > /dev/null\n"})
         heavy = ("--quest", "b", "--level", "strict", "--minutes", "1")
         self.fails(b, "job", "submit", *heavy, "--inputs", "none/**", "--", "sh bench/run.sh", match="match no file")
@@ -73,12 +74,17 @@ class FeatureModel(CampaignCase):
         self.commit(self.home, {"src/core.py": "2\n"})  # main's source outside the quest's files
         self.git(b, "merge", "-q", "--no-edit", "main")
         out = self.ok(self.home, "status", "b").out
-        self.assertIn(f"{whole} ran other code", out)  # a measurement without inputs: main's code voids it
+        self.assertIn("A1  met", out)  # outside what it reads: the merge keeps it
+        self.assertNotIn(f"{whole} ran other code", out)
         self.assertIn("A2  met", out)  # its inputs are unchanged
         self.commit(self.home, {"lib/util.py": "X = 2\n"})  # an input changes on main
         self.git(b, "merge", "-q", "--no-edit", "main")
         out = self.ok(self.home, "status", "b").out
         self.assertIn(f"{scoped} ran other code", out)
+        self.commit(self.home, {"bench/run.sh": "cat lib/util.py > /dev/null\n"})  # main edits the quest's file
+        self.git(b, "merge", "-q", "--no-edit", "-X", "theirs", "main")
+        out = self.ok(self.home, "status", "b").out
+        self.assertIn(f"{whole} ran other code", out)
 
     def test_land_merge_main_merges_and_lands_when_the_evidence_carries(self) -> None:
         self.ci_green()

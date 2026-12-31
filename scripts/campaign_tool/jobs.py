@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from .core import (
+    HEAVY,
     HOST,
     TERMINAL,
     CampaignError,
@@ -235,28 +236,51 @@ def names_path(cmd: str, cwd: str, path: str) -> bool:
     return any(x == t or x.startswith(f"{t}.") for x in module_ids(cmd) for t in tails)
 
 
-def job_reads(spec: Json) -> Callable[[str], bool]:
-    """The files job SPEC reads, as a test of a root-relative path: what its command names (`names_path`)
-    and what lies under a path it names; without --inputs, what lies under a folder it enters
-    (`entered_folders`) and beside a path it names or a folder it enters (`script_folders`), a
-    write-up there (`reuse.write_up`) only by name; what its --inputs globs match; and the build
-    files. Declared --inputs replace the entered folders and the siblings: they say what the job
-    reads. The one definition:
-    `input_files` lists them, `reuse.doc_path` calls none of them documentation, and `docs_apart` and
-    `reuse.carried_ancestors` stop at a change to one."""
-    globs, cmd, cwd = spec.get("inputs") or [], spec["cmd"], spec.get("cwd") or ""
-    named = {*named_paths(cmd, cwd), *(() if globs else entered_folders(cmd, cwd))}
-    beside = set(() if globs else script_folders(cmd, cwd))
+class ReadScope(NamedTuple):
+    """The only fields of a job that `job_reads` reads (`read_scope`): every cache of what a job reads
+    keys on it, so no field the rule reads is missing from its key."""
+
+    inputs: tuple[str, ...]
+    cmd: str
+    cwd: str
+    build: str
+    heavy: bool  # strict or exclusive
+
+
+def read_scope(spec: Json) -> ReadScope:
+    """Job SPEC's read scope: its --inputs, command, directory, --build, and whether it is heavy."""
+    inputs = spec.get("inputs") or ()
+    return ReadScope(
+        tuple(inputs), spec["cmd"], spec.get("cwd") or "", spec.get("build") or "", spec.get("level") in HEAVY
+    )
+
+
+def job_reads(scope: ReadScope) -> Callable[[str], bool]:
+    """The files a job of read SCOPE (`read_scope`) reads, as a test of a root-relative path: what its
+    command or its --build names (`names_path`) and what lies under a path either names; without
+    --inputs, what lies under a folder either enters (`entered_folders`) and beside a path it names or
+    a folder it enters (`script_folders`), a write-up there (`reuse.write_up`) only by name; what its
+    --inputs globs match; and the build files. Declared --inputs replace the entered folders and the
+    siblings: they say what the job reads. A strict or exclusive job with --build and no --inputs
+    reads every path but documentation (`reuse.doc_path`), as any compiled change can move a
+    measurement. The one definition: `input_files` lists them, `reuse.job_code` calls none of them
+    documentation, and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
+    globs, cwd = scope.inputs, scope.cwd
+    texts = [scope.cmd, *([scope.build] if scope.build else [])]
+    named = {x for t in texts for x in (*named_paths(t, cwd), *(() if globs else entered_folders(t, cwd)))}
+    beside = {x for t in texts for x in (() if globs else script_folders(t, cwd))}
+    whole = scope.heavy and bool(scope.build) and not globs
 
     def reads(path: str) -> bool:
         name = path.rsplit("/", 1)[-1]
         above = [path[:i] for i, c in enumerate(path) if c == "/"]  # its folders, below the root
         return (
-            names_path(cmd, cwd, path)
+            any(names_path(t, cwd, path) for t in texts)
             or not named.isdisjoint([*above, path])
             or (not beside.isdisjoint(above) and not _reuse.write_up(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
+            or (whole and not _reuse.doc_path(path))
         )
 
     return reads
@@ -265,7 +289,7 @@ def job_reads(spec: Json) -> Callable[[str], bool]:
 def input_files(repo: Path, commit: str, spec: Json) -> list[str]:
     """The `mode sha path` entries of COMMIT that a job with declared inputs depends on: the files it
     reads (`job_reads`), campaign files aside."""
-    reads = job_reads(spec)
+    reads = job_reads(read_scope(spec))
     listing = git(repo, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0")
     return [
         f"{meta.split()[0]} {meta.split()[2]} {path}"
@@ -284,8 +308,8 @@ READS_RULE = 2  # `job_reads`' version: digests on disk (`on_commits`) under ano
 
 def input_digest(repo: Path, commit: str, spec: Json) -> str:
     """What identifies the code of a job with declared inputs: the blobs input_files lists."""
-    scope = json.dumps([READS_RULE, spec["inputs"], spec["cmd"], spec.get("cwd", "")])
-    tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name for `job_reads`' rule
+    scope = json.dumps([READS_RULE, *read_scope(spec)])
+    tag = "reads:" + hashlib.sha256(scope.encode()).hexdigest()[:16]  # the cache's name: the rule, the read scope
     digest: str = on_commits(
         (tag, str(repo), commit),
         lambda: hashlib.sha256("\n".join(input_files(repo, commit, spec)).encode()).hexdigest(),
@@ -1283,13 +1307,12 @@ def built_ok(job: Json) -> bool:
 
 def docs_apart(spec: Json, other: Json) -> bool:
     """Whether job OTHER's commits differ from SPEC's only in campaign files and the docs SPEC neither
-    reads (`job_reads`) nor tests (`reuse.doc_path`, with its campaign's tested_docs): the same code."""
+    reads nor tests (`reuse.job_code`, with its campaign's tested_docs): the same code."""
     if set(spec.get("refs", {})) != set(other.get("refs", {})) or not other.get("commit"):
         return False
     pairs = [(str(spec["repo"]), str(spec["commit"]), str(other["commit"]))]
     pairs += [(r["repo"], r["commit"], other["refs"][k]["commit"]) for k, r in spec.get("refs", {}).items()]
-    tested, reads = _reuse.tested_docs(spec), job_reads(spec)
-    cmd, cwd = spec["cmd"], spec.get("cwd") or ""
+    code_to = _reuse.job_code(spec, _reuse.tested_docs(spec))
     for repo, mine, theirs in pairs:
         if mine == theirs:
             continue
@@ -1302,7 +1325,7 @@ def docs_apart(spec: Json, other: Json) -> bool:
         if p.returncode:
             return False
         paths = p.stdout.splitlines()
-        if any(not is_meta(x) and (reads(x) or not _reuse.doc_path(x, cmd, tested, cwd)) for x in paths):
+        if any(not is_meta(x) and code_to(x) for x in paths):
             return False
     return True
 

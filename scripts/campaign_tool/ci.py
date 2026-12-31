@@ -211,7 +211,7 @@ def ci_candidates(repo: Path, commit: str) -> list[str]:
     )
     out: list[str] = []
     for k in log:
-        if not all(is_meta(x) or doc_path(x, "") for x in changed(repo, k, commit)):
+        if not all(is_meta(x) or doc_path(x) for x in changed(repo, k, commit)):
             break
         out.append(k)
     gone = unpushed(repo, out[1:])  # COMMIT itself is always asked: it may be pushed from elsewhere
@@ -485,7 +485,7 @@ def ci_carried(c: Campaign, p: Json, commit: str) -> list[str]:
     for newer, older in zip(line, line[1:]):
         if clean_merge(repo, newer) and from_main(repo, newer, main_head):
             merged = True
-        elif not all(is_meta(x) or doc_path(x, "", tested) for x in changed(repo, older, newer)):
+        elif not all(is_meta(x) or doc_path(x, tested) for x in changed(repo, older, newer)):
             break
         if merged:
             out.append(older)
@@ -578,7 +578,7 @@ def main_ci_problems(c: Campaign) -> list[tuple[str, str]]:
         for k in git(repo, "rev-list", "--first-parent", head, "--not", f"{oldest}^").split():
             if k in red:
                 out.append(("error", red_main(c, repo, red.pop(k))))
-            elif not all(is_meta(x) or doc_path(x, "", tested) for x in changed(repo, f"{k}^", k)):
+            elif not all(is_meta(x) or doc_path(x, tested) for x in changed(repo, f"{k}^", k)):
                 if asked == MAIN_WALK:
                     unread = k
                     break
