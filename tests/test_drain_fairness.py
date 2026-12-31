@@ -360,8 +360,9 @@ class Fairness(unittest.TestCase):
     def test_the_2026_11_30_queue_admits_xapiands_drain_after_one_drain(self) -> None:
         """A4: the 2026-11-30 queue (tests/queue_sim.py INCIDENT) at the worker's 2 s tick, the plan knowing
         what it knew that morning: xapiand's drain 1ce080, due at 08:52:35 (its submit plus DRAIN_WAIT),
-        takes its hold within 40 minutes of its due (18.9 in the replay), second in its turn: the turn's
-        first drain, one of detent's, is held and ends inside that bound, and 1ce080 follows at its end.
+        takes its hold within 40 minutes of its due, second in its turn: the turn's first drain, one of
+        detent's, is held and ends inside that bound, and no drain is held between its end and 1ce080
+        (whose build, light work, waits for that hold to end).
         The code before this quest held six of detent's drains ahead of it, 132 minutes past its due."""
         queue = queue_sim.incident_queue()
         run = queue_sim.simulate(self.module, queue, tick=queue_sim.WORKER_TICK, known=True)
@@ -374,9 +375,10 @@ class Fairness(unittest.TestCase):
         ahead = [r for r in detent if held[ids[r]][0] < admitted and rows[r]["submitted"] < due]
         self.assertLessEqual(len(ahead), 1, f"detent's drains held ahead of it: {ahead}")
         self.assertLessEqual(admitted - due, 40 * 60, f"{(admitted - due) / 60:.1f} min past its due")
-        first = [held[ids[r]] for r in ahead]  # the turn's first drain: held, and 1ce080 right after it
+        first = [held[ids[r]] for r in ahead]  # the turn's first drain: held, and 1ce080 next after it
         self.assertEqual(len(first), 1, "the turn's first drain")
-        self.assertLessEqual(admitted, first[0][1] + 60, f"the first drain ended at {first[0][1] / 60:.1f} min")
+        between = [k for k, (a, _) in held.items() if first[0][1] <= a < admitted]
+        self.assertEqual(between, [], f"drains held between the first drain's end and {queue_sim.XAPIAND_DRAIN}")
 
 
 def light_stream(first: int, campaign: str, span: tuple[float, float], every: float, **kw: Any) -> list[dict[str, Any]]:
