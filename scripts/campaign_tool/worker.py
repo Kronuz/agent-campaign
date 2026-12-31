@@ -874,7 +874,7 @@ def plan(
         return max((finished[v["id"]] for v in others), default=0.0)
 
     def fall_due(j: Json) -> float:
-        return max(min(due_at(j), max(opened, became_ready(j))), slot_free(j))
+        return min(due_at(j), max(opened, became_ready(j)))
 
     fell_due = min([now, *(fall_due(j) for j in ready_drains if j["id"] in overdue)])
 
