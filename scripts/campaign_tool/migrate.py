@@ -207,7 +207,8 @@ def move_outbox(src: Path, dst: Path, name: str) -> None:
     DST took it, never over what DST sent since."""
     ref = outbox_ref(name)
     theirs = git(src, "rev-parse", "--verify", "--quiet", ref, check=False)
-    if not theirs or not git_ok(dst, "fetch", "-q", str(src), ref):
+    held = bool(theirs) and git_ok(dst, "cat-file", "-e", f"{theirs}^{{commit}}")
+    if not theirs or not (held or git_ok(dst, "fetch", "-q", str(src), ref)):
         return
     ours = git(dst, "rev-parse", "--verify", "--quiet", ref, check=False)
     if not ours or git_ok(dst, "merge-base", "--is-ancestor", ours, theirs):
