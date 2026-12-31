@@ -113,7 +113,9 @@ class ReaderFailure(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(dir=scratch())).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
-        patcher = mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")})
+        # a job's git shim runs git as its child: the reader killed must be git itself, as the harness's
+        path = ":".join(d for d in os.environ["PATH"].split(":") if not d.endswith("/git-mirrors/bin"))
+        patcher = mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs"), "PATH": path})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.tool = campaign_module()
@@ -136,12 +138,14 @@ class ReaderFailure(unittest.TestCase):
         self.run_git("commit", "-qm", text)
         return self.run_git("rev-parse", "HEAD")
 
-    def kill_reader(self) -> None:
-        """SIGKILLs this repository's reader (started by a first query) and reaps it."""
+    def kill_reader(self) -> subprocess.Popen[bytes]:
+        """SIGKILLs this repository's live reader, the one that just answered, and reaps it."""
         self.assertTrue(self.tool.core.resolve(self.repo, f"{self.commits[0]}^{{commit}}"))
         proc = self.tool.core._cat[str(self.repo)][1]
+        self.assertIsNone(proc.poll(), "the reader that answered is alive")
         os.kill(proc.pid, signal.SIGKILL)
-        proc.wait()
+        self.assertEqual(proc.wait(), -signal.SIGKILL)
+        return proc
 
     def test_f1_each_site_answers_after_its_reader_is_killed(self) -> None:
         core, repo = self.tool.core, self.tool.repo
@@ -158,8 +162,9 @@ class ReaderFailure(unittest.TestCase):
         }
         for site, (ask, want) in sites.items():
             with self.subTest(site=site):
-                self.kill_reader()
+                killed = self.kill_reader()
                 self.assertEqual(ask(), want)
+                self.assertIsNot(core._cat[str(self.repo)][1], killed)  # a new reader gave it
         kept = json.loads(repo.fact_path(("parent", str(self.repo), c3)).read_text())
         self.assertEqual(kept, c2)  # the fact on disk is git's answer, not the dead reader's ""
         self.assertEqual(repo.parent_of(self.repo, c0), "")  # a root commit's, from a live reader
