@@ -34,11 +34,11 @@ class CiUnion(CampaignCase):
         )
         gh.chmod(0o755)
         self.ci({})
-        self.b = self.started("b", files="lib/**", check="unit:light:5=python3 app.py")
+        self.b = self.started("b", files="lib/**,NOTES.md", check="unit:light:5=python3 app.py")
         self.code = self.commit(self.b, {"lib/util.py": "X = 2\n"})
         self.ready_for_review(self.b, "b")
-        self.verified("b")  # its round's end: journal commits on top of the code commit
-        self.tip = self.git(self.b, "rev-parse", "HEAD")
+        self.verified("b")  # its round's end: journal commits on top of the code commit, unless apart
+        self.tip = self.commit(self.b, {"NOTES.md": "notes\n"})  # a head whose code is the code commit's either way
         self.assertNotEqual(self.tip, self.code)
 
     def ci(self, runs: dict[str, dict[str, str]], fail: tuple[str, ...] = ()) -> None:
