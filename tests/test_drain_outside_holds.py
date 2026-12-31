@@ -8,6 +8,7 @@ as it fell due ends, backfill since aside); with none, it plans as drain-backfil
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import types
 import unittest
@@ -424,8 +425,15 @@ class DrainOutsideHolds(unittest.TestCase):
         on Xapiand's hold
         linearizable-get-rejected, granted 04:45 with its deadline at 05:45, read from its quiet record.
         The plan starts light work that ends by 05:45 (31113a, cdf808, 23f80f) and keeps the drain
-        unadmitted; drain-backfill alone, without the record, admits the drain and starts no light job."""
+        unadmitted; drain-backfill alone, without the record, admits the drain and starts no light job.
+        DEFER_MAX is past the deferred 9546ae's wait at 05:00 (4.3 h), so it stays deferred, as it was then."""
+        pinned = mock.patch.object(sys.modules[self.module.plan.__module__], "DEFER_MAX", 5 * 3600)
+        pinned.start()
+        self.addCleanup(pinned.stop)
         records = live_records()
+        deferred = next(j for j in records if j["id"] == "261230-004319-9546ae")
+        self.assertLess(deferred["spec"]["priority"], 0)
+        self.assertGreater(LIVE_T0 - deferred["spec"]["submitted"], 7200, "9546ae: past a 2 h cap at 05:00")
         light = {j["id"] for j in records if j["spec"]["level"] == "light"}
         with tempfile.TemporaryDirectory() as d, self.quiet_at(Path(d), LIVE_T0):
             path = Path(d) / "linearizable-get-rejected"
@@ -435,6 +443,7 @@ class DrainOutsideHolds(unittest.TestCase):
         got = {j["id"]: j["state"] for j in start}
         self.assertLessEqual({"261229-235502-31113a", "261230-035911-cdf808", "261230-045824-23f80f"}, set(got))
         self.assertNotIn(LIVE_DRAIN, got)  # it stays claimed, as it was: nothing to start
+        self.assertNotIn(deferred["id"], got)
         alone, _, _ = self.module.plan(live_records(), LIVE_T0, {})
         self.assertEqual([LIVE_DRAIN], [j["id"] for j in alone])
         self.assertEqual("run", alone[0]["state"].get("phase"))
