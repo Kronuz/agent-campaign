@@ -664,8 +664,9 @@ def plan(
     filled with what the tick left idle and what kept it (`idle_cause` reads it). A heavy job with a
     build starts it as light work (state phase "build"); once built, it waits in the heavy queue's order
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
-    every due one; a drain takes its hold once it is due (or in a lull) and no light job runs
-    (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
+    every due one; a drain takes its hold once it is due (or in a lull: no light work waits for the
+    machine but work that would run past a drain's due, which goes after it either way) and no light job
+    runs (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
     drain (priority below 0) is due a DRAIN_WAIT after work of higher priority last waited, or once it has
     been ready longer than DEFER_MAX (2 h) whatever work waits (`capped`): then it is claimed and served as
     any due drain of its priority, after the due drains of higher priority.
@@ -945,6 +946,15 @@ def plan(
         if drains(j) and float(j["state"].get("admitted") or j["state"].get("started") or 0) >= since
     )
 
+    def past_due(j: Json) -> bool:
+        """Whether view J, started now, would end past what `ends_by` allows (a full batch's yield: past
+        YIELD_SECONDS more): a drain goes ahead of it."""
+        by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
+        return now + expect(j) > by
+
+    # light work that could start before a drain's due: none, and it is a lull (the docstring's rule)
+    before_due = any(waits_for_host(j) and not past_due(j) for j in queued)
+
     def drain_order(j: Json) -> tuple[Any, ...]:
         """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
         fewer drains admitted in the turn, then submit order; the rest keep their order."""
@@ -1002,13 +1012,12 @@ def plan(
             if yielded or (drain_busy and of["state"].get("state") == "queued" and of["id"] not in overdue):
                 continue  # light work goes first after a full batch; one drain is claimed at a time until due
             # it is due, or a lull in light work (a deferred drain has its stretch instead)
-            lull = prio(of) >= 0 and not wanting and (drain_ok or of["state"].get("state") == "running")
+            lull = prio(of) >= 0 and not before_due and (drain_ok or of["state"].get("state") == "running")
             if of["id"] not in overdue and not lull:
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
-        if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
+        if (weight or is_heavy) and not mine(j) and past_due(j):
             keep(j, weight, "drain")
             continue  # a drain would wait past its due (a full batch's yield: past YIELD_SECONDS more)
         if weight and holding:
