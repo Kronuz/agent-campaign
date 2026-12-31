@@ -1,6 +1,7 @@
 """A drain not yet due takes its hold in a lull, and a light job held back only for that drain (it would
 run past the drain's due) is no reason to wait: the drain starts at once and the held job runs after it.
-Light work waiting for any other reason (no free slot, a job it runs after) still defers the drain."""
+Light work waiting for any other reason (no free slot, a job it runs after) still defers the drain. A lull
+takes drains in the fair order a due turn does, and the turn counts the lull's drains its own waited behind."""
 
 from __future__ import annotations
 
@@ -96,6 +97,33 @@ class DrainLull(unittest.TestCase):
         self.assertEqual(started, {}, why)
         self.assertEqual(why["kept"], {"drain": 1}, why)
         self.assertEqual(self.module.idle_cause(why).get("cause"), "due", why)
+
+    def drain(self, n: int, campaign: str, submitted: float, **state: Any) -> dict[str, Any]:
+        """An exclusive drain of CAMPAIGN, priority 0, with nothing to build."""
+        j = self.job(n, "exclusive", 5, submitted, **state)
+        j["spec"].update(priority=0, campaign=campaign)
+        return j
+
+    def fair_queue(self, ago: float) -> list[dict[str, Any]]:
+        """Detent's drain admitted AGO seconds back and done, after its second drain (submitted before
+        xapiand's) became ready: detent has had one drain while both waited."""
+        done = self.drain(1, "detent", NOW - ago - 300, state="done", exit=0)
+        done["state"].update(claimed=NOW - ago, admitted=NOW - ago, started=NOW - ago, ended=NOW - 60)
+        return [done, self.drain(2, "detent", NOW - ago - 200), self.drain(3, "xapiand", NOW - ago - 100)]
+
+    def test_a_lull_takes_drains_in_the_fair_order(self) -> None:
+        """No drain is due and no light work waits: the lull claims xapiand's drain, not detent's second,
+        though that was submitted first: detent's first drain ran while both waited."""
+        start, _, turn = self.module.plan(self.fair_queue(600), NOW, {})
+        self.assertEqual([j["id"] for j in start], ["000003"], "the lull's drain is out of the fair order")
+        self.assertEqual(turn, {})  # a lull, not a turn
+
+    def test_a_turn_counts_the_lull_drain_its_drains_waited_behind(self) -> None:
+        """Both drains are due: the turn they open counts detent's drain, admitted in a lull while they
+        waited, so xapiand's drain goes first."""
+        start, _, turn = self.module.plan(self.fair_queue(1500), NOW, {})
+        self.assertEqual([j["id"] for j in start], ["000003"], "the turn's first drain is out of the fair order")
+        self.assertEqual(turn["since"], NOW - 1700, turn)  # detent's second drain became ready
 
     def test_a3_job_prune_help_names_the_daily_clock(self) -> None:
         parser: argparse.ArgumentParser = harness.campaign_module().parser()

@@ -664,12 +664,14 @@ def plan(
     filled with what the tick left idle and what kept it (`idle_cause` reads it). A heavy job with a
     build starts it as light work (state phase "build"); once built, it waits in the heavy queue's order
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
-    every due one; a drain takes its hold once it is due (or in a lull: no light work waits for the
-    machine but work that would run past a drain's due, which goes after it either way) and no light job
-    runs (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
-    drain (priority below 0) is due a DRAIN_WAIT after work of higher priority last waited, or once it has
-    been ready longer than DEFER_MAX (2 h) whatever work waits (`capped`): then it is claimed and served as
-    any due drain of its priority, after the due drains of higher priority.
+    every due one, in one fair order (`fair`: priority, then the campaign with fewer drains admitted since the
+    first waiting drain became ready, then submit order); a drain takes its hold once it is due (or in a lull:
+    no light work waits for the machine but work that would run past a drain's due, which goes after it either
+    way) and no light job runs (a drain claimed earlier waits in phase "built"), after which no light job
+    starts until it ends. A deferred drain (priority below 0) is due a DRAIN_WAIT after work of higher
+    priority last waited, or once it has been ready longer than DEFER_MAX (2 h) whatever work waits
+    (`capped`): then it is claimed and served as any due drain of its priority, after the due drains of
+    higher priority.
 
     One order by readiness until a drain is due: a drain ready at R (its submit, or its `--after` jobs'
     end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
@@ -871,7 +873,8 @@ def plan(
     overdue = {j["id"] for j in ready_drains if window or now >= due_at(j) or capped(j)}
     if overdue and not window:
         # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN
-        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
+        # its count starts when its first drain became ready: a lull's drain admitted since got in ahead of it
+        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": min(now, first_ready)}
         window = True
 
     # the work a due drain waits on is the light work running since before it fell due: at its due, or when
@@ -938,8 +941,8 @@ def plan(
     if batch:
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
-    # drains admitted by campaign in the turn
-    since = float(turn.get("since") or turn.get("opened") or now)
+    # drains admitted by campaign in the turn; outside one, since the first ready drain became ready
+    since = float(turn.get("since") or turn.get("opened") or (now if turn else first_ready))
     taken = Counter(
         camp(j)
         for j in jobs
@@ -955,21 +958,31 @@ def plan(
     # light work that could start before a drain's due: none, and it is a lull (the docstring's rule)
     before_due = any(waits_for_host(j) and not past_due(j) for j in queued)
 
+    def fair(j: Json) -> tuple[Any, ...]:
+        """Drain view J's place among drains: by priority, then the campaign with fewer drains admitted (`taken`),
+        then submit order."""
+        of = j.get("job", j)
+        return (-prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
+
     def drain_order(j: Json) -> tuple[Any, ...]:
-        """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
-        fewer drains admitted in the turn, then submit order; the rest keep their order."""
+        """Work ready before every ready drain first, then overdue drains in `fair` order; the rest keep their
+        order."""
         of = j.get("job", j)
         if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
             return (1,)
-        return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
+        return (0, *fair(j))
 
     # the overdue drains ready for their hold (built, or with nothing to build) and not admitted, ahead of
     # the job at hand: a later drain's build starts beside them only if it ends before the work they wait for
     ahead: set[str] = set()
     if not full:  # a due drain's turn: its build takes the first free light slot
         queued.sort(key=drain_order)
+        # the drains a lull may claim keep their places, taken in `fair` order as the due ones are
+        places = [i for i, j in enumerate(queued) if mine(j) and j.get("job", j)["id"] not in overdue]
+        for i, j in zip(places, sorted((queued[i] for i in places), key=fair)):
+            queued[i] = j
     else:  # the yield: light work takes the free slots before any drain's build
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY, mine(j)))
     yielded = False  # a full batch's light work started this tick
