@@ -35,6 +35,11 @@ from .usage import cmd_journal, cmd_usage
 from .wait import cmd_wait
 from .worker import cmd_window, cmd_worker
 
+CHECK_BUILD_HELP = (
+    "a check's build, run first under light in the same checkout, as job submit --build (empty clears); "
+    "part of its identity. LEVEL behavioral is a strict check that is never a measurement, as --behavioral"
+)
+
 EXAMPLES = """examples:
   campaign init --name shop                          # in the home repository's main checkout
   campaign new cart --title "Cart totals" --risk normal --files 'src/cart/**' --check 'unit=make test'
@@ -146,6 +151,7 @@ def parser() -> argparse.ArgumentParser:
         help="a deferred check: runs on the landed code at low priority; gates the milestone",
     )
     p.add_argument("--inputs", action="append", default=[], metavar="NAME=GLOBS", help=INPUTS_HELP)
+    p.add_argument("--build", action="append", default=[], metavar="NAME=BUILD", help=CHECK_BUILD_HELP)
     p.set_defaults(fn=cmd_new)
 
     p = command(
@@ -190,6 +196,7 @@ def parser() -> argparse.ArgumentParser:
         help="the same for a deferred check ('' removes them all)",
     )
     p.add_argument("--inputs", action="append", default=[], metavar="NAME=GLOBS", help=INPUTS_HELP)
+    p.add_argument("--build", action="append", default=[], metavar="NAME=BUILD", help=CHECK_BUILD_HELP)
     p.add_argument(
         "--weaken",
         metavar="REASON",
