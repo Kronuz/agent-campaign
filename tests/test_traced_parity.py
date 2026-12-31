@@ -1,218 +1,285 @@
-"""Step 0 probe of traced-parity (temporary): real `strace -DD -f -q` on Linux, beside the command.
-
-  python3 tests/test_traced_parity.py probe
-
-Prints attach permission, attach time over 200 starts (idle and under a full load), trace
-completeness at `record_reads` in a runner-like session, and the parity rows, D against U."""
+"""A traced job ends exactly as an untraced one: the runner spawns `strace -DD ... -o FILE -- <the
+untraced argv>`, so the command is the runner's own child and its tracer a process beside it. Each
+row runs untraced, under a stand-in `-DD` tracer (any platform), and under the real strace where
+Linux has one; the traced rows equal the untraced one in state, exit, note and log, and a trace was
+written."""
 
 from __future__ import annotations
 
-import importlib
+import contextlib
+import inspect
 import json
 import os
 import re
 import shutil
-import statistics
-import subprocess
+import signal
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-CRASH = "python3 -c 'import os,signal;os.kill(os.getpid(),signal.SIGSEGV)'"
-ROWS = {
-    "clean": "true",
-    "exit 3": "exit 3",
-    "exit 255": "exit 255",
-    "stderr then exit 1": "echo said >&2; exit 1",
-    "shell crash": "kill -SEGV $$",
-    "child crash": CRASH,
-    "child crash, then exit 1": f"{CRASH}; echo after; exit 1",
-    "compound child crash": f"cd . && {CRASH}",
-    "abort": "python3 -c 'import os;os.abort()'",
-    "FAIL line, then child crash": f"echo 'FAIL: test_x'; {CRASH}",
-    "self-kill, then more": "kill -TERM $$; sleep 1; echo survived",
-    "syntax error": "echo a; fi",
-    "subshell depth": "echo depth=$BASH_SUBSHELL",
-    "command's parent": '[ "$PPID" = "$RUNNER" ] && echo parent=runner || echo parent=other',
-}
+from harness import CAMPAIGN_CODE, CampaignCase, alive, campaign_module
+
+# Stand-in `strace`: with -D or -DD this process becomes the command and a grandchild, in its own
+# process group (-DD), deaf to SIGTERM (-D implies -I4), is the tracer: it writes the -o file line by
+# line and lingers while the command or a pid named in $STANDIN_FOLLOW lives. Without -D it is the
+# command's parent and dies as the command did, as strace does.
+STANDIN = f"""#!{sys.executable}
+import json, os, signal, subprocess, sys, time
+args = sys.argv[1:]
+argv, out = args[args.index("--") + 1 :], args[args.index("-o") + 1]
+if os.environ.get("STANDIN_ARGV"):
+    with open(os.environ["STANDIN_ARGV"], "a") as fh:
+        fh.write(json.dumps(args) + "\\n")
+reads = [x for x in os.environ.get("STANDIN_READS", "").split(":") if x]
 
 
-def probe_tool() -> Any:
-    sys.path.insert(0, str(SCRIPTS))
-    return tuple(importlib.import_module(f"campaign_tool.{name}") for name in ("jobs", "reuse", "runner"))
-
-
-def probe_attach(strace: str, args: tuple[str, ...], tmp: Path) -> None:
-    for name, extra in (("-DD", ("-DD",)), ("-D", ("-D",)), ("plain", ())):
-        trace = tmp / f"attach-{name}"
-        t0 = time.time()
-        p = subprocess.run([strace, *extra, *args, "-o", str(trace), "--", "true"], capture_output=True, text=True)
-        size = trace.stat().st_size if trace.exists() else -1
-        print(f"attach {name}: exit={p.returncode} trace_bytes={size} s={time.time() - t0:.3f} err={p.stderr[-200:]!r}")
-    p = subprocess.run([strace, *args, "-o", os.devnull, "--", "true"], capture_output=True, text=True)
-    print(f"attach today's probe (exit 0 passes): exit={p.returncode}")
-
-
-def probe_starts(strace: str, args: tuple[str, ...], tmp: Path, label: str, n: int) -> None:
-    began = tmp / "began"
-    for traced in (True, False):
-        delays: list[float] = []
-        exits: dict[int, int] = {}
-        for _ in range(n if traced else n // 4):
-            began.unlink(missing_ok=True)
-            cmd = ["bash", "-c", f'echo $EPOCHREALTIME > "{began}"']
-            argv = [strace, "-DD", *args, "-o", str(tmp / "starts"), "--", *cmd] if traced else cmd
-            t0 = time.time()
-            code = subprocess.run(argv, capture_output=True, check=False).returncode
-            exits[code] = exits.get(code, 0) + 1
-            if began.exists() and began.read_text().strip():
-                delays.append(float(began.read_text()) - t0)
-        q = statistics.quantiles(delays, n=100) if len(delays) > 1 else [0.0] * 99
-        print(
-            f"starts {label} {'traced' if traced else 'untraced'}: n={sum(exits.values())} exits={exits} "
-            f"began={len(delays)} p50={q[49]:.4f} p90={q[89]:.4f} p99={q[98]:.4f} max={max(delays or [0]):.4f} "
-            f"over1s={sum(d > 1 for d in delays)}"
-        )
-
-
-def probe_case(cmd: str, trace: str, mark: str) -> None:
-    """Runs CMD as the runner does (its own process group in this session, the mark set), then sweeps."""
-    _, reuse, runner = probe_tool()
-    strace = shutil.which("strace") or "strace"
-    jd = Path(trace).parent
-    argv = [strace, "-DD", *reuse.STRACE_ARGS, "-o", trace, "--", "bash", "-c", 'date +%s > "$JOB_DIR/began"\n' + cmd]
-    env = {**os.environ, mark: "x", "JOB_DIR": str(jd)}
-    t0 = time.time()
-    child = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, preexec_fn=os.setpgrp)
-    code = child.wait()
-    waited = time.time() - t0
-    before = reuse.strace_paths(Path(trace), str(jd))[1]
-    others = runner.session_pids(os.getsid(0))
-    tracers = [p for p in others if "strace" in runner.sh(["ps", "-o", "comm=", "-p", str(p)], check=False)]
-    termed = ""
-    if "TERMTEST" in os.environ and tracers:
-        os.kill(tracers[0], 15)
-        time.sleep(0.5)
-        termed = f" tracer_alive_after_SIGTERM={runner.alive(tracers[0])}"
-    t1 = time.time()
-    runner.sweep(os.getsid(0), None, mark)
-    swept = time.time() - t1
-    after = reuse.strace_paths(Path(trace), str(jd))
-    last = Path(trace).read_text().splitlines()[-1:] if Path(trace).exists() else []
-    gone = [p for p in tracers if runner.alive(p)]
-    print(
-        json.dumps(
-            {
-                "exit": code,
-                "wait_s": round(waited, 2),
-                "why_before_sweep": before,
-                "session_after_wait": len(others),
-                "tracers": len(tracers),
-                "sweep_s": round(swept, 2),
-                "why_after_sweep": after[1],
-                "reads": len(after[0]),
-                "last": last,
-                "tracer_alive_after_sweep": bool(gone),
-            }
-        )
-        + termed
-    )
-
-
-def probe_complete(tmp: Path) -> None:
-    mark = f"CAMPAIGN_JOB_probe_{os.getpid()}"
-    (tmp / "file").write_text("x\n")
-    foreign = (
-        f"env -u {mark} setsid python3 -c 'import os,time; "
-        f'open(os.environ["JOB_DIR"]+"/foreign","w").write(str(os.getpid())); time.sleep(30)\' & '
-        'while [ ! -s "$JOB_DIR/foreign" ]; do sleep 0.1; done; exit 7'
-    )
-    cases: dict[str, tuple[str, dict[str, str]]] = {
-        "true": ("true", {}),
-        "cat": (f"cat {tmp / 'file'} > /dev/null", {}),
-        "python": ("python3 -c 'import json'", {}),
-        "in-session leftover (N9)": ("sleep 1 & exit 0", {}),
-        "in-session leftover 30s": ("sleep 30 & exit 0", {}),
-        "detached foreign (F2)": (foreign, {}),
-        "detached foreign, SIGTERM the tracer": (foreign, {"TERMTEST": "1"}),
-    }
-    for name, (cmd, extra) in cases.items():
-        jd = tmp / re.sub(r"\W+", "-", name)
-        jd.mkdir()
-        p = subprocess.run(
-            [sys.executable, __file__, "case", cmd, str(jd / "strace"), mark],
-            env={**os.environ, **extra},
-            capture_output=True,
-            text=True,
-            start_new_session=True,
-            timeout=120,
-        )
-        print(f"complete {name}: {p.stdout.strip()} {p.stderr.strip()[-300:]!r}")
-        if (jd / "foreign").exists():
-            pid = int((jd / "foreign").read_text())
-            print(f"  foreign alive after sweep: {os.path.exists(f'/proc/{pid}')}")
-            subprocess.run(["kill", "-9", str(pid)], check=False)
-
-
-def probe_rows(strace: str, jobs: Any, tmp: Path) -> None:
-    differ = 0
-    for name, cmd in ROWS.items():
-        seen = []
-        for shape in ("U", "D"):
-            jd = tmp / f"row-{re.sub(r'[^a-z0-9]+', '-', name)}-{shape}"
-            jd.mkdir()
-            plain = ["bash", "-c", 'date +%s > "$JOB_DIR/began"\n' + cmd]
-            argv = plain if shape == "U" else [strace, "-DD", "-f", "-q", "-o", str(jd / "strace"), "--", *plain]
-            env = {**os.environ, "JOB_DIR": str(jd), "RUNNER": str(os.getpid())}
-            with open(jd / "log", "wb") as log:
-                p = subprocess.Popen(argv, stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env)
-                code = p.wait(timeout=120)
-            time.sleep(1.5 if "survived" in cmd else 0)
-            text = re.sub(r"(line \d+): +\d+ +", r"\1: PID ", (jd / "log").read_text())
-            note = re.sub(r"(line \d+): +\d+ +", r"\1: PID ", jobs.fails_without_shown(code, jd / "log"))
-            size = (jd / "strace").stat().st_size if (jd / "strace").exists() else 0
-            seen.append((code, note, text, size))
-        same = seen[0][:3] == seen[1][:3]
-        differ += not same
-        print(f"row {name}: {'SAME' if same else 'DIFF'} U={seen[0][:3]!r} D={seen[1][:3]!r} trace_bytes={seen[1][3]}")
-    print(f"rows that differ: {differ} of {len(ROWS)}")
-
-
-def probe() -> None:
-    tmp = Path(tempfile.mkdtemp())
-    os.environ["CAMPAIGN_JOBS"] = str(tmp / "store")
-    jobs, reuse, _ = probe_tool()
-    strace = shutil.which("strace")
-    if not strace:
-        print("no strace")
-        return
-    for what in (
-        [strace, "-V"],
-        ["uname", "-a"],
-        ["bash", "-c", "echo bash $BASH_VERSION nproc $(nproc)"],
-        ["cat", "/proc/sys/kernel/yama/ptrace_scope"],
-    ):
-        print(" ".join(what[-1:]), "=>", subprocess.run(what, capture_output=True, text=True).stdout.strip()[:200])
-    print("tracer() =>", reuse.tracer())
-    probe_attach(strace, reuse.STRACE_ARGS, tmp)
-    probe_complete(tmp)
-    probe_rows(strace, jobs, tmp)
-    probe_starts(strace, reuse.STRACE_ARGS, tmp, "idle", 200)
-    load = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(os.cpu_count() or 2)]
+def alive(pid):
     try:
-        probe_starts(strace, reuse.STRACE_ARGS, tmp, f"loaded({len(load)} spinners)", 200)
-        load += [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(3 * len(load))]
-        probe_starts(strace, reuse.STRACE_ARGS, tmp, f"loaded({len(load)} spinners)", 200)
-    finally:
-        for p in load:
-            p.kill()
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
-if __name__ == "__main__":
-    if sys.argv[1:2] == ["case"]:
-        probe_case(*sys.argv[2:5])
-    elif sys.argv[1:2] == ["probe"]:
-        probe()
+def begin(fh, pid):
+    fh.write(f'{{pid}} execve("{{argv[0]}}", [...], 0x0 /* env */) = 0\\n')
+    for name in reads:
+        fh.write(f'{{pid}} openat(AT_FDCWD, "{{name}}", O_RDONLY) = 3\\n')
+
+
+def follow(fh, followed):
+    named = os.environ.get("STANDIN_FOLLOW", "")
+    while True:
+        if named and os.path.exists(named):
+            for pid in {{int(x) for x in open(named).read().split()}} - followed:
+                followed.add(pid)
+                fh.write(f"{{pid}} nanosleep(...) = 0\\n")
+        for pid in [p for p in followed if not alive(p)]:
+            followed.discard(pid)
+            fh.write(f"{{pid}} +++ exited with 0 +++\\n")
+        if not followed:
+            return
+        time.sleep(0.05)
+
+
+if "-D" not in args and "-DD" not in args:
+    with open(out, "w", buffering=1) as fh:
+        begin(fh, os.getpid())
+        code = subprocess.run(argv, check=False).returncode
+        fh.write(f"{{os.getpid()}} +++ exited with {{code}} +++\\n")
+        follow(fh, set())
+    if code < 0:
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    sys.exit(code)
+me = os.getpid()
+r, w = os.pipe()
+if os.fork() == 0:
+    os.close(r)
+    if os.fork() == 0:
+        os.setpgid(0, 0)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if os.environ.get("STANDIN_PID"):
+            with open(os.environ["STANDIN_PID"], "w") as fh:
+                fh.write(str(os.getpid()))
+        fh = open(out, "w", buffering=1)
+        begin(fh, me)
+        os.close(w)
+        follow(fh, {{me}})
+        os._exit(0)
+    os._exit(0)
+os.close(w)
+os.wait()
+os.read(r, 1)
+os.close(r)
+os.execvp(argv[0], argv)
+"""
+
+# Runs $KEPT_TRACER in its own process (exec): the -o file gets a second name, FILE.kept, which the
+# runner's unlink of FILE leaves, so a row sees the trace was written.
+KEEPER = """#!/bin/sh
+out= prev=
+for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+if [ -n "$out" ] && [ "$out" != /dev/null ]; then : > "$out" && ln -f "$out" "$out.kept"; fi
+exec "$KEPT_TRACER" "$@"
+"""
+
+CRASH = "python3 -c 'import os,signal;os.kill(os.getpid(),signal.SIGSEGV)'"
+SEGV = r"^(the test crashed: SIGSEGV|bash: .*Segmentation fault.*)$"  # bash before 5.1 writes its own notice
+SID = "python3 -c 'import os; print(os.getsid(0))'"  # the runner leads the job's session
+Row = tuple[str, str, tuple[str, Any, str, str]]
+# name, command, and the untraced row's literal: state, exit (None: the bash version decides), note and log patterns
+ENDS: list[Row] = [
+    ("clean", "true", ("done", 0, "", r"\A\Z")),
+    ("exit 3", "exit 3", ("failed", 3, "", r"\A\Z")),
+    ("exit 255", "exit 255", ("failed", 255, "", r"\A\Z")),
+    ("stderr, then exit 1", "echo said >&2; exit 1", ("failed", 1, "", r"\Asaid\n\Z")),
+    ("shell crash", "kill -SEGV $$", ("failed", -11, r"\Athe test crashed: SIGSEGV\Z", r"\A\Z")),
+    ("child crash", CRASH, ("failed", None, SEGV, "")),
+    ("compound child crash", f"cd . && {CRASH}", ("failed", None, SEGV, "")),
+    (
+        "crash, then more",
+        f"{CRASH}; echo after; exit 1",
+        ("failed", 1, "Segmentation fault", r"Segmentation fault.*\nafter\n\Z"),
+    ),
+    (
+        "FAIL line, then crash",
+        f"echo 'FAIL: test_x'; {CRASH}",
+        ("failed", None, r"\AFAIL: test_x\Z", r"\AFAIL: test_x\n"),
+    ),
+    ("abort", "python3 -c 'import os;os.abort()'", ("failed", None, r"SIGABRT|Abort", "")),
+]
+PLACES: list[Row] = [
+    ("self-kill, then more", "kill -TERM $$; sleep 1; echo survived", ("failed", -15, "", r"\A\Z")),
+    ("syntax error", "echo a; fi", ("failed", 2, "", r"\Abash: -c: line \d+: syntax error near unexpected token `fi'")),
+    ("subshell depth", "echo depth=$BASH_SUBSHELL", ("done", 0, "", r"\Adepth=0\n\Z")),
+    ("the command's parent", f'[ "$PPID" = "$({SID})" ] && echo runner', ("done", 0, "", r"\Arunner\n\Z")),
+]
+# leaves a process without the job's mark in a session of its own, names it in $FOLLOW_FILE, exits 7
+DETACH = (
+    "env $(compgen -e | grep '^CAMPAIGN_JOB_' | sed 's/^/-u /') python3 -c "
+    '\'import os, sys, time; os.setsid(); open(sys.argv[1] + ".tmp", "w").write(str(os.getpid())); '
+    'os.rename(sys.argv[1] + ".tmp", sys.argv[1]); [os.close(f) for f in (0, 1, 2)]; time.sleep(60)\' '
+    '"$FOLLOW_FILE" & while [ ! -s "$FOLLOW_FILE" ]; do sleep 0.1; done; exit 7'
+)
+
+
+def masked(text: str) -> str:
+    """TEXT with the pid a shell's notice names masked: two runs of one command differ only there."""
+    return re.sub(r"(line \d+: +)\d+ ", r"\1PID ", text)
+
+
+def real_strace() -> str:
+    return (shutil.which("strace") or "") if sys.platform.startswith("linux") else ""
+
+
+def kill_quietly(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGKILL)
+
+
+class Traced(CampaignCase):
+    """Jobs run untraced, under the stand-in `-DD` tracer and under the real strace (Linux)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.standin = self.root / "bin" / "standin-strace"
+        self.standin.write_text(STANDIN)
+        self.keeper = self.root / "bin" / "kept-strace"
+        self.keeper.write_text(KEEPER)
+        for path in (self.standin, self.keeper):
+            path.chmod(0o755)
+        self.tool = campaign_module()
+
+    def tracers(self) -> dict[str, str]:
+        found = {"untraced": "", "stand-in": str(self.standin)}
+        if real_strace():
+            found["strace"] = real_strace()
+        return found
+
+    def traced_job(self, cmd: str, strace: str, *flags: str) -> tuple[str, int, float]:
+        """CMD run as a job under STRACE ("" untraced): its id, its trace's size (-1: none), seconds."""
+        self.env.update(CAMPAIGN_STRACE=str(self.keeper) if strace else "", KEPT_TRACER=strace)
+        began = time.time()
+        r = self.run_cli(self.home, "job", "submit", "--sync", "--force", *flags, "--", cmd, timeout=180)
+        took = time.time() - began
+        jid = r.out.split()[0]
+        kept = self.root / "jobs" / jid / "a1" / "strace.kept"
+        return jid, kept.stat().st_size if kept.exists() else -1, took
+
+    def ending(self, jid: str) -> tuple[Any, ...]:
+        """How job JID ended: (state, exit, note, fails-without note, log), pids masked."""
+        st, log = self.job(jid), self.root / "jobs" / jid / "a1" / "log"
+        shown = self.tool.fails_without_shown(st.get("exit"), log)
+        return st.get("state"), st.get("exit"), masked(st.get("note") or ""), masked(shown), masked(log.read_text())
+
+
+class Parity(Traced):
+    """A1: the parity table. Each traced row equals the untraced row, which equals its literal."""
+
+    def table(self, rows: list[Row]) -> None:
+        for name, cmd, (state, code, note, log) in rows:
+            seen = {}
+            for tracer, strace in self.tracers().items():
+                jid, size, _ = self.traced_job(cmd, strace, "--level", "none", "--minutes", "1")
+                seen[tracer] = (self.ending(jid), size)
+            plain = seen["untraced"][0]
+            with self.subTest(row=name, tracer="untraced"):
+                self.assertEqual(plain[0], state, plain)
+                if code is not None:
+                    self.assertEqual(plain[1], code, plain)
+                if note:
+                    self.assertRegex(plain[3], note, plain)
+                if log:
+                    self.assertRegex(plain[4], log, plain)
+            for tracer, (got, size) in seen.items():
+                if tracer != "untraced":
+                    with self.subTest(row=name, tracer=tracer):
+                        self.assertEqual(got, plain, f"{name}: traced by {tracer}, it ends otherwise")
+                        self.assertGreater(size, 0, f"{name}: {tracer} wrote no trace")
+
+    def test_a1_a_traced_job_ends_as_an_untraced_one(self) -> None:
+        self.table(ENDS)
+
+    def test_a1_a_traced_command_has_the_untraced_one_s_place(self) -> None:
+        self.table(PLACES)
+
+    def test_a1_a_tracer_left_following_a_detached_process_ends_beside_its_job(self) -> None:
+        """The command detaches a process without the job's mark; the tracer follows it. The job keeps its
+        exit and ends within 10 s of the untraced one; the detached process lives on; the tracer is gone."""
+        follow, tracer = self.root / "follow", self.root / "tracer"
+        self.env.update(STANDIN_FOLLOW=str(follow), STANDIN_PID=str(tracer), FOLLOW_FILE=str(follow))
+        took: dict[str, float] = {}
+        for name, strace in self.tracers().items():
+            follow.unlink(missing_ok=True)
+            tracer.unlink(missing_ok=True)
+            jid, _, took[name] = self.traced_job(DETACH, strace, "--level", "none", "--minutes", "1")
+            pid = int(follow.read_text())
+            self.addCleanup(kill_quietly, pid)
+            with self.subTest(tracer=name):
+                self.assertEqual(self.ending(jid)[:2], ("failed", 7), self.ending(jid))
+                self.assertLess(took[name], took["untraced"] + 10, took)
+                self.assertTrue(alive(pid), "the detached process died with the job")
+                if tracer.exists():
+                    self.assertFalse(alive(int(tracer.read_text())), "the tracer outlived its job")
+            kill_quietly(pid)
+
+
+class Deletions(Traced):
+    """A2: no wrapper sits between the runner and the command, and a traced job's read set is whole."""
+
+    def test_a2_no_reader_of_the_wrapper_mechanisms_is_left(self) -> None:
+        for name in ("TRACED", "traced_script", "unnoticed", "idle_tracer"):
+            with self.assertRaises(AttributeError, msg=name):
+                getattr(self.tool, name)
+        self.assertNotIn("ended", inspect.signature(self.tool.attend).parameters)
+        code = "\n".join(p.read_text() for p in sorted(Path(CAMPAIGN_CODE).glob("*.py")))
+        for pattern in (r"/ \"ended\"", r"JOB_DIR/ended", r"\bTRACED\b", r"\bunnoticed\b", r"\bidle_tracer\b"):
+            self.assertIsNone(re.search(pattern, code), pattern)
+
+    def test_a2_the_tracer_runs_beside_the_untraced_argv(self) -> None:
+        argv = self.root / "argv"
+        self.env["STANDIN_ARGV"] = str(argv)
+        jid, size, _ = self.traced_job("true", str(self.standin), "--level", "none")
+        self.assertEqual(self.job(jid).get("state"), "done", self.job(jid))
+        self.assertGreater(size, 0)
+        args = json.loads(argv.read_text().splitlines()[-1])
+        self.assertEqual(args[0], "-DD", args)
+        self.assertEqual(args[args.index("--") + 1 :], ["bash", "-c", 'date +%s > "$JOB_DIR/began"\ntrue'])
+
+    def test_a2_a_traced_job_s_read_set_is_whole(self) -> None:
+        """The trace is read after `sweep`, whose wait covers the tracer: the read set is complete and
+        names what the command read, under the stand-in and under the real strace, quiet's hold too."""
+        self.env["STANDIN_READS"] = "app.py:lib/util.py"
+        for name, strace in self.tracers().items():
+            if not strace:
+                continue
+            for level in ("none", "light"):
+                with self.subTest(tracer=name, level=level):
+                    jid, size, _ = self.traced_job("cat app.py lib/util.py > /dev/null", strace, "--level", level)
+                    self.assertEqual(self.job(jid).get("state"), "done", self.job(jid))
+                    self.assertGreater(size, 0)
+                    reads = json.loads((self.root / "jobs" / jid / "reads.json").read_text())
+                    self.assertEqual((reads["complete"], reads["why"]), (True, []), reads)
+                    self.assertLessEqual({"**", "app.py", "lib/util.py"}, set(reads["reads"]), reads)
