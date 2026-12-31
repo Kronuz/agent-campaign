@@ -539,9 +539,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
         elif treadmill(c, pid, recent, time.time()):
             why = "its evidence rounds are barren (status shows the counts)"
         at = max([since, *map(round_start, groups)])
-    alone = False  # open for the ruling's design wait only: a decision cites the last one's architecture review
     if ruling and ruling_waits(c, pid):
-        alone = not why
         held = f"`accept {pid} design` and land wait for it"
         gate = f", and {why} (new rounds refused)" if why else ""
         why, at = f"{RULING_WAITS} ({'' if gate else 'jobs run; '}{held}){gate}", since
@@ -552,10 +550,7 @@ def converge_item(c: Campaign, pid: str, jobs: list[Json] | None = None, *, ruli
         f"Lead: `campaign converge {pid} --ruling TEXT` (reviewed again by design), "
         f"`--split NEWID --criteria A3,A7` or `--extend N --reason PLAN-DECISION-ID`"
     )
-    cited = conv["decisions"][-1].get("architecture", "") if alone and conv.get("decisions") else ""
-    if cited:
-        text += f". The decision cites the ruling's architecture review ({cited[:12]}): no new architect"
-    elif conv.get("decisions"):
+    if conv.get("decisions"):
         text += (
             f". A repeat: first a fresh architect on the strongest model commits "
             f"{review_path(c, pid, 'architecture').relative_to(c.home)} (templates/architecture.md), which the decision cites"
@@ -590,14 +585,10 @@ def opened_head(c: Campaign, pid: str, at: float, jobs: list[Json]) -> str:
 
 def architecture_review(c: Campaign, pid: str) -> str:
     """The commit of the architecture review a repeat converge decision cites: `reviews/ID-architecture.md`
-    committed at or after the open item's opening with a Verdict line, or, in an item open only for the
-    ruling's design wait, the one the last decision cited. "" on a quest without an earlier converge
-    decision; dies when a repeat has none."""
-    decisions = c.state.get("converge", {}).get(pid, {}).get("decisions")
-    if not decisions:
+    committed at or after the open item's opening with a Verdict line. "" on a quest without an earlier
+    converge decision; dies when a repeat has none."""
+    if not c.state.get("converge", {}).get(pid, {}).get("decisions"):
         return ""
-    if decisions[-1].get("architecture") and ruling_waits(c, pid) and not converge_item(c, pid, ruling=False)[0]:
-        return decisions[-1]["architecture"]
     _, at = converge_item(c, pid)
     rel = str(review_path(c, pid, "architecture").relative_to(c.home))
     for line in git(c.home, "log", "--format=%H %ct", "--", rel, check=False).splitlines():
