@@ -874,7 +874,7 @@ def plan(
     if overdue and not window:
         # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN
         # its count starts when its first drain became ready: a lull's drain admitted since got in ahead of it
-        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": min(now, first_ready)}
+        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
         window = True
 
     # the work a due drain waits on is the light work running since before it fell due: at its due, or when
@@ -942,7 +942,7 @@ def plan(
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
     # drains admitted by campaign in the turn; outside one, since the first ready drain became ready
-    since = float(turn.get("since") or turn.get("opened") or (now if turn else first_ready))
+    since = float(turn.get("since") or turn.get("opened") or now)
     taken = Counter(
         camp(j)
         for j in jobs
@@ -980,9 +980,6 @@ def plan(
     if not full:  # a due drain's turn: its build takes the first free light slot
         queued.sort(key=drain_order)
         # the drains a lull may claim keep their places, taken in `fair` order as the due ones are
-        places = [i for i, j in enumerate(queued) if mine(j) and j.get("job", j)["id"] not in overdue]
-        for i, j in zip(places, sorted((queued[i] for i in places), key=fair)):
-            queued[i] = j
     else:  # the yield: light work takes the free slots before any drain's build
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY, mine(j)))
     yielded = False  # a full batch's light work started this tick
