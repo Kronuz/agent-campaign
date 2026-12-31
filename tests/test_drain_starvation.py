@@ -1,6 +1,6 @@
 """A deferred drain (priority below 0) falls due a DRAIN_WAIT after work of higher priority last waited,
 and at the latest DEFER_MAX after it became ready, whatever work waits; then it is claimed and served as any
-due drain of its priority (2026-12-30: Detent's deferred check 261230-004319-9546ae waited 9.9 h)."""
+due drain of its priority."""
 
 from __future__ import annotations
 
@@ -74,6 +74,21 @@ class DrainStarvation(unittest.TestCase):
                     self.assertEqual(got[drain["id"]].get("phase"), "built")
                 self.assertEqual(not due, big["id"] in got, got)
                 self.assertIn(small["id"], got)
+
+    def test_a_deferred_drain_is_due_and_claimable_from_the_same_second(self) -> None:
+        """A2's boundary, as test_a_deferred_drain_falls_due_by_defer_max_whatever_waits: ready exactly DEFER_MAX
+        ago, or a second less, the drain is neither due nor claimed and H starts; a second more, it is both."""
+        defer_max = self.module.worker.DEFER_MAX
+        for delta in (-1, 0, 1):
+            with self.subTest(ready=f"DEFER_MAX{delta:+d} s ago"):
+                self.n = 0
+                history = [self.ran("R", 300), self.ran("H", 1200), self.ran("h", 100)]
+                r = self.running("R", NOW - 60)
+                big, small = (self.job("light", cmd, NOW - 30) for cmd in ("H", "h"))
+                drain = self.deferred(NOW - defer_max - delta)
+                got = self.plan_states([*history, r, drain, big, small])
+                self.assertEqual(delta > 0, drain["id"] in got, got)
+                self.assertEqual(delta <= 0, big["id"] in got, got)
 
     def test_a_deferred_drain_past_defer_max_is_admitted_as_any_due_drain(self) -> None:
         """A2: nothing runs and work of priority 1 waits (H, measured 1200 s): the deferred drain, ready

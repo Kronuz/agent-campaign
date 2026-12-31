@@ -310,7 +310,10 @@ campaign usage [--json]       # agent runs and jobs per quest, role and assignme
   build starts beside a built, due drain only when expected to end before the work it waits for); from
   its admission to its end no new light job starts. Until it is due it holds no one up; light work ending over 4
   hours after it falls due waits (`CAMPAIGN_DRAIN_HOLD`). A deferred drain (priority below 0) waits
-  while work of higher priority is queued, and falls due 20 minutes after such work last waited.
+  while work of higher priority is queued, and falls due 20 minutes after such work last waited, or
+  once it has been ready longer than 2 hours (`CAMPAIGN_DEFER_MAX`, in seconds) whatever waits: then
+  it is claimed and served as any due drain of its priority. The 2 hours come from replaying a day's
+  store at 2, 3 and 4 hours (`tests/store_replay.py`; the table is in drain-starvation's journal).
   Ready heavy jobs run back to back, up to 6 jobs or 30 minutes (`CAMPAIGN_BATCH_JOBS`,
   `CAMPAIGN_BATCH_MINUTES`), then light work goes first once. An overdue drain opens an hour's turn
   (`CAMPAIGN_DRAIN_TURN`) in which queued drains are due and only light work ending before the

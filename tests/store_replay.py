@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replays a host's job store through a campaign_tool's `plan` (drain-starvation's A1 and A3).
+"""Replays a host's job store through a campaign_tool's `plan`, to see when each drain falls due and starts.
 
   python3 store_replay.py SOURCE SCRIPTS FROM TO [--open] [--tick N] [--events] [--measure HH:MM-HH:MM]
       [--holds NAME=START=UNTIL,...] [--day YYYY-MM-DD]
