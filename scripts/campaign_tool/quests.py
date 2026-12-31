@@ -56,11 +56,13 @@ from .reviews import (
 from .state import (
     campaigns,
     campaigns_in,
+    check_head,
     ci_owned,
     clashes,
     clear_scopes,
     criteria_hash,
     cross_overlaps,
+    declare_builds,
     declare_inputs,
     deferred,
     dependents,
@@ -237,6 +239,7 @@ def cmd_new(a: argparse.Namespace) -> int:
             "updated": stamp(),
         }
         declare_inputs(c.quests[a.id], a.id, a.inputs)
+        declare_builds(c.quests[a.id], a.id, a.build)
         brief = f"{c.meta}/quests/{a.id}.md"
         if not (c.home / brief).exists():
             atomic_write(c.home / brief, template("quest.md", id=a.id, title=a.title, risk=a.risk))
@@ -261,7 +264,7 @@ QUEST_KEYS = (
     "provides",
     "consumes",
 )
-QUEST_KEYS += ("files", "lenses", "check", "later", "inputs", "branch", "worktree", "journal", "base", "tasks")
+QUEST_KEYS += ("files", "lenses", "check", "later", "inputs", "build", "branch", "worktree", "journal", "base", "tasks")
 QUEST_KEYS += ("landed",)
 TASK_KEYS = ("files", "status", "reason", "branch", "worktree", "journal", "base")
 
@@ -272,12 +275,14 @@ def fields(record: Json, keys: tuple[str, ...]) -> list[tuple[str, str]]:
     for key in keys:
         if key in ("check", "later"):
             out += [
-                (key, f"{c['name']}:{c['level']}:{c['minutes']}={c['cmd']}")
+                (key, f"{check_head(c)}={c['cmd']}")
                 for c in record.get("checks", [])
                 if c.get("later", False) == (key == "later")
             ]
         elif key == "inputs":
             out += [(key, f"{c['name']}={','.join(c['inputs'])}") for c in record.get("checks", []) if c.get("inputs")]
+        elif key == "build":
+            out += [(key, f"{c['name']}={c['build']}") for c in record.get("checks", []) if c.get("build")]
         elif key == "tasks":
             out.append((key, ",".join(record.get("tasks", {}))))
         elif key == "landed":
@@ -322,6 +327,12 @@ def check_question(c: Campaign, question: str) -> None:
             )
 
 
+def later_run(x: Json) -> tuple[str, str, bool]:
+    """A deferred check's, or its job spec's, command, build and behavioral flag: what keeps its runs."""
+    behavioral = bool(x.get("behavioral")) or (x.get("env") or {}).get("QUIET_BEHAVIORAL") == "1"
+    return x.get("cmd", ""), x.get("build", ""), behavioral
+
+
 def cmd_set(a: argparse.Namespace) -> int:
     with writing() as c:
         p = c.quest(a.id)
@@ -330,7 +341,7 @@ def cmd_set(a: argparse.Namespace) -> int:
             if task is None:
                 die(f"{a.id} has no task {a.task}")
             given = dict(x.partition("=")[::2] for x in a.assignments)
-            if not given or set(given) - {"files", "status", "reason"} or a.check or a.later or a.inputs:
+            if not given or set(given) - {"files", "status", "reason"} or a.check or a.later or a.inputs or a.build:
                 die("set --task takes files=GLOBS, or status=dropped reason=R (status=active undoes it)")
             if "files" in given:
                 files = csv(given["files"])
@@ -398,7 +409,7 @@ def cmd_set(a: argparse.Namespace) -> int:
                 die(
                     f"no field {key} to set; the fields are title, status, risk, reason, into, until, question, repo, milestone, hunt, "
                     f"needs, after, provides, consumes, files and lenses (`campaign get {a.id}`), and --check, "
-                    "--later and --inputs"
+                    "--later, --inputs and --build"
                 )
         if writes(p) and (fresh := [x for x in clashes(c, a.id) if x not in held]):
             shared = "; ".join(
@@ -417,12 +428,13 @@ def cmd_set(a: argparse.Namespace) -> int:
                 )
         dropped = edit_checks(p, a.check, a.later)
         if a.check or a.later:
-            kept = {x["cmd"] for x in deferred(p)}  # a removed deferred check's runs stop counting
+            kept = {later_run(x) for x in deferred(p)}  # a removed or changed deferred check's runs stop counting
             for record in p["landed"]:
                 runs = [load_job(jobs_dir() / j) for j in record.get("later", [])]
-                record["later"] = [j["id"] for j in runs if j["spec"].get("cmd", "") in kept or not j["spec"]]
-        if a.check or a.later or a.inputs:
+                record["later"] = [j["id"] for j in runs if later_run(j["spec"]) in kept or not j["spec"]]
+        if a.check or a.later or a.inputs or a.build:
             declare_inputs(p, a.id, a.inputs)
+            declare_builds(p, a.id, a.build)
         if RISKS.index(p["risk"]) > RISKS.index(before["risk"]):  # a raised risk brings its reviews
             p["lenses"] = list(dict.fromkeys(p["lenses"] + DEFAULT_LENSES[p["risk"]]))
         need = lens_floor(p["risk"], p["lenses"])
@@ -500,6 +512,7 @@ def cmd_set(a: argparse.Namespace) -> int:
                 + [f"check={x}" for x in a.check]
                 + [f"later={x}" for x in a.later]
                 + [f"inputs={x}" for x in a.inputs]
+                + [f"build={x}" for x in a.build]
             )
             + (f" (weakened: {'; '.join(weakened)}; why: {a.weaken})" if weakened else "")
         )
@@ -664,7 +677,8 @@ def split_criteria(c: Campaign, pid: str, new: str, ids: list[str]) -> str:
 
 def cmd_converge(a: argparse.Namespace) -> int:
     """Closes a quest's converge item with one recorded choice: a ruling (the count resets once a design
-    review approves after it), a split (criteria move to a new quest), or an extension (an owner decision)."""
+    review approves after it), a split (criteria move to a new quest), or an extension (an owner decision);
+    a split or extension keeps a ruling still waiting for its design APPROVE."""
     chosen = [x for x in (a.ruling, a.split, a.extend) if x is not None]
     if len(chosen) != 1:
         die("give one of --ruling TEXT, --split NEWID --criteria A3,A7, --extend N --reason PLAN-DECISION-ID")
@@ -681,6 +695,8 @@ def cmd_converge(a: argparse.Namespace) -> int:
             "base": {lens: len(review_history(c, a.id, lens)) for lens in p["lenses"]},
             "evidence": evidence_rounds(c, a.id, all_jobs()),
         }
+        if ruling_waits(c, a.id):  # a split or extension keeps the waiting ruling; a new ruling replaces it
+            conv["ruling"] = c.state["converge"][a.id]["ruling"]
         if a.ruling is not None:
             conv["ruling"] = {"text": a.ruling}
             what = f"ruling: {a.ruling}; the count resets after a design-lens APPROVE reviewed after it"

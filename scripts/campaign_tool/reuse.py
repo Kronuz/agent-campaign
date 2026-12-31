@@ -80,7 +80,8 @@ def job_for_check(
 
 def check_spec(repo: Path, commit: str, check: Json) -> Json:
     """A quest check's job identity at COMMIT: the spec `verify` queues and `brief` and `land` look up,
-    with the bytes of the scripts it names outside the checkout (as job submit)."""
+    with the bytes of the scripts it names outside the checkout, its build and a behavioral check's
+    QUIET_BEHAVIORAL=1 (as job submit --build and --behavioral); a check without them is as before."""
     from .jobcmds import PATH_TOKEN, script_digests  # noqa: PLC0415  # jobcmds imports this module
 
     cmd = check["cmd"]
@@ -92,8 +93,9 @@ def check_spec(repo: Path, commit: str, check: Json) -> Json:
         "cmd": cmd,
         "cwd": "",
         "level": check["level"],
-        "env": {},
+        "env": {"QUIET_BEHAVIORAL": "1"} if check.get("behavioral") else {},
         "scripts": script_digests(cmd, str(repo)) if named else {},
+        **({"build": check["build"]} if check.get("build") else {}),
         **({"inputs": check["inputs"]} if check.get("inputs") else {}),
     }
 

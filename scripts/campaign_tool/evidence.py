@@ -29,6 +29,7 @@ from .core import (
     die,
     git,
     jobs_dir,
+    read_object,
     section,
     table_cells,
 )
@@ -54,9 +55,10 @@ from .repo import (
     main_branch,
     merge_base,
     on_commits,
-    read_object,
+    parent_of,
     rev,
     same_repo,
+    worktree_paths,
 )
 from .reuse import (
     build_test,
@@ -112,18 +114,28 @@ def journal_states(c: Campaign, p: Json, name: str, branch: str) -> tuple[str, l
 def read_states(home: Path, repo: Path, path: str, head: str, journal: str) -> tuple[str, list[State], str]:
     """`journal_states` at the code's HEAD and the journal's JOURNAL commit. In one repository it walks
     only the commits since the code; across two, the journal's history back to the code's time."""
-    code = git(repo, "log", "-1", "--first-parent", "--format=%H %ct", head, "--", ".", ":(exclude).campaign")
+    code = str(
+        on_commits(
+            ("code-commit", str(repo), head),
+            lambda: git(repo, "log", "-1", "--first-parent", "--format=%H %ct", head, "--", ".", ":(exclude).campaign"),
+        )
+    )
     k, k_at = code.split() if code else ("", "0")
     mine = same_repo(repo, home)
-    base = f"{k}^" if mine and k and has_ref(home, f"{k}^") else ""  # the code's parent bounds the walk
+    base = parent_of(home, k) if mine and k else ""  # the code's parent bounds the walk
     after: list[State] = []
-    for line in git(home, "log", "--format=%H %ct", f"{base}..{journal}" if base else journal, "--", path).splitlines():
+    walk = (f"{base}..{journal}" if base else journal, "--", path)
+    log = on_commits(
+        (f"log {path}", str(home), *([base] if base else []), journal),
+        lambda: git(home, "log", "--format=%H %ct", *walk),
+    )
+    for line in str(log).splitlines():
         commit, at = line.split()
-        shown = git(home, "show", f"{commit}:{path}", check=False)
+        shown = file_at(home, commit, path).strip()
         if k and (ancestor(repo, commit, k) and commit != k if mine else int(at) < int(k_at)):
             return k, after, state_of(shown)
         after.append((int(at), state_of(shown), commit))
-    return k, after, state_of(git(home, "show", f"{base}:{path}", check=False) if base else "")
+    return k, after, state_of(file_at(home, base, path).strip() if base else "")
 
 
 def set_at_head(states: list[State], found: str) -> bool:
@@ -256,8 +268,7 @@ def outside_roots(repo: str) -> list[Path]:
     """The job store and every checkout of REPO: where a command's paths are another job's files."""
     roots = [jobs_dir().resolve()]
     if repo:
-        listing = git(Path(repo), "worktree", "list", "--porcelain", check=False)
-        roots += [Path(x[len("worktree ") :]).resolve() for x in listing.splitlines() if x.startswith("worktree ")]
+        roots += [Path(x).resolve() for x in worktree_paths(Path(repo))]
     return roots
 
 
@@ -699,7 +710,10 @@ def set_moved(repo: Path, since: str, head: str, quest: Json | None) -> list[str
 @functools.cache
 def ran_at(repo: Path, head: str, at: int) -> str:
     """The commit on HEAD's first-parent line that was the head at time AT (its newest commit by then)."""
-    return git(repo, "rev-list", "-1", "--first-parent", f"--before={at}", head) if at else ""
+    if not at:
+        return ""
+    ask = lambda: git(repo, "rev-list", "-1", "--first-parent", f"--before={at}", head)  # noqa: E731
+    return str(on_commits((f"ran-at {at}", str(repo), head), ask))
 
 
 def own_line(repo: Path, spec: Json, quest: Json | None, head: str) -> str:
@@ -748,7 +762,7 @@ def mutant_moved(spec: Json, head: str, quest: Json | None = None) -> list[str]:
         if named(moved) or MUTATES.search(cmd):
             return named(moved)
         return lapsed(commit)
-    parent = git(repo, "rev-parse", f"{commit}^")
+    parent = parent_of(repo, commit) or die(f"{repo}: {commit} has no parent")
     mutation, moved = hunks(repo, parent, commit), hunks(repo, parent, head)
     then = ran_at(repo, own_line(repo, spec, quest, head), int(float(spec.get("submitted") or 0)))
     unchanged = [x for x in mutation if x not in differ(repo, commit, then or head)]
@@ -889,20 +903,21 @@ def failed_at(
 
 def check_runs(c: Campaign, p: Json, text: str, jobs: list[Json]) -> list[tuple[Json, bool]]:
     """The failed runs among JOBS of the one gate check a criterion's TEXT names (`named_check`):
-    its command, level and inputs, in any directory of the quest's repository, each with whether it
-    carries across merges from main by `job_for_check`'s rule (`failed_at` places them)."""
+    jobs of the identity `verify` queues it with (`check_spec`: its build and behavioral flag too), in
+    any directory of the quest's repository, each with whether it carries across merges from main by
+    `job_for_check`'s rule (`failed_at` places them)."""
     names = list(dict.fromkeys(NAMED_CHECK.findall(text)))
     check = {x["name"]: x for x in gates(p)}.get(names[0]) if len(names) == 1 else None
     if check is None or check["cmd"].startswith(CI_CHECK):
         return []
-    want = run_identity({"cmd": check["cmd"], "level": check["level"], "inputs": check.get("inputs")})
+    want = run_identity(check_spec(c.repo(p), "", check))  # its commit aside, as run_identity is
     merged = ci_covers(c) or not build_test(check)
     return [(j, merged) for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
 
 
 def run_identity(spec: Json) -> list[Any]:
     """What makes two jobs runs of one command, their code aside: a gate check's job is any job with
-    its command, level and inputs, and no directory, environment, other repository or build."""
+    its `check_spec` command, level, inputs, environment and build, and no directory or other repository."""
     fields = ("cmd", "cwd", "level", "inputs", "env", "refs", "build")
     return [spec.get(k) or None for k in fields]
 

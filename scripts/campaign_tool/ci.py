@@ -19,7 +19,22 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .core import CI_CHECK, Json, git, jobs_dir, pool
 from .jobs import job_summary
 from .journals import checkouts
-from .repo import _heads, ancestor, changed, has_ref, is_meta, main_branch, on_commits, rev, warm_status
+from .repo import (
+    SHA,
+    _heads,
+    ancestor,
+    changed,
+    has_ref,
+    is_meta,
+    main_branch,
+    off_branch,
+    on_commits,
+    on_commits_all,
+    parent_of,
+    repo_refs,
+    rev,
+    warm_status,
+)
 from .reuse import CARRY_DEPTH, doc_path, from_main, job_for_check
 from .state import branches, gates
 
@@ -221,9 +236,31 @@ def ci_candidates(repo: Path, commit: str) -> list[str]:
 def unpushed(repo: Path, commits: list[str]) -> set[str]:
     """COMMITS no remote-tracking ref contains: GitHub never saw them, so they have no CI. None when
     REPO has no remote-tracking ref at all (nothing tells)."""
-    if not commits or not git(repo, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes", check=False):
+    if not commits:
         return set()
-    return set(commits) & set(git(repo, "rev-list", *commits, "--not", "--remotes", check=False).split())
+    if not _heads:
+        if not git(repo, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes", check=False):
+            return set()
+        return set(commits) & set(git(repo, "rev-list", *commits, "--not", "--remotes", check=False).split())
+    # while frozen: against the snapshot's remote tips, each commit's answer kept under their digest
+    tips = sorted({v for k, v in repo_refs(repo).items() if k.startswith("refs/remotes/")})
+    if not tips:
+        return set()
+    seen = hashlib.sha256(" ".join(tips).encode()).hexdigest()
+
+    def ask(keys: list[tuple[str, ...]]) -> list[bool]:
+        asked = [k[3] for k in keys]
+        listed = git(
+            repo, "rev-list", "--stdin", check=False, stdin="\n".join([*asked, *(f"^{t}" for t in tips)]) + "\n"
+        )
+        out = set(listed.split())
+        return [k in out for k in asked]
+
+    shas = [k for k in dict.fromkeys(commits) if SHA.fullmatch(k)]
+    gone = on_commits_all([("unpushed", str(repo), seen, k) for k in shas], ask)
+    rest = [k for k in commits if not SHA.fullmatch(k)]  # a name: what it names now, asked each time
+    named = set(git(repo, "rev-list", *rest, "--not", *tips, check=False).split()) & set(rest) if rest else set()
+    return {k for k, g in zip(shas, gone) if g} | named
 
 
 def ci_warm(repo: Path, commit: str, jobs: bool) -> None:
@@ -561,8 +598,10 @@ def main_ci_problems(c: Campaign) -> list[tuple[str, str]]:
                 carried.setdefault(c.repo(p), []).append((pid, record))
     out: list[tuple[str, str]] = []
     for repo, all_landed in carried.items():
-        head = rev(repo, main_branch(repo))
-        landings = [(pid, r) for pid, r in all_landed if ancestor(repo, r["commit"], head)]
+        main = main_branch(repo)
+        head = rev(repo, main)
+        off = off_branch(repo, [r["commit"] for _, r in all_landed], main)
+        landings = [(pid, r) for pid, r in all_landed if r["commit"] not in off]
         landings.sort(key=lambda x: commit_depth(repo, x[1]["commit"]), reverse=True)
         red: dict[str, tuple[str, Json, str]] = {}
         for pid, record in landings:
@@ -575,10 +614,15 @@ def main_ci_problems(c: Campaign) -> list[tuple[str, str]]:
             continue
         oldest = list(red)[-1]
         asked, unread = 0, ""
-        for k in git(repo, "rev-list", "--first-parent", head, "--not", f"{oldest}^").split():
+        stop = parent_of(repo, oldest) or f"{oldest}^"
+        walk = on_commits(
+            ("first-parent-walk", str(repo), head, stop),
+            lambda: git(repo, "rev-list", "--first-parent", head, "--not", stop).split(),  # noqa: B023  # called at once
+        )
+        for k in walk:
             if k in red:
                 out.append(("error", red_main(c, repo, red.pop(k))))
-            elif not all(is_meta(x) or doc_path(x, tested) for x in changed(repo, f"{k}^", k)):
+            elif not all(is_meta(x) or doc_path(x, tested) for x in changed(repo, parent_of(repo, k) or f"{k}^", k)):
                 if asked == MAIN_WALK:
                     unread = k
                     break
