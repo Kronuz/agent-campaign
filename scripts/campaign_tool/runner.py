@@ -1212,12 +1212,12 @@ TRACED = unnoticed('"$@"') + '; s=$?; read -r _ _ e 2>/dev/null < "$JOB_DIR/ende
 
 
 def traced_script(cmd: str) -> str:
-    """The script a traced job's tracer runs: CMD on the line an untraced job's runs it on, then `ended`
-    (its shell, its tracer, CMD's exit), written however CMD ends: strace waits for every process CMD
-    leaves, so the shell says when CMD ended, and how."""
+    """The script a traced job's tracer runs: CMD, then `ended` (its shell, its tracer, CMD's exit),
+    written however CMD ends: strace waits for every process CMD leaves, so the shell says when CMD
+    ended, and how."""
     said = 'echo "$$ $PPID $s" > "$JOB_DIR/ended"'
-    body = unnoticed(f"( {cmd}\n)")
-    return f'date +%s > "$JOB_DIR/began"; {body}\ns=$?\n{said}\nexit $s'  # a subshell counts lines from 2
+    body = unnoticed(f"(\n{cmd}\n)")
+    return f'date +%s > "$JOB_DIR/began"\n{body}\ns=$?\n{said}\nexit $s'
 
 
 def cmd_run(a: argparse.Namespace) -> int:

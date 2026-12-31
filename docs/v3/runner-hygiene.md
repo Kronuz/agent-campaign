@@ -33,9 +33,9 @@ The traced shell writes `ended` (its pid, its tracer's, the command's exit) when
 detaches its tracees and leaves them running, and `sweep` stops the job's own as on any platform.
 The job's exit is the command's, read from `ended` by the shell that runs the tracer (`TRACED`).
 Neither that shell nor the traced script's (`traced_script`) writes its notice of a process dead by
-a signal into the log (`unnoticed`), and the command starts on the line it does untraced, so a
-traced crash, of the script's shell or of a child it runs, gives the note an untraced one does
-("the test crashed: SIGSEGV"): `crash` reads the exit, -N or 128+N alike, not the raw exit. A
+a signal into the log (`unnoticed`), so a traced crash, of the script's shell or of a child it
+runs, gives the note an untraced one does ("the test crashed: SIGSEGV"): `crash` reads the exit,
+-N or 128+N alike, not the raw exit. A
 trace cut this way is incomplete (`strace_paths`: "the trace ends before every process exits"), so
 the job keeps whole-tree identity.
 
