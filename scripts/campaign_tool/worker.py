@@ -783,7 +783,7 @@ def plan(
     def eligible(j: Json) -> bool:
         """Whether drain J may be claimed: a deferred one only while no work of higher priority waits, or
         once it has been ready longer than DEFER_MAX."""
-        return prio(j) >= 0 or top is None or top <= prio(j) or now > became_ready(j) + defer_max
+        return prio(j) >= 0 or top is None or top <= prio(j)
 
     def became_ready(j: Json) -> float:
         """When drain J became ready: its submit, or its `--after` jobs' end (its own build does not count)."""
@@ -800,8 +800,7 @@ def plan(
         one DRAIN_WAIT after work of higher priority last waited, DEFER_MAX after it became ready at the latest."""
         since = became_ready(j)
         if prio(j) < 0:  # a stretch with no work of higher priority waiting, or its wait's cap
-            stretch = max([since, *(t for p, t in waited.items() if p > prio(j))])
-            return min(stretch + drain_wait, since + defer_max)
+            return max([since, *(t for p, t in waited.items() if p > prio(j))]) + drain_wait
         return since + drain_wait
 
     # one drain at a time in a lull, from its claim (its build, or its wait for admission) to its end; a deferred
