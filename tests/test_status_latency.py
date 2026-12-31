@@ -5,13 +5,19 @@ per quest of git costs nothing on the next run. Only `git status`, one per live 
 from __future__ import annotations
 
 import collections
+import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
+import tempfile
+import unittest
+from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
-from harness import APART, CampaignCase, campaign_module
+from harness import APART, CampaignCase, campaign_module, scratch
 
 
 class StatusSpawns(CampaignCase):
@@ -98,3 +104,81 @@ class StatusSpawns(CampaignCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         return campaign_module()
+
+
+class ReaderFailure(unittest.TestCase):
+    """A `cat-file` reader that dies is no "missing" answer (correctness F1, F2): each site that reads
+    through it, asked after the reader is killed, gives git's answer, and `.facts` keeps that one."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(dir=scratch())).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        patcher = mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.tool = campaign_module()
+        self.addCleanup(self.tool.core.close_readers)
+        self.repo = self.root / "r"
+        self.repo.mkdir()
+        self.run_git("init", "-q", "-b", "main")
+        self.commits = [self.commit_file(f"c{i}") for i in range(4)]
+
+    def run_git(self, *args: str) -> str:
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t"}
+        env["GIT_COMMITTER_EMAIL"] = "t@t"
+        out = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, env=env, check=True)
+        return out.stdout.strip()
+
+    def commit_file(self, text: str) -> str:
+        (self.repo / "d").mkdir(exist_ok=True)
+        (self.repo / "d" / "f.txt").write_text(text + "\n")
+        self.run_git("add", ".")
+        self.run_git("commit", "-qm", text)
+        return self.run_git("rev-parse", "HEAD")
+
+    def kill_reader(self) -> None:
+        """SIGKILLs this repository's reader (started by a first query) and reaps it."""
+        self.assertTrue(self.tool.core.resolve(self.repo, f"{self.commits[0]}^{{commit}}"))
+        proc = self.tool.core._cat[str(self.repo)][1]
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+    def test_f1_each_site_answers_after_its_reader_is_killed(self) -> None:
+        core, repo = self.tool.core, self.tool.repo
+        c0, c1, c2, c3 = self.commits
+        tree = self.run_git("rev-parse", f"{c1}^{{tree}}")
+        sites = {
+            "has_ref": (lambda: repo.has_ref(self.repo, f"{c2}^"), True),
+            "rev": (lambda: repo.rev(self.repo, c2), c2),
+            "resolve": (lambda: core.resolve(self.repo, f"{c1}^{{tree}}"), tree),
+            "file_at": (lambda: repo.file_at(self.repo, c2, "d/f.txt"), "c2\n"),
+            "names_at": (lambda: repo.names_at(self.repo, c2, "d"), ["f.txt"]),
+            "code_tree": (lambda: repo.code_tree(self.repo, c1), tree),
+            "parent_of": (lambda: repo.parent_of(self.repo, c3), c2),
+        }
+        for site, (ask, want) in sites.items():
+            with self.subTest(site=site):
+                self.kill_reader()
+                self.assertEqual(ask(), want)
+        kept = json.loads(repo.fact_path(("parent", str(self.repo), c3)).read_text())
+        self.assertEqual(kept, c2)  # the fact on disk is git's answer, not the dead reader's ""
+        self.assertEqual(repo.parent_of(self.repo, c0), "")  # a root commit's, from a live reader
+
+    def test_f2_closing_after_a_kill_raises_nothing_and_leaves_no_reader(self) -> None:
+        self.kill_reader()
+        proc = self.tool.core._cat[str(self.repo)][1]
+        self.tool.core.close_readers()  # the dead reader's pipes, then every other's
+        self.assertEqual(self.tool.core._cat, {})
+        self.assertIsNotNone(proc.returncode)
+
+    def test_f1_a_reader_failing_twice_dies_naming_the_repository_and_keeps_no_fact(self) -> None:
+        child = self.commits[2]
+        bad = mock.patch.object(self.tool.core, "READER", ("cat-file", "--no-such-option"))
+        with bad, self.assertRaises(self.tool.core.CampaignError) as raised:
+            self.tool.repo.parent_of(self.repo, child)
+        self.assertIn(str(self.repo), str(raised.exception))
+        self.assertFalse(self.tool.repo.fact_path(("parent", str(self.repo), child)).exists())
+        self.assertEqual(self.tool.repo.parent_of(self.repo, child), self.commits[1])  # a good reader again
+
+    def test_f1_outside_a_repository_nothing_exists(self) -> None:
+        self.assertIsNone(self.tool.core.read_object(self.root / "none", "HEAD"))
