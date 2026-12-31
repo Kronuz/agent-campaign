@@ -496,18 +496,30 @@ def register(name: str, home: Path) -> None:
         entry.write_text(f"{home}\n")
 
 
+BEHAVIORAL_LEVEL = "behavioral"  # NAME:behavioral=CMD: a strict check queued as `job submit --behavioral`
+
+
+def check_head(check: Json) -> str:
+    """CHECK's NAME:LEVEL:MINUTES, as `--check` takes it (a behavioral check's level is `behavioral`)."""
+    level = BEHAVIORAL_LEVEL if check.get("behavioral") else check["level"]
+    return f"{check['name']}:{level}:{check['minutes']}"
+
+
 def parse_check(spec: str, later: bool = False) -> Json:
     head, sep, cmd = spec.partition("=")
     parts = head.split(":")
     if not sep or not cmd.strip() or not parts[0] or len(parts) > 3:
         die(f"--check NAME[:LEVEL[:MINUTES]]=CMD, not {spec!r}")
-    level = parts[1] if len(parts) > 1 and parts[1] else "light"
+    behavioral = len(parts) > 1 and parts[1] == BEHAVIORAL_LEVEL  # strict, never a measurement
+    level = "strict" if behavioral else parts[1] if len(parts) > 1 and parts[1] else "light"
     minutes = parts[2] if len(parts) > 2 else str(SHORT_RUN if level in HEAVY else 30)
     if level not in LEVELS or not minutes.isdigit() or int(minutes) < 1:
-        die(f"--check {spec!r}: level is one of {', '.join(LEVELS)}, minutes a positive integer")
+        die(f"--check {spec!r}: level is one of {', '.join((*LEVELS, BEHAVIORAL_LEVEL))}, minutes a positive integer")
     if level in HEAVY and int(minutes) > SHORT_RUN:
         die(f"--check {spec!r}: a {level} check lasts at most {SHORT_RUN} minutes; split it")
     check: Json = {"name": parts[0], "level": level, "minutes": int(minutes), "cmd": cmd.strip()}
+    if behavioral:
+        check["behavioral"] = True
     if later:
         check["later"] = True
     return check
@@ -587,7 +599,11 @@ def ci_sanitizers(repo: Path) -> dict[str, tuple[str, str]]:
 def ci_owned(checks: list[Json], repo: Path) -> list[str]:
     """CHECKS' local gate checks that build a sanitizer REPO's CI builds too, each with the `ci:`
     check to use instead: the sanitizers and the platform matrix are CI's."""
-    local = [(x, sanitizers(x["cmd"])) for x in checks if not x.get("later") and not x["cmd"].startswith(CI_CHECK)]
+    local = [
+        (x, sanitizers(f"{x['cmd']} {x.get('build', '')}"))
+        for x in checks
+        if not x.get("later") and not x["cmd"].startswith(CI_CHECK)
+    ]
     built = ci_sanitizers(repo) if any(found for _, found in local) else {}
     out: list[str] = []
     for check, found in local:
@@ -620,6 +636,24 @@ def declare_inputs(p: Json, pid: str, items: list[str]) -> None:
         die(
             f"{pid}: every gate check declares --inputs; keep one without them, the build-test `land` runs at the exact code"
         )
+
+
+def declare_builds(p: Json, pid: str, items: list[str]) -> None:
+    """Applies `--build NAME=BUILD` to the quest's checks: `verify` queues that check with BUILD run
+    first under light in the same checkout (`job submit --build`), part of its identity. An empty
+    BUILD clears it."""
+    for item in items:
+        name, sep, build = item.partition("=")
+        check = next((x for x in p["checks"] if x["name"] == name), None)
+        if not sep or not name:
+            die(f"--build NAME=BUILD, not {item!r}")
+        if check is None:
+            die(f"--build {name}: {pid} has no check {name}")
+        if check["cmd"].startswith(CI_CHECK):
+            die(f"--build {name}: a CI check runs on GitHub, which builds it")
+        check.pop("build", None)
+        if build.strip():
+            check["build"] = build.strip()
 
 
 def deferred(p: Json) -> list[Json]:
@@ -664,6 +698,9 @@ def lens_floor(risk: str, lenses: list[str]) -> list[str]:
     return need + (["a design review"] if risk == "critical" and "design" not in lenses else [])
 
 
+CHECK_IDENTITY = ("cmd", "level", "behavioral", "build")  # a change to any is a changed check
+
+
 def weakening(before: Json, after: Json) -> list[str]:
     """What a change to a quest's risk, lenses or checks removes from what it must pass."""
     out: list[str] = []
@@ -678,7 +715,7 @@ def weakening(before: Json, after: Json) -> list[str]:
             out.append(f"{kind} {old['name']} removed")
         elif now.get("later") and not old.get("later"):
             out.append(f"gate check {old['name']} deferred")
-        elif (now["cmd"], now["level"]) != (old["cmd"], old["level"]):
+        elif [now.get(k) for k in CHECK_IDENTITY] != [old.get(k) for k in CHECK_IDENTITY]:
             out.append(f"{kind} {old['name']} changed")
         elif now.get("inputs") and not set(old.get("inputs") or ["**"]) <= set(now["inputs"]):
             out.append(f"{kind} {old['name']} inputs narrowed to {','.join(now['inputs'])}")
