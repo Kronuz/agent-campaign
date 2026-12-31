@@ -1345,8 +1345,8 @@ def cmd_run(a: argparse.Namespace) -> int:
             return 0
     argv = ["bash", "-c", 'date +%s > "$JOB_DIR/began"\n' + spec["cmd"]]
     traced = tracer() if spec.get("commit") and spec["level"] in ("none", "light") and not spec.get("build") else ""
-    if traced:  # what it reads decides where its result counts (record_reads); -DD: the command stays our child
-        argv = [traced, "-DD", *STRACE_ARGS, "-o", str(ad / "strace"), "--", *argv]
+    if traced:  # what it reads decides where its result counts (record_reads)
+        argv = [traced, *STRACE_ARGS, "-o", str(ad / "strace"), "--", *argv]
     if spec["level"] != "none":
         argv = [
             *quiet_argv(),

@@ -36,9 +36,13 @@ tracer is gone when the runner's wait returns. Otherwise `sweep` finds the trace
 job's own: its SIGTERM ends the job's leftovers, and a tracer with nothing left to follow then ends
 by itself; one still following a process that is not the job's (no mark, another session) ignores
 SIGTERM and is SIGKILLed in the second round, which detaches its tracees and leaves them running.
-The runner reads the trace after `sweep` (`record_reads`). A trace that shows a process killed, or
-none that ends, is incomplete (`strace_paths`: "the trace ends before every process exits"), so a
-job that leaves processes behind keeps whole-tree identity.
+The runner reads the trace after `sweep` (`record_reads`). A process the trace shows killed (`+++
+killed by`) has ended and its reads are whole, a leftover `sweep` ended included, unless it is the
+command itself. A trace in which the command is killed, or a process never ends, is incomplete
+(`strace_paths`: "the trace ends before every process exits"), so a job killed, or one that leaves a
+process behind that is not its own, keeps whole-tree identity. `tracer()` uses a strace only when its
+probe exits 0 and writes a trace; the second test is defence, since a refused attach that exits 0
+was never observed.
 
 `marked` reads only this user's processes: `/proc/PID/environ` on Linux, and on macOS each
 process's KERN_PROCARGS2 block in-process (`darwin_environ`: libproc lists the pids, sysctl copies
