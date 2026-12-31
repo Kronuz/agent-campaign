@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
-import atexit
 import contextlib
 import hashlib
 import json
 import os
 import re
-import subprocess
 from collections.abc import Callable, Collection, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .core import LEAD_FILES, META, CampaignError, Json, die, git, git_ok, jobs_dir, pool, warm_fingerprint
+from .core import (
+    FIXED_REV,
+    LEAD_FILES,
+    META,
+    CampaignError,
+    Json,
+    die,
+    git,
+    git_ok,
+    jobs_dir,
+    pool,
+    read_object,
+    resolve,
+    warm_fingerprint,
+)
 
 if TYPE_CHECKING:  # imported when used: concurrent.futures imports logging, a sixth of a command's start
     from concurrent.futures import Future
@@ -59,6 +71,7 @@ def frozen() -> Generator[None, None, None]:
         if not _heads:
             _listed.clear()
             _status.clear()
+            _worktrees.clear()
 
 
 def branch_head(repo: Path, ref: str) -> str | None:
@@ -95,28 +108,64 @@ def frozen_ref(repo: Path, ref: str) -> str | None:
 def on_commits(key: tuple[str, ...], ask: Callable[[], Any]) -> Any:
     """ask(), remembered when every argument after the first two is a commit id: in the process,
     and on disk for every later command, since what git says of fixed commits never changes."""
-    if not all(SHA.fullmatch(x) for x in key[2:]):
-        return ask()
-    if key not in _fixed:
-        path = jobs_dir() / ".facts" / hashlib.sha256(json.dumps(key).encode()).hexdigest()[:32]
-        try:
-            _fixed[key] = json.loads(path.read_text())
-        except (OSError, ValueError):
-            _fixed[key] = ask()
+    return on_commits_all([key], lambda _: [ask()])[0]
+
+
+def on_commits_all(keys: list[tuple[str, ...]], ask: Callable[[list[tuple[str, ...]]], list[Any]]) -> list[Any]:
+    """on_commits for many keys: ask(the keys not yet known) answers them, in their order, at once."""
+    fixed = [all(SHA.fullmatch(x) for x in key[2:]) for key in keys]
+    for key in (k for k, f in zip(keys, fixed) if f and k not in _fixed):
+        with contextlib.suppress(OSError, ValueError):
+            _fixed[key] = json.loads(fact_path(key).read_text())
+    missing = list(dict.fromkeys(k for k, f in zip(keys, fixed) if not f or k not in _fixed))
+    answers = dict(zip(missing, ask(missing))) if missing else {}
+    for key, f in zip(keys, fixed):
+        if f and key in answers and key not in _fixed:
+            _fixed[key] = answers[key]
+            path = fact_path(key)
             path.parent.mkdir(exist_ok=True)
             tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(_fixed[key]))
+            tmp.write_text(json.dumps(answers[key]))
             tmp.replace(path)
-    return _fixed[key]
+    return [_fixed[k] if f else answers[k] for k, f in zip(keys, fixed)]
+
+
+def fact_path(key: tuple[str, ...]) -> Path:
+    return jobs_dir() / ".facts" / hashlib.sha256(json.dumps(key).encode()).hexdigest()[:32]
 
 
 def rev(repo: Path, ref: str) -> str:
+    if FIXED_REV.fullmatch(ref):  # a commit's ancestors never move: the reader answers
+        return resolve(repo, f"{ref}^{{commit}}") or die(f"{repo}: no commit {ref}")
     return frozen_ref(repo, ref) or git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
 
 
 def has_ref(repo: Path, ref: str) -> bool:
+    if FIXED_REV.fullmatch(ref):
+        return bool(resolve(repo, f"{ref}^{{commit}}"))
     known = frozen_ref(repo, ref)
     return bool(known) if known is not None else git_ok(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+
+
+def parent_of(repo: Path, commit: str) -> str:
+    """A commit's first parent, or "" for a root commit (or no commit)."""
+    if not SHA.fullmatch(commit):
+        return git(repo, "rev-parse", "-q", "--verify", f"{commit}^", check=False)
+    return str(on_commits(("parent", str(repo), commit), lambda: resolve(repo, f"{commit}^")))
+
+
+def worktree_paths(repo: Path) -> list[str]:
+    """Every checkout of REPO (`git worktree list`), listed once while frozen."""
+    if not _heads or str(repo) not in _worktrees:
+        listing = git(repo, "worktree", "list", "--porcelain", check=False)
+        paths = [x[len("worktree ") :] for x in listing.splitlines() if x.startswith("worktree ")]
+        if not _heads:
+            return paths
+        _worktrees[str(repo)] = paths
+    return _worktrees[str(repo)]
+
+
+_worktrees: dict[str, list[str]] = {}
 
 
 def ancestor(repo: Path, a: str, b: str) -> bool:
@@ -225,47 +274,7 @@ def lead_file(path: str) -> bool:
     return rel is not None and any(rel == o or (o.endswith("/") and rel.startswith(o)) for o in LEAD_FILES)
 
 
-_cat: dict[str, tuple[int, subprocess.Popen[bytes]]] = {}
 _trees: dict[tuple[str, str], str] = {}
-
-
-def read_object(repo: Path, name: str) -> tuple[str, str, bytes] | None:
-    """An object's id, type and raw content (`REF:path`, `COMMIT^{tree}`), or None when it does not
-    exist, through one `git cat-file --batch` per repository."""
-    held = _cat.get(str(repo))
-    if not held or held[0] != os.getpid():
-        proc = subprocess.Popen(
-            ["git", "-C", str(repo), "cat-file", "--batch"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        held = _cat[str(repo)] = (os.getpid(), proc)
-    proc = held[1]
-    assert proc.stdin is not None and proc.stdout is not None
-    try:
-        proc.stdin.write(name.encode() + b"\n")
-        proc.stdin.flush()
-    except OSError:  # not a repository: git has exited
-        return None
-    header = proc.stdout.readline().split()
-    if len(header) != 3 or header[-1] in (b"missing", b"ambiguous"):
-        return None
-    data = proc.stdout.read(int(header[2]))
-    proc.stdout.read(1)
-    return header[0].decode(), header[1].decode(), data
-
-
-@atexit.register
-def close_readers() -> None:
-    """Ends the `git cat-file` processes this process started."""
-    for pid, proc in _cat.values():
-        if pid == os.getpid():
-            for pipe in (proc.stdin, proc.stdout):
-                if pipe:
-                    pipe.close()
-            proc.wait()
-    _cat.clear()
 
 
 def cat_object(repo: Path, name: str) -> tuple[str, bytes]:
