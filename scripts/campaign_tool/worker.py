@@ -1408,14 +1408,19 @@ TICK_CAP = float(os.environ.get("CAMPAIGN_TICK_CAP_SECONDS", "900"))  # a tick t
 
 class WorkerPulse:
     """The worker's heartbeat, apart from its tick: a thread touches HOME's heartbeat once it is half
-    STALE old while HOME names ME and the current tick has run under TICK_CAP. A starter then finds a
-    live worker stale only once its process stops (killed, stopped) or its tick wedges."""
+    STALE old while HOME names ME and the current tick began, or last made `progress`, under TICK_CAP
+    ago. A starter then finds a live worker stale only once its process stops (killed, stopped) or its
+    tick wedges."""
 
     def __init__(self, home: Path, me: str) -> None:
         self.home, self.me = home, me
         self.began = time.monotonic()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.beat, daemon=True)
+
+    def progress(self) -> None:
+        """A long step of the tick (a prune's deletion) moved on: the tick is at work, not wedged."""
+        self.began = time.monotonic()
 
     def beat(self) -> None:
         capped = 0.0
@@ -1570,14 +1575,13 @@ def cmd_worker(a: argparse.Namespace) -> int:
 
             mailing = lead_todo(jobs, time.time())  # the leads' to-do, as mail, while one lives
             laps.lap("lead_todo")
-            if not any(j["state"].get("state") in ("queued", "running") for j in jobs):
-                if daily_prune((home / "heartbeat").touch):
-                    laps.lap("daily_prune")
-                    tick_ended(laps)
-                    continue  # whatever arrived while it pruned
-                if not mailing:
-                    worker_log(f"worker {me} stops: no job queued or running")
-                    return 0
+            if daily_prune(pulse.progress):  # on its own clock, whatever the queue holds
+                laps.lap("daily_prune")
+                tick_ended(laps)
+                continue  # whatever arrived or ended while it pruned
+            if not mailing and not any(j["state"].get("state") in ("queued", "running") for j in jobs):
+                worker_log(f"worker {me} stops: no job queued or running")
+                return 0
             if time.time() - sampled >= CPU_SAMPLE:
                 since, sampled = sampled, time.time()
                 running = {j["id"] for j in jobs if j["state"].get("state") == "running"}
