@@ -513,6 +513,33 @@ def cmd_set(a: argparse.Namespace) -> int:
     return 0
 
 
+def half_made(repo: Path, path: Path, branch: str) -> str:
+    """Removes PATH, the worktree of REPO on BRANCH an interrupted `start` left, and BRANCH: "" once
+    both are gone, else why they stay. Only what loses nothing goes: a worktree registered on BRANCH
+    whose sole changes are files its killed checkout never wrote, on a BRANCH with no commit off main."""
+    listing = git(repo, "worktree", "list", "--porcelain")
+    entries = [
+        {k: v for k, _, v in (line.partition(" ") for line in block.splitlines())} for block in listing.split("\n\n")
+    ]
+    entry = next((e for e in entries if e.get("worktree") and Path(e["worktree"]).resolve() == path.resolve()), None)
+    if entry is None:
+        return f"it is no worktree of {repo}"
+    if entry.get("branch") != f"refs/heads/{branch}":
+        return f"it is on {entry.get('branch', 'a detached HEAD').removeprefix('refs/heads/')}, not {branch}"
+    changes = [
+        x for x in git(path, "status", "--porcelain", "--untracked-files=all").splitlines() if set(x[:2]) - {" ", "D"}
+    ]
+    if changes:
+        return f"it has changes ({changes[0].strip()}{', ...' if len(changes) > 1 else ''})"
+    main = main_branch(repo)
+    ahead = git(repo, "rev-list", "--count", f"{main}..{branch}")
+    if ahead != "0":
+        return f"{branch} has {ahead} commit{'s' if ahead != '1' else ''} off {main}"
+    git(repo, "worktree", "remove", "--force", str(path))
+    git(repo, "branch", "-D", branch)
+    return ""
+
+
 def cmd_start(a: argparse.Namespace) -> int:
     with writing() as c:
         p = c.quest(a.id)
@@ -557,9 +584,11 @@ def cmd_start(a: argparse.Namespace) -> int:
                 )
         wt = worktree_path(repo, c.name, name)
         apart = not same_repo(repo, c.home)  # a quest in another repository keeps its journal in the home
-        for path in [wt, *([worktree_path(c.home, c.name, name)] if apart else [])]:
+        for path, home in [(wt, repo), *([(worktree_path(c.home, c.name, name), c.home)] if apart else [])]:
             if path.exists():
-                die(f"{path} exists")
+                if why := half_made(home, path, branch):
+                    die(f"{path} exists: {why}")
+                print(f"cleared {path} and {branch}: an interrupted start left them clean and commitless")
         if has_ref(repo, branch):
             git(repo, "worktree", "add", "-q", str(wt), branch)
             base = merge_base(repo, base, branch)

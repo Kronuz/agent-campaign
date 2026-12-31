@@ -619,7 +619,9 @@ def parser() -> argparse.ArgumentParser:
         metavar="NAME=[PATH@]REF",
         help="another commit, of any repository, at $JOB_REF_NAME",
     )
-    p.add_argument("--cwd", metavar="DIR", help="the directory to run in, inside the checkout")
+    p.add_argument(
+        "--cwd", metavar="DIR", help="the directory CMD runs in, inside the checkout (--build makes it, or it exists)"
+    )
     p.add_argument("--level", choices=LEVELS, default="light", help="its quiet level (default light)")
     p.add_argument(
         "--minutes",
@@ -638,7 +640,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--build",
         metavar="CMD",
-        help=f"build first in the same checkout, under light (at most {LIGHT_RUN} minutes), then run CMD at --level",
+        help=f"build first at the root of the same checkout, under light (at most {LIGHT_RUN} minutes), then run CMD at --level",
     )
     p.add_argument(
         "--cpus",
