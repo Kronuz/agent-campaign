@@ -145,7 +145,7 @@ def prune_plan(days: float) -> Json:
             plan["unknown"][owner] = plan["unknown"].get(owner, 0) + 1
             continue
         ended = st.get("ended") or mtime(j["dir"] / "state.json") or time.time()
-        if st.get("state") not in TERMINAL or ended > cutoff or j["id"] in needs["whole"] or j["id"] in waited:
+        if st.get("state") not in TERMINAL or ended > cutoff or j["id"] in needs["whole"]:
             continue  # a pending job runs --after a WAITED job: gone, it would be skipped
         if (owner, spec.get("quest")) in needs["open"]:
             continue
