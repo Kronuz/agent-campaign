@@ -31,13 +31,14 @@ not, and ends, exits and writes its log as an untraced one does. The tracer is a
 own process group (`-DD`), in the runner's session and carrying the job's mark. It follows every
 process the command starts, whatever its session or mark, the store's worker and other jobs'
 runners included; being traced is no ownership. Cancel and deadline signal the command's group,
-which the tracer is not in. At the command's end `sweep` finds the tracer as one of the job's own:
-its SIGTERM ends the job's leftovers, and a tracer with nothing left to follow then ends by itself
-with a whole trace; one still following a process that is not the job's (no mark, another session)
-ignores SIGTERM and is SIGKILLed in the second round, which detaches its tracees and leaves them
-running. The runner reads the trace after `sweep` (`record_reads`); a trace cut this way is
-incomplete (`strace_paths`: "the trace ends before every process exits"), so the job keeps
-whole-tree identity.
+which the tracer is not in. A command that leaves nothing behind ends its tracer with it: the
+tracer is gone when the runner's wait returns. Otherwise `sweep` finds the tracer as one of the
+job's own: its SIGTERM ends the job's leftovers, and a tracer with nothing left to follow then ends
+by itself; one still following a process that is not the job's (no mark, another session) ignores
+SIGTERM and is SIGKILLed in the second round, which detaches its tracees and leaves them running.
+The runner reads the trace after `sweep` (`record_reads`). A trace that shows a process killed, or
+none that ends, is incomplete (`strace_paths`: "the trace ends before every process exits"), so a
+job that leaves processes behind keeps whole-tree identity.
 
 `marked` reads only this user's processes: `/proc/PID/environ` on Linux, and on macOS each
 process's KERN_PROCARGS2 block in-process (`darwin_environ`: libproc lists the pids, sysctl copies

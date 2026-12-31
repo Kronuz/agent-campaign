@@ -18,19 +18,6 @@ jobs:
       - run: ruff format --check .
       - run: ruff check .
       - run: pyrefly check
-  probe-strace:  # traced-parity step 0 (temporary): real strace -DD on the Linux lanes
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.14' }
-      - run: which strace || { echo "no strace on the image"; sudo apt-get install -y strace; }
-      - run: python3 tests/test_traced_parity.py probe
   test:
     strategy:
       fail-fast: false
