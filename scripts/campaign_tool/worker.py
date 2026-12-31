@@ -14,6 +14,7 @@ import shutil
 import signal
 import statistics
 import sys
+import threading
 import time
 from collections import ChainMap, Counter
 from collections.abc import Callable, Collection, Iterator
@@ -547,6 +548,7 @@ def stalls(jobs: list[Json], now: float) -> list[tuple[str, str]]:
 BATCH_JOBS = int(os.environ.get("CAMPAIGN_BATCH_JOBS") or 6)
 BATCH_MINUTES = float(os.environ.get("CAMPAIGN_BATCH_MINUTES") or 30)
 YIELD_SECONDS = 2 * 3600.0  # a full batch's yield starts light work expected to end within this of the running work
+DEFER_MAX = 2 * 3600.0  # seconds a deferred drain may wait from its readiness; 2 h: replayed at 2, 3 and 4 h
 
 
 def batch_of(jobs: list[Json]) -> Json:
@@ -664,7 +666,9 @@ def plan(
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
     every due one; a drain takes its hold once it is due (or in a lull) and no light job runs
     (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
-    drain (priority below 0) is due only a DRAIN_WAIT after work of higher priority last waited.
+    drain (priority below 0) is due a DRAIN_WAIT after work of higher priority last waited, or once it has
+    been ready longer than DEFER_MAX (2 h) whatever work waits (`capped`): then it is claimed and served as
+    any due drain of its priority, after the due drains of higher priority.
 
     One order by readiness until a drain is due: a drain ready at R (its submit, or its `--after` jobs'
     end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
@@ -684,9 +688,10 @@ def plan(
     none past its deadline. While one holds, the drain stays unadmitted, since quiet keeps every new light
     hold out behind a waiting drain, backfill too; it is admitted at a tick that starts no light work. The
     two ceilings:
-    - a due drain waits at most for the work running at D, and the outside holds granted before it ends,
-      to end (an outside hold by its deadline), plus as long as that work had overrun E when backfill
-      last started (DRAIN_SLACK at most), plus what a backfill overruns its own expectation by, after the due
+    - a due drain waits at most until the work running at D, and the outside holds granted before it
+      ends, have ended (an outside hold by its deadline), and so has the backfill started meanwhile: by E
+      even when that work ends sooner, or by as long past E as that work had overrun it when backfill last
+      started (DRAIN_SLACK at most), plus what a backfill overruns its own expectation by; after the due
       drains ahead of it in drain order, plus one batch cap's yield per full batch ahead of it: after a
       batch of BATCH_JOBS drains or BATCH_MINUTES back to back, the light work one tick starts goes
       first, ahead of the drains' builds, each job expected to end by max(now, E) + YIELD_SECONDS (2 h);
@@ -711,6 +716,7 @@ def plan(
     drain_wait = float(os.environ.get("CAMPAIGN_DRAIN_WAIT", str(2 * SHORT_RUN * 60)))
     drain_slack = float(os.environ.get("CAMPAIGN_DRAIN_SLACK", "600"))
     drain_turn = float(os.environ.get("CAMPAIGN_DRAIN_TURN", "3600"))
+    defer_max = float(os.environ.get("CAMPAIGN_DEFER_MAX", str(DEFER_MAX)))
     age = float(os.environ.get("CAMPAIGN_AGE", "3600"))  # seconds before a queued job outranks shorter ones
     states = {j["id"]: j["state"].get("state") for j in jobs}
     queued = [j for j in jobs if states[j["id"]] == "queued"]
@@ -776,8 +782,9 @@ def plan(
             waited[prio(j)] = max(waited.get(prio(j), 0.0), stop)
 
     def eligible(j: Json) -> bool:
-        """Whether drain J may be claimed: a deferred one only while no work of higher priority waits."""
-        return prio(j) >= 0 or top is None or top <= prio(j)
+        """Whether drain J may be claimed: a deferred one only while no work of higher priority waits, or
+        once `capped`."""
+        return prio(j) >= 0 or top is None or top <= prio(j) or capped(j)
 
     def became_ready(j: Json) -> float:
         """When drain J became ready: its submit, or its `--after` jobs' end (its own build does not count)."""
@@ -791,11 +798,23 @@ def plan(
 
     def due_at(j: Json) -> float:
         """When drain J falls due: DRAIN_WAIT after it became ready, whatever drain ran since; a deferred
-        one DRAIN_WAIT after work of higher priority last waited."""
+        one DRAIN_WAIT after work of higher priority last waited, unless `capped` first."""
         since = became_ready(j)
         if prio(j) < 0:  # a stretch with no work of higher priority waiting
             since = max([since, *(t for p, t in waited.items() if p > prio(j))])
         return since + drain_wait
+
+    def cap_at(j: Json) -> float:
+        """When deferred drain J's wait reaches DEFER_MAX from its readiness (inf for any other drain)."""
+        return became_ready(j) + defer_max if prio(j) < 0 else math.inf
+
+    def capped(j: Json) -> bool:
+        """Whether deferred drain J has been ready longer than DEFER_MAX: due and claimable whatever waits."""
+        return now > cap_at(j)
+
+    def due_by(j: Json) -> float:
+        """When drain J is due at the latest: its due, or its cap's."""
+        return min(due_at(j), cap_at(j))
 
     # one drain at a time in a lull, from its claim (its build, or its wait for admission) to its end; a deferred
     # one claimed before work of higher priority came waits aside, so it holds no other drain back
@@ -848,7 +867,7 @@ def plan(
     # an open window: every ready drain is due, back to back
     window = window_until(turn, now) > 0
     # a drain waiting for its build slot, or a deferred one behind work of higher priority, holds no one up
-    overdue = {j["id"] for j in ready_drains if window or now >= due_at(j)}
+    overdue = {j["id"] for j in ready_drains if window or now >= due_at(j) or capped(j)}
     if overdue and not window:
         # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN
         turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
@@ -861,7 +880,7 @@ def plan(
     opened = float(turn.get("opened") or now)
 
     def fall_due(j: Json) -> float:
-        return min(due_at(j), max(opened, became_ready(j)))
+        return min(due_by(j), max(opened, became_ready(j)))
 
     fell_due = min([now, *(fall_due(j) for j in ready_drains if j["id"] in overdue)])
     waited_on = [r for r in lights if overdue and float(r["state"].get("started") or now) < fell_due]
@@ -907,7 +926,7 @@ def plan(
         bounds it."""
         if overdue:
             return max(now + slack, free_at)
-        dues = [due_at(d) for d in ready_drains if became_ready(d) <= free_since(j)]
+        dues = [due_by(d) for d in ready_drains if became_ready(d) <= free_since(j)]
         return max(min(dues), free_at) if dues else math.inf
 
     # while the last heavy job's drain holds and its batch has room, the next heavy job goes first, so
@@ -1048,7 +1067,7 @@ def plan(
             holds=[d["id"] for d in claimed if d not in pending],
             due=[d["id"] for d in due],
             since=min(map(fall_due, due), default=0.0),
-            ready={d["id"]: due_at(d) for d in ready_drains if d["id"] not in overdue},
+            ready={d["id"]: due_by(d) for d in ready_drains if d["id"] not in overdue},
             behind=[
                 {
                     "job": r.get("job", r)["id"],
@@ -1384,6 +1403,57 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
     return cancelled
 
 
+TICK_CAP = float(os.environ.get("CAMPAIGN_TICK_CAP_SECONDS", "900"))  # a tick this long is wedged: no beat
+
+
+class WorkerPulse:
+    """The worker's heartbeat, apart from its tick: a thread touches HOME's heartbeat once it is half
+    STALE old while HOME names ME and the current tick has run under TICK_CAP. A starter then finds a
+    live worker stale only once its process stops (killed, stopped) or its tick wedges."""
+
+    def __init__(self, home: Path, me: str) -> None:
+        self.home, self.me = home, me
+        self.began = time.monotonic()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.beat, daemon=True)
+
+    def beat(self) -> None:
+        capped = 0.0
+        while not self.done.wait(STALE / 10):
+            ran = time.monotonic() - self.began
+            if ran >= TICK_CAP:
+                if capped != self.began:
+                    capped = self.began
+                    worker_log(f"worker {self.me} stops beating: its tick has run {ran:.0f}s, past {TICK_CAP:.0f}s")
+                continue
+            with contextlib.suppress(OSError):
+                if (self.home / "pid").read_text() != self.me:
+                    return  # another worker took the home: its own beat keeps it
+                if time.time() - (mtime(self.home / "heartbeat") or 0.0) >= STALE / 2:
+                    (self.home / "heartbeat").touch()
+
+
+class TickLaps:
+    """How long each step of one tick took, to name the slowest of a tick past STALE."""
+
+    def __init__(self) -> None:
+        self.start = self.last = time.monotonic()
+        self.took: dict[str, float] = {}
+
+    def lap(self, step: str) -> None:
+        now = time.monotonic()
+        self.took[step] = self.took.get(step, 0.0) + now - self.last
+        self.last = now
+
+    def long_tick(self) -> str:
+        """The worker.log line for a tick that ran STALE or longer; "" for a shorter one."""
+        total = time.monotonic() - self.start
+        if total < STALE or not self.took:
+            return ""
+        step = max(self.took, key=lambda k: self.took[k])
+        return f"tick took {total:.0f}s, past the {STALE:.0f}s bound: slowest step {step} {self.took[step]:.0f}s"
+
+
 @contextlib.contextmanager
 def start_lock() -> Iterator[None]:
     """Starters check, clear and take the home one at a time, and a worker removes its own under the
@@ -1466,9 +1536,18 @@ def cmd_worker(a: argparse.Namespace) -> int:
     sampled = 0.0
     verdicts: dict[str, tuple[str, str]] = {}  # each queued job's superseded verdict (`cancel_superseded`)
     idle: Json = {}  # idle.log's last line (`note_idle`)
+    pulse = WorkerPulse(home, me)
     try:
         (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
+        pulse.thread.start()
+
+        def tick_ended(laps: TickLaps) -> None:
+            if line := laps.long_tick():
+                worker_log(f"worker {me} {line}")
+
         while True:
+            pulse.began = time.monotonic()
+            laps = TickLaps()
             try:
                 if (owner := (home / "pid").read_text()) != me:
                     worker_log(f"worker {me} stops: worker {owner} took the home")  # one worker at a time
@@ -1476,18 +1555,25 @@ def cmd_worker(a: argparse.Namespace) -> int:
             except FileNotFoundError:
                 worker_log(f"worker {me} stops: its home is gone")
                 return 0
-            (home / "heartbeat").touch()
+            (home / "heartbeat").touch()  # as each tick begins: tests' `worker_ticked` reads it
             reap_runners(runners)
             reap()
+            laps.lap("reap")
             watch_calls()
+            laps.lap("watch_calls")
             jobs = all_jobs()
+            laps.lap("all_jobs")
             if cancel_superseded(jobs, verdicts):
                 jobs = all_jobs()
+            laps.lap("cancel_superseded")
             from .todo import lead_todo  # noqa: PLC0415  # todo reads this module's slots: a cycle at import
 
             mailing = lead_todo(jobs, time.time())  # the leads' to-do, as mail, while one lives
+            laps.lap("lead_todo")
             if not any(j["state"].get("state") in ("queued", "running") for j in jobs):
                 if daily_prune((home / "heartbeat").touch):
+                    laps.lap("daily_prune")
+                    tick_ended(laps)
                     continue  # whatever arrived while it pruned
                 if not mailing:
                     worker_log(f"worker {me} stops: no job queued or running")
@@ -1501,6 +1587,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
                 for jid, u in measured.items():  # what queue health counts after the job ends
                     if u["slots"] > 1 and since:
                         add_charge(jd / jid, (u["slots"] - 1) * (sampled - since))
+                laps.lap("meter")
             turn = window_info()
             charges = {k: int(v["slots"]) for k, v in use.items()}
             why: Json = {}
@@ -1511,6 +1598,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
                     atomic_write(jobs_dir() / ".window", json.dumps(window) + "\n")
                 else:
                     (jobs_dir() / ".window").unlink(missing_ok=True)
+            laps.lap("plan")
             for j in skip:
                 if claim(j):
                     finish(load_job(j["dir"]), -1, "skipped", "a job it runs after did not succeed")
@@ -1519,6 +1607,8 @@ def cmd_worker(a: argparse.Namespace) -> int:
                     admit(j)  # built: its runner takes its hold
                 elif slot_claim(j):
                     runners.add(spawn(["_run", str(j["dir"])], j["dir"] / "runner.log").pid)
+            laps.lap("start")
+            tick_ended(laps)
             if "stop" in asked:
                 worker_log(f"worker {me} stops: asked to")
                 return 0
@@ -1531,6 +1621,9 @@ def cmd_worker(a: argparse.Namespace) -> int:
             worker_log(f"worker {me} stops: {type(e).__name__}: {e}")
         raise
     finally:
+        pulse.done.set()
+        if pulse.thread.is_alive():
+            pulse.thread.join()  # no beat lands in the home it removes
         with contextlib.suppress(OSError, ValueError), start_lock():
             if int((home / "pid").read_text()) == os.getpid():
                 shutil.rmtree(home, ignore_errors=True)
