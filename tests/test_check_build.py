@@ -159,9 +159,9 @@ class CheckBuildJobs(CampaignCase):
         self.commit(wt, {"app.py": "print(2)\n"})
         queued = self.queued("fix")
         for name in ("built", "soak"):
-            self.ok(self.home, "wait", queued[name], "--timeout", "90", timeout=120)
+            self.run_cli(self.home, "wait", queued[name], "--timeout", "90", timeout=120)  # nonzero: it fails
             state = self.job(queued[name])
-            self.assertEqual((state["state"], state["exit"]), ("failed", 3), state)
+            self.assertEqual((state["state"], state.get("exit")), ("failed", 3), (name, state, self.spec(queued[name])))
         mine = {k: v for k, v in self.env.items() if k.startswith(("CAMPAIGN_", "QUIET_"))}
         with mock.patch.dict(os.environ, mine):
             m = campaign_module()
