@@ -21,6 +21,7 @@ from .core import (
     STATUSES,
     CampaignError,
     Json,
+    atomic_write,
     csv,
     die,
     git,
@@ -97,7 +98,7 @@ def write_pointer(gitdir: Path, name: str, home: Path | None) -> None:
     text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
     f = gitdir / POINTER
     if text and (not f.exists() or f.read_text() != text):
-        f.write_text(text)
+        atomic_write(f, text)  # a lookup from the code's checkouts reads it at any time
     elif not text and f.exists():
         f.unlink()
 
