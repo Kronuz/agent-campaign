@@ -54,6 +54,7 @@ from .jobs import (
     finish,
     guards,
     job_dirs,
+    job_key,
     job_of,
     load_job,
     matches_inputs,
@@ -602,6 +603,32 @@ def builds(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign
             builds(b["id"], found, specs, c, at)
 
 
+def same_inputs(spec: Json, other: Json) -> bool:
+    """Whether job OTHER reads what job SPEC reads: the same identity (`job_key`: its --inputs' blobs,
+    else its tree), or code that differs only in docs (`at_code`)."""
+    return job_key(other) == job_key(spec) or at_code(spec, other)
+
+
+def moved_inputs(jid: str, found: dict[str, Json], specs: dict[str, Json], c: Campaign | None, at: str | None) -> None:
+    """Adds to FOUND and SPECS each job JID runs --after at its code (`same_inputs` at JID's commit)
+    whose inputs differ where both reruns land: its rerun there comes first, and theirs in turn. One
+    at other code only orders JID, and one whose inputs are unchanged runs nothing again."""
+    spec = specs[jid]
+    aim = rerun_aim(c, spec, at, found)[0]
+    for x in spec.get("after", []):
+        b = None if x in found else job_of(x)
+        if b is None or not same_repo(Path(b["spec"]["repo"]), Path(spec["repo"])):
+            continue
+        with contextlib.suppress(CampaignError):
+            theirs = rerun_aim(c, b["spec"], at, found)[0]
+            if theirs["commit"] != aim["commit"] or not same_inputs(b["spec"], {**b["spec"], "commit": spec["commit"]}):
+                continue  # other code: it only orders JID
+            if not same_inputs(b["spec"], theirs):
+                found[x], specs[x] = b, dict(b["spec"])
+                print(f"rerunning {x} too, which {jid} runs after: its inputs differ at {aim['commit'][:12]}")
+                moved_inputs(x, found, specs, c, at)
+
+
 def newest_builds(jid: str, specs: dict[str, Json]) -> None:
     """Points JID's rerun after the newest run of each slot build it runs after: a later run of that
     build (its key, in its slot, pending or passed) is what the slot holds, not the original."""
@@ -665,6 +692,8 @@ def rerun_jobs(
         spec["minutes"] = minutes
     for jid in list(specs):  # a job reruns on fresh slot builds: moved to new code, or no longer held
         builds(jid, found, specs, c, at)
+    for jid in list(specs):  # a job reruns after its dependencies' reruns where their inputs moved
+        moved_inputs(jid, found, specs, c, at)
     order: list[str] = []
 
     def visit(jid: str) -> None:  # a job after its prerequisites, so a rerun chain keeps its order
