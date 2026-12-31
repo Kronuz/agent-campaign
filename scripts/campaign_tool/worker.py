@@ -1539,7 +1539,7 @@ def cmd_worker(a: argparse.Namespace) -> int:
     pulse = WorkerPulse(home, me)
     try:
         (home / "started").write_text(f"{time.time()}\n")  # when this code began scheduling
-        pulse.thread.start()
+        pass  # mutant: no beat apart from the tick
 
         def tick_ended(laps: TickLaps) -> None:
             if line := laps.long_tick():
