@@ -910,7 +910,7 @@ def check_runs(c: Campaign, p: Json, text: str, jobs: list[Json]) -> list[tuple[
     check = {x["name"]: x for x in gates(p)}.get(names[0]) if len(names) == 1 else None
     if check is None or check["cmd"].startswith(CI_CHECK):
         return []
-    want = run_identity(check_spec(c.repo(p), "", check))  # its commit aside, as run_identity is
+    want = run_identity({"cmd": check["cmd"], "level": check["level"], "inputs": check.get("inputs")})
     merged = ci_covers(c) or not build_test(check)
     return [(j, merged) for j in jobs if failed_run(j) and run_identity(j["spec"]) == want]
 
