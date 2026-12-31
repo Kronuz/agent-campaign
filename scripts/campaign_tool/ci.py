@@ -223,9 +223,8 @@ def ci_at(repo: Path, commit: str) -> CiRuns:
         if code != 0:
             return CiRuns(commit, code, listed)
         found = newest(listed)
-        for run in found:
-            runs.setdefault(str(run.get("name")), run)
-        named = named or (k if found else "")
+        if found:
+            return CiRuns(k, 0, found)
     return CiRuns(named or commit, 0, list(runs.values()))
 
 
