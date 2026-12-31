@@ -47,6 +47,7 @@ from .repo import (
     merge_base,
     off_branch,
     on_commits,
+    parent_of,
     rev,
     same_repo,
     warm_repos,
@@ -83,12 +84,6 @@ GUARD_NEVER = 3  # rounds cancelled before any of their jobs started, in the win
 GUARD_UNPROVEN = 4  # rounds that ran in the window, newly met no criterion, and failed or passed nothing
 
 
-def parent(repo: str, commit: str) -> str:
-    return on_commits(
-        ("parent", repo, commit), lambda: git(Path(repo), "rev-parse", "-q", "--verify", f"{commit}^", check=False)
-    )
-
-
 def rounds(jobs: list[Json]) -> dict[str, list[Json]]:
     """Jobs grouped by the quest head they ran against: a round. A fails-without job counts with the
     head its mutant was cut from (its parent), else with the round submitted just before it, else
@@ -105,7 +100,7 @@ def rounds(jobs: list[Json]) -> dict[str, list[Json]]:
             last = spec.get("commit") or "unversioned"
             continue
         commit = spec.get("commit") or ""
-        up = parent(spec["repo"], commit) if commit and spec.get("repo") and commit not in out else commit
+        up = parent_of(Path(spec["repo"]), commit) if commit and spec.get("repo") and commit not in out else commit
         out.setdefault(up if up in out else last or up or commit, []).append(j)
     return out
 
