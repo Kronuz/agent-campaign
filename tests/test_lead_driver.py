@@ -55,7 +55,7 @@ class LeadDriver(CampaignCase):
 
     def journal(self, pid: str, state: str, ago: float = 0) -> None:
         """Sets PID's journal State, as written AGO seconds before now."""
-        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"
+        path = self.record_path(self.wt(pid), f".campaign/demo/journal/{pid}.md")
         path.write_text(re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M))
         if ago:
             os.utime(path, (time.time() - ago,) * 2)
@@ -217,7 +217,7 @@ class LeadDriver(CampaignCase):
         self.env["CAMPAIGN_IDLE"] = "0"  # no contributor at work anywhere
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         self.started("oncl", files="oncl.py", check="unit=true")
@@ -250,7 +250,7 @@ class LeadDriver(CampaignCase):
         self.env["CAMPAIGN_IDLE"] = "0"
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "queued", "conclusion": ""}]\'\n')
@@ -356,7 +356,7 @@ class LeadDriver(CampaignCase):
         self.env.update(CAMPAIGN_IDLE="0", CAMPAIGN_CI_SECONDS="120")
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-q", "-am", "require CI")
         asked, gh = self.root / "gh-calls", self.root / "bin" / "gh"
         queued = '[{"name": "build", "status": "queued", "conclusion": ""}]'
@@ -384,7 +384,7 @@ class LeadDriver(CampaignCase):
         self.env["CAMPAIGN_CI_SECONDS"] = "120"
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-q", "-am", "require CI")
         r = self.root
         (r / "gh-answer").write_text(answer + "\n")

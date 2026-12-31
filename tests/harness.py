@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import importlib.util
 import itertools
 import json
@@ -282,32 +281,18 @@ class CampaignCase(unittest.TestCase):
         shutil.rmtree(self.root)
 
     def apart(self) -> None:
-        """Moves the records to ../app-campaign with `campaign migrate`. `.campaign` in the code's main checkout
-        and in each quest's worktree is then a link to the records' checkout, so a test's paths read the same."""
+        """Moves the records to ../app-campaign with `campaign migrate`, as a real campaign's are: no code
+        checkout holds a `.campaign`, and a test names a record through `records`, `journal_of` or `records_of`."""
         self.ok(self.home, "migrate")
         self.records = self.root / "app-campaign"
         origin = self.root / "app-campaign.git"  # a moved campaign's records home has its own origin
         self.git(self.root, "init", "-q", "--bare", "-b", "main", str(origin))
         self.git(self.records, "remote", "add", "origin", str(origin))
         self.git(self.records, "push", "-q", "origin", "main")
-        exclude = (
-            Path(self.git(self.home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
-        )
-        exclude.parent.mkdir(exist_ok=True)
-        with exclude.open("a") as f:
-            f.write("/.campaign\n")
-        self.link(self.home, self.records)
-
-    def link(self, checkout: Path, records: Path) -> None:
-        if (checkout / ".campaign").is_dir() and not (checkout / ".campaign").is_symlink():
-            shutil.rmtree(checkout / ".campaign")
-        if not (checkout / ".campaign").exists():
-            (checkout / ".campaign").symlink_to(records / ".campaign")
 
     def records_git(self, home: Path) -> Path:
         """The git directory holding the machine files (mail, locks, caches) of HOME's campaign: its records'."""
-        link = home / ".campaign"
-        return (link.resolve().parent if link.is_symlink() else home) / ".git"
+        return (self.records if home == self.home else home) / ".git"
 
     def records_origin(self, url: Path) -> None:
         """Points the records' origin at URL: the home's, or apart the records home's (it has one already)."""
@@ -323,34 +308,18 @@ class CampaignCase(unittest.TestCase):
         return wt / ".campaign" / campaign / "journal" / f"{pid}.md"
 
     def records_of(self, repo: Path, rel: str) -> Path:
-        """The checkout that holds REL: through a `.campaign` link, the records' (apart), else REPO."""
-        top = repo / rel.split("/", 1)[0]
-        return top.resolve().parent if top.is_symlink() else repo
+        """The checkout that holds the record REL of REPO, the code's main checkout or a quest's worktree: apart,
+        the records' main checkout or the quest's journal worktree; else REPO."""
+        if not APART or rel.split("/", 1)[0] != ".campaign":
+            return repo
+        if repo == self.home:
+            return self.records
+        jwt = self.root / "app-campaign-wt" / repo.parent.name / repo.name
+        return jwt if repo.parent.parent == self.root / "app-wt" and jwt.is_dir() else repo
 
-    def records_too(self, repo: Path, args: tuple[str, ...]) -> tuple[str, ...]:
-        """Apart, a test's `git add|rm|commit` in a code checkout acts on the records' checkout for the record
-        paths it names (or, for commit, the records it changed); returns what is left for REPO, () for nothing."""
-        records = (repo / ".campaign").resolve().parent
-        run = functools.partial(subprocess.run, capture_output=True, text=True, env=self.env)
-        if args[0] != "commit":
-            inside = {a: Path(repo, a).resolve() for a in args[1:] if not a.startswith("-")}  # a path, or through it
-            held = [str(t.relative_to(records)) for a, t in inside.items() if t.is_relative_to(records)]
-            if args[0] == "add" and {".", "-A", "--all"} & set(args[1:]):  # every change: the records' too
-                self.assertEqual(run(["git", "-C", str(records), "add", "-A", ".campaign"]).returncode, 0, args)
-            if held:
-                flags = [a for a in args[1:] if a.startswith("-")]
-                self.assertEqual(run(["git", "-C", str(records), args[0], *flags, *held]).returncode, 0, args)
-            rest = [a for a in args[1:] if a not in inside or not inside[a].is_relative_to(records)]
-            if not held:
-                return args
-            return (args[0], *rest) if [a for a in rest if not a.startswith("-")] else ()
-        every = any(a.startswith("-") and not a.startswith("--") and "a" in a for a in args[1:])
-        dirty = ["HEAD"] if every else ["--cached"]  # what the commit would take: tracked changes with -a
-        if run(["git", "-C", str(records), "diff", "--quiet", *dirty]).returncode:
-            run(["git", "-C", str(records), *args])
-            if not run(["git", "-C", str(repo), "diff", "--quiet", *dirty]).returncode:
-                return ()
-        return args
+    def record_path(self, repo: Path, rel: str) -> Path:
+        """The path of the record REL of REPO, in the checkout that holds it (`records_of`)."""
+        return self.records_of(repo, rel) / rel
 
     # -- repositories
 
@@ -366,10 +335,6 @@ class CampaignCase(unittest.TestCase):
         return path
 
     def git(self, repo: Path, *args: str) -> str:
-        if APART and args[:1] in (("add",), ("rm",), ("commit",)) and (repo / ".campaign").is_symlink():
-            args = self.records_too(repo, args)
-            if not args:
-                return ""
         p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=self.env)
         if p.returncode != 0:
             raise AssertionError(f"git {' '.join(args)}: {p.stderr}")
@@ -379,8 +344,9 @@ class CampaignCase(unittest.TestCase):
         """Commits FILES. AFTER, a job's `submitted`: the commit is dated a whole second past it (at
         least now), as the tool compares commit times with submissions in whole seconds (`ran_at`)."""
         for rel, text in files.items():
-            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-            (repo / rel).write_text(text)
+            path = self.records_of(repo, rel) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
         held = [rel for rel in files if self.records_of(repo, rel) != repo]
         code = [rel for rel in files if rel not in held]
         env = self.env
@@ -431,11 +397,6 @@ class CampaignCase(unittest.TestCase):
         if args and args[0] == "new" and p.returncode == 0 and not self.keep_criteria:
             for where in {Path(cwd), self.records}:  # the records home, when a test moved them itself
                 self.no_criteria(where, args[1])
-        if APART and args[:1] == ("start",) and p.returncode == 0:  # the quest's records through a link too
-            for jwt in (self.root / "app-campaign-wt" / "demo").glob("*"):
-                wt = self.wt(jwt.name)
-                if wt.is_dir():
-                    self.link(wt, jwt)
         return Result(p)
 
     def ok(self, cwd: Path, *args: str, timeout: float = 120) -> Result:
@@ -451,7 +412,7 @@ class CampaignCase(unittest.TestCase):
         return r
 
     def state(self) -> dict[str, Any]:
-        data: dict[str, Any] = json.loads((self.home / ".campaign/demo/state.json").read_text())
+        data: dict[str, Any] = json.loads((self.records / ".campaign/demo/state.json").read_text())
         return data
 
     def quest(self, pid: str) -> dict[str, Any]:
@@ -501,7 +462,7 @@ class CampaignCase(unittest.TestCase):
         """Commits State `ready for review` in the quest's journal: the round's end, where verify runs slow checks.
         Returns the quest branch's head, where its CI runs (apart, the journal commits beside it)."""
         rel = f".campaign/demo/journal/{pid}.md"
-        text = re.sub(r"^State:.*\n", "", (wt / rel).read_text(), flags=re.M)
+        text = re.sub(r"^State:.*\n", "", self.record_path(wt, rel).read_text(), flags=re.M)
         self.commit(wt, {rel: f"State: ready for review\n{text}"})
         return self.git(wt, "rev-parse", "HEAD")
 
@@ -552,8 +513,9 @@ class CampaignCase(unittest.TestCase):
     def no_criteria(self, home: Path, pid: str) -> None:
         """Clears the template's criteria from a new quest file, as a lead filling it in would:
         most tests prove only their checks, and the criteria a landing needs have their own tests."""
-        for found in home.glob(f".campaign/*/quests/{pid}.md"):
-            brief = found.resolve()  # apart, through the link into the records' checkout
+        homes = dict.fromkeys((home, self.records if home == self.home else home))  # the records' home too
+        for found in [f for h in homes for f in h.glob(f".campaign/*/quests/{pid}.md")]:
+            brief = found
             text = brief.read_text()
             start = text.index("## Acceptance criteria")
             end = text.index("\n## ", start + 1)

@@ -11,7 +11,7 @@ class GateReuse(CampaignCase):
     def ci_green(self) -> None:
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')

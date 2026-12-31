@@ -38,7 +38,7 @@ from .jobs import quest_jobs
 from .journals import journal_text, state_of
 from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
-from .repo import ancestor, code_tree, frozen, has_ref, rev, same_repo
+from .repo import ancestor, code_tree, frozen, has_ref, rev
 from .reviews import (
     RULING_WAITS,
     converge_item,
@@ -100,7 +100,7 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
         if not ready(state):
             break
         since, setter = at, commit
-    mine = same_repo(repo, c.home)
+    mine = c.in_home(repo)
 
     def after(j: Json) -> bool:
         commit = j["spec"].get("commit") or ""

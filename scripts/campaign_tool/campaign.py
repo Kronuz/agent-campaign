@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import functools
 import json
 import os
@@ -39,7 +38,19 @@ from .evidence import JOB_ID
 from .jobs import all_jobs, quest_jobs
 from .journals import decisions, journal_place, journal_text, milestone_groups, state_of
 from .mail import inbox, recorded_lead, settle_mail
-from .repo import ancestor, code_tree, common_dir, frozen, has_ref, main_branch, on_commits, rev, toplevel
+from .repo import (
+    ancestor,
+    code_tree,
+    common_dir,
+    frozen,
+    has_ref,
+    locked,
+    main_branch,
+    on_commits,
+    rev,
+    same_repo,
+    toplevel,
+)
 from .state import (
     branches,
     clashes,
@@ -53,6 +64,7 @@ from .state import (
     select,
     unstarted_waits,
     validate,
+    write_pointer,
 )
 
 
@@ -101,10 +113,21 @@ class Campaign:
         """The default repository: `new`'s --repo, and the one the unsuffixed suite and pin_check name."""
         return resolved(self.home / (self.state.get("code") or "."))
 
+    def in_home(self, repo: Path) -> bool:
+        """Whether REPO is the records' repository: a quest's code there carries its journal on its branch."""
+        return same_repo(repo, self.home)
+
+    def point(self, there: bool = True) -> None:
+        """Names this home (or, not THERE, drops it) in the code repository's common git directory, where
+        `locate` reads it from the code's checkouts."""
+        shared = common_dir(self.code())
+        if shared and not self.in_home(self.code()):
+            write_pointer(Path(shared), self.name, self.home if there else None)
+
     def lead_places(self) -> list[Path]:
-        """Where the lead works, resolved: the home, and the code's main checkout once `campaign
-        migrate` moved the records off it (both write)."""
-        return [p.resolve() for p in (self.home, *([self.code()] if self.state.get("migrated") else []))]
+        """Where the lead works, resolved: the home, and the code's main checkout when the records are
+        apart from it (both write)."""
+        return list(dict.fromkeys(p.resolve() for p in (self.home, self.code())))
 
     def lead_place(self, path: Path) -> bool:
         """Whether PATH is in one of the lead's places."""
@@ -125,6 +148,7 @@ class Campaign:
         for f in closed:
             f.unlink(missing_ok=True)
         register(self.state["campaign"], self.home)
+        self.point()
         sidebar(self)
         if os.environ.get("CAMPAIGN_NO_COMMIT") == "1":
             return
@@ -665,9 +689,7 @@ def writing() -> Generator[Campaign, None, None]:
     branch = git(home, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     if branch != main_branch(home):
         die(f"{home} is on {branch or 'a detached HEAD'}, not {main_branch(home)}")
-    lock = Path(git(home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "campaign.lock"
-    with open(lock, "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+    with locked(home):
         c = Campaign(home, os.environ.get("CAMPAIGN") or pinned)
         recover_landing(c)
         if c.migrated:

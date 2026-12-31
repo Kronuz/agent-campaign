@@ -24,7 +24,7 @@ from .jobs import all_jobs, attempt_dir, job_summary, load_job, resolve_job
 from .journals import journal_state
 from .leads import watch_leads
 from .mail import fetch_peers, inbox, mailbox, peers, push_outbox
-from .repo import common_dir, frozen, has_ref, rev, same_repo
+from .repo import common_dir, frozen, has_ref, rev
 from .runner import ensure_worker, reap, worker_log
 from .state import branches
 from .title import keep_title
@@ -38,7 +38,7 @@ def branch_heads(c: Campaign) -> dict[tuple[str, str], str]:
     for pid, p in c.quests.items():
         if p["status"] in FLIGHT:
             repo = c.repo(p)
-            where = [repo] if same_repo(repo, c.home) else [repo, c.home]
+            where = [repo] if c.in_home(repo) else [repo, c.home]
             for name, branch, _, _ in branches(c, pid):
                 found = [rev(r, branch) for r in where if has_ref(r, branch)]
                 if found:

@@ -258,6 +258,25 @@ def read_json_shared(path: Path) -> Json | None:
     return data
 
 
+def registry() -> Path:
+    """The machine's campaigns: one file per name holding its home, beside the job queue."""
+    return jobs_dir().parent / "campaigns"
+
+
+def campaign_dir(ident: str) -> Path:
+    """The directory of the campaign that jobs, tags and waits name IDENT: IDENT itself, or for a
+    campaign whose records moved (its state.json keeps IDENT as `ident`), where the registry has it."""
+    where = Path(ident)
+    if (where / "state.json").exists():
+        return where
+    for entry in sorted(registry().glob("*")) if registry().is_dir() else []:
+        with contextlib.suppress(OSError, CampaignError):
+            there = Path(entry.read_text().strip()) / META / entry.name
+            if ((read_json_shared(there / "state.json") if there.is_dir() else None) or {}).get("ident") == ident:
+                return there
+    return where
+
+
 def csv(value: str | None) -> list[str]:
     return [x.strip() for x in (value or "").split(",") if x.strip()]
 

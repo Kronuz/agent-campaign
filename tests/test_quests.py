@@ -33,7 +33,7 @@ class Quests(CampaignCase):
         self.assertIsNone(waiting.poll())  # nothing has happened yet
         journal = ".campaign/demo/journal/fix.md"
         state = "State: working: the publication code\n"  # no to-do item: the move alone wakes the wait
-        self.commit(wt, {journal: state + (wt / journal).read_text().split("\n", 3)[-1]})
+        self.commit(wt, {journal: state + self.record_path(wt, journal).read_text().split("\n", 3)[-1]})
         out, _ = waiting.communicate(timeout=30)
         self.assertEqual(waiting.returncode, 0)
         self.assertIn("fix: quest/demo/fix moved to", out)
@@ -227,9 +227,9 @@ class Quests(CampaignCase):
         p = self.quest("fix")
         self.assertEqual(p["status"], "active")
         self.assertEqual(p["branch"], "quest/demo/fix")
-        self.assertTrue((wt / ".campaign/demo/journal/fix.md").exists())
+        self.assertTrue((self.record_path(wt, ".campaign/demo/journal/fix.md")).exists())
         self.assertEqual(self.git(self.home, "merge-base", "main", "quest/demo/fix"), p["base"])
-        self.assertTrue((self.home / ".campaign/demo/quests/fix.md").exists())
+        self.assertTrue((self.records / ".campaign/demo/quests/fix.md").exists())
 
     def test_needs_block_start_and_after_blocks_landing(self) -> None:
         self.ok(self.home, "new", "lib", "--title", "lib", "--risk", "low", "--files", "lib/**")
@@ -324,7 +324,7 @@ class Ownership(CampaignCase):
         self.assertIn(f"  launchable now: root, leaf\n{heads}{idle}  held by file sets: one holds clash\n", out)
         self.submit(self.home, "--quest", "one", "--", "true")  # queued: the worker is down
         self.assertNotIn("without the lead: one", self.ok(self.home, "status").out)
-        journal = self.wt("one") / ".campaign/demo/journal/one.md"
+        journal = self.record_path(self.wt("one"), ".campaign/demo/journal/one.md")
         journal.write_text(journal.read_text().replace("State:", "State: blocked on lead: launch task T2;", 1))
         self.assertIn(idle, self.ok(self.home, "status").out, "a journal waiting on the lead shows, jobs or not")
         self.assertIn("  hunt list: 0 open (.campaign/demo/hunt.md)\n", out)  # init wrote it
@@ -334,7 +334,7 @@ class Ownership(CampaignCase):
         self.assertIn("clash planned low\n  - files may overlap one: start once it lands, or narrow files\n", brief)
         self.assertIn("root planned low\n  ready to start: `campaign start root`\n", brief)
         self.fails(self.home, "start", "clash", match="overlap one")  # the same rule start enforces
-        hunt = self.home / ".campaign/demo/hunt.md"
+        hunt = self.records / ".campaign/demo/hunt.md"
         rows = "| slow merge | job J1 row 3 | lib/merge.py | . | open |\n| x | y | z | . | closed: fixed |\n"
         hunt.write_text(hunt.read_text() + rows)
         self.assertIn("  hunt list: 1 open", self.ok(self.home, "status").out)
@@ -344,7 +344,7 @@ class Ownership(CampaignCase):
         self.ok(self.home, "new", "base", "--title", "t", "--risk", "low", "--files", "base.py")
         top = self.started("top", files="top.py", after="base")
         idle = "nothing moves without the lead: top"
-        journal = top / ".campaign/demo/journal/top.md"
+        journal = self.record_path(top, ".campaign/demo/journal/top.md")
         journal.write_text(journal.read_text().replace("State:", "State: waiting on jobs J1 J2;", 1))
         self.assertIn(idle, self.ok(self.home, "status").out, "its jobs ended: the work is the lead's to move")
         journal.write_text(journal.read_text().replace("State:", "State: ready to land;", 1))
@@ -367,10 +367,10 @@ class Ownership(CampaignCase):
         self.ok(self.home, "start", "core")
 
     def test_a_landing_marks_its_hunt_row_done(self) -> None:
-        hunt = self.home / ".campaign/demo/hunt.md"
+        hunt = self.records / ".campaign/demo/hunt.md"
         rows = "| Slow lib loads | job 1 | lib/** | . | open |\n| Slow lib saves | job 2 | lib/** | . | open |\n"
         hunt.write_text(hunt.read_text() + rows)
-        self.git(self.home, "commit", "-qam", "hunt rows")
+        self.git(self.records, "commit", "-qam", "hunt rows")
         wt = self.started("lib", files="lib/**", check="unit=true")
         self.fails(self.home, "set", "lib", "hunt=Slow lib", match="starts 2 open rows")
         self.ok(self.home, "set", "lib", "hunt=Slow lib loads")
@@ -452,7 +452,7 @@ class Ownership(CampaignCase):
         state = self.state()
         state["quests"]["words"].update(status="blocked", reason="needs seg (D43)")
         state["quests"]["book"].update(status="blocked", reason="owner: later, after seg")
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-qam", "old blocks")
         self.assertIn("words planned", self.ok(self.home, "brief").out)
         self.ok(self.home, "set", "seg", "title=segmenter")

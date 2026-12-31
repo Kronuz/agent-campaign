@@ -16,9 +16,9 @@ PROBE = "grep -q 2 b/util.py"
 
 class LandingPriority(CampaignCase):
     def criteria(self, pid: str, text: str) -> None:
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", text))
-        self.git(self.home, "commit", "-qam", f"{pid} criteria")
+        self.git(self.records, "commit", "-qam", f"{pid} criteria")
 
     def priority(self, jid: str) -> int:
         return int(self.spec(jid)["priority"])

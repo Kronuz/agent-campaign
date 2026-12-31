@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from .core import Json, git, section, shared, table_cells
 from .repo import ancestor, changed, file_at, has_ref, lead_file, main_branch, merge_base, names_at, rev
-from .state import branches, worktree_path
+from .state import branches, worktree_path, write_pointer
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -47,7 +47,7 @@ def journal_worktree(c: Campaign, name: str, branch: str) -> Path:
     git(jwt, "sparse-checkout", "set", "--no-cone", f"/{c.meta}/")
     git(jwt, "checkout", "-q")
     gitdir = Path(git(jwt, "rev-parse", "--path-format=absolute", "--git-dir"))
-    (gitdir / "campaign-home").write_text(f"{c.home}\n{c.name}\n")
+    write_pointer(gitdir, c.name, c.home)
     return jwt
 
 

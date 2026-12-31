@@ -60,7 +60,7 @@ class LeadBroadcasts(CampaignCase):
         self.commit(self.clone, {"SKILL.md": subject + "\n"}, subject + (f"\n\n{body}" if body else ""))
         self.git(self.clone, "push", "-q", "origin", "main")  # moves the clone's origin/main: landed
         home, name, quest = by or (self.home, "demo", "tool")
-        path = home / ".campaign" / name / "state.json"
+        path = (self.records if home == self.home else home) / ".campaign" / name / "state.json"
         state = json.loads(path.read_text())
         state["quests"][quest]["landed"].append({"commit": self.git(self.clone, "rev-parse", "HEAD"), "final": False})
         path.write_text(json.dumps(state))

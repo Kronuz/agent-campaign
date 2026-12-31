@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -244,6 +245,14 @@ def common_dir(p: Path) -> str:
     if str(p) not in _common:
         _common[str(p)] = git(p, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
     return _common[str(p)]
+
+
+@contextlib.contextmanager
+def locked(repo: Path) -> Generator[None, None, None]:
+    """Holds REPO's campaign lock: one writer of the records in it at a time."""
+    with open(Path(common_dir(repo)) / "campaign.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def same_repo(a: Path, b: Path) -> bool:

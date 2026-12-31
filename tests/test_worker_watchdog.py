@@ -357,7 +357,7 @@ class WorkerWatchdog(CampaignCase):
         self.env.update(CAMPAIGN_IDLE="0", CAMPAIGN_TODO_TICK="0")
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.parent.mkdir(exist_ok=True)
@@ -366,7 +366,7 @@ class WorkerWatchdog(CampaignCase):
         gh.chmod(0o755)
         wt = self.started("oncl", files="oncl.py")
         self.commit(wt, {"oncl.py": "done\n"})
-        journal = wt / ".campaign/demo/journal/oncl.md"
+        journal = self.record_path(wt, ".campaign/demo/journal/oncl.md")
         journal.write_text(re.sub(r"^State:.*$", "State: waiting on CI", journal.read_text(), count=1, flags=re.M))
 
     def test_a_tick_whose_work_outlasts_the_wait_tick_is_not_cut(self) -> None:

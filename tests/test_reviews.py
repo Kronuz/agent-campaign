@@ -168,10 +168,10 @@ class ReviewBinding(CampaignCase):
     def test_a_review_edited_after_acceptance_voids_it(self) -> None:
         self.feature()
         self.review("feat", "correctness", "APPROVE")
-        review = self.home / ".campaign/demo/reviews/feat-correctness.md"
+        review = self.records / ".campaign/demo/reviews/feat-correctness.md"
         review.write_text(review.read_text() + "\nThe lead's disposition: fine.\n")
         self.ok(self.home, "accept", "feat", "correctness")  # commits the review with its acceptance
-        self.assertEqual(self.git(self.home, "status", "--porcelain", "--", str(review)), "")
+        self.assertEqual(self.git(self.records, "status", "--porcelain", "--", str(review)), "")
         accepted = self.quest("feat")["accepted"]["correctness"]["review"]
         self.assertEqual(accepted, self.git(self.records, "rev-parse", f"HEAD:{review.relative_to(self.home)}"))
         review.write_text(
@@ -184,12 +184,12 @@ class ReviewBinding(CampaignCase):
     def test_an_acceptance_without_review_content_reads_as_void(self) -> None:
         self.feature()
         self.review("feat", "correctness", "CHANGES", findings=(("C1", "yes", "gap"),))
-        state = self.home / ".campaign/demo/state.json"
+        state = self.records / ".campaign/demo/state.json"
         data = json.loads(state.read_text())
         head = self.git(self.home, "rev-parse", "quest/demo/feat")
         data["quests"]["feat"]["accepted"] = {"correctness": {"by": "review", "commit": head, "at": "2026-11-06"}}
         state.write_text(json.dumps(data, indent=2))
-        self.git(self.home, "commit", "-q", "-am", "an earlier tool's acceptance")
+        self.git(self.records, "commit", "-q", "-am", "an earlier tool's acceptance")
         (view,) = json.loads(self.ok(self.home, "status", "feat", "--json").out)["quests"]
         for out in (view["reviews"]["correctness"], self.ok(self.home, "map").out):
             self.assertIn("so it is void: accept again", out)
@@ -199,7 +199,7 @@ class ReviewBinding(CampaignCase):
         """A review rewritten while `accept` runs is not accepted under the verdict read before it."""
         self.feature()
         self.review("feat", "correctness", "APPROVE")
-        path = self.home / ".campaign/demo/reviews/feat-correctness.md"
+        path = self.records / ".campaign/demo/reviews/feat-correctness.md"
         campaign = campaign_module()
         parse = campaign.read_review
 
@@ -247,7 +247,7 @@ class ReviewBinding(CampaignCase):
     def test_an_appended_recheck_is_the_verdict(self) -> None:
         self.feature()
         reviewed = self.review("feat", "correctness", "CHANGES", findings=(("C1", "yes", "defect"),))
-        path = self.home / ".campaign/demo/reviews/feat-correctness.md"
+        path = self.records / ".campaign/demo/reviews/feat-correctness.md"
         path.write_text(path.read_text() + f"\n## Re-check\n\nCommit: {reviewed}\nVerdict: APPROVE\n\nC1: closed.\n")
         self.ok(self.home, "accept", "feat", "correctness")
         self.assertEqual(self.quest("feat")["accepted"]["correctness"]["reviewed"], reviewed)
@@ -346,11 +346,11 @@ class RiskPolicy(CampaignCase):
         )
         self.started("z", files="app.py", risk="high", check="unit=true")
         self.fails(self.home, "set", "z", "lenses=design", "--weaken", "why", match="needs a code review")
-        state = self.home / ".campaign/demo/state.json"
+        state = self.records / ".campaign/demo/state.json"
         data = json.loads(state.read_text())
         data["quests"]["z"]["lenses"] = []  # a hand edit
         state.write_text(json.dumps(data))
-        self.git(self.home, "commit", "-qam", "hand edit")
+        self.git(self.records, "commit", "-qam", "hand edit")
         self.commit(self.wt("z"), {"app.py": "print(2)\n"})
         self.verified("z")
         self.fails(self.home, "land", "z", match="needs a code review")
@@ -399,9 +399,9 @@ class DeferredFindings(CampaignCase):
         self.review("feat", "correctness", "CHANGES", findings=(("S1", "yes", "gap"), ("S2", "yes", "gap")))
 
     def decide(self, *rows: str) -> None:
-        plan = self.home / self.PLAN
+        plan = self.records / self.PLAN
         plan.write_text(plan.read_text() + "".join(f"{r}\n" for r in rows))
-        self.git(self.home, "commit", "-qam", "decisions")
+        self.git(self.records, "commit", "-qam", "decisions")
 
     def test_a_deferred_finding_is_accepted_with_its_decision_and_carrier(self) -> None:
         self.decide("| D1 | 2026-11-25 | S1 moves to quest later | owner | it is its work |")
@@ -452,13 +452,13 @@ class DeferredFindings(CampaignCase):
         )
 
     def test_rounds_out_of_order_are_refused_naming_the_form(self) -> None:
-        review = self.home / ".campaign/demo/reviews/feat-correctness.md"
+        review = self.records / ".campaign/demo/reviews/feat-correctness.md"
         head = self.git(self.wt("feat"), "rev-parse", "HEAD")
         table = "| ID | Blocking | Kind |\n|---|---|---|\n"
         round3 = f"# Round 3\n\nCommit: {head}\nVerdict: CHANGES\n\n## Findings\n\n{table}| S3 | yes | gap |\n\n"
         round2 = f"# Round 2\n\nCommit: {head}\nVerdict: APPROVE\n\n## Findings\n\n{table}"
         review.write_text(round3 + round2)
-        self.git(self.home, "commit", "-qam", "rounds out of order")
+        self.git(self.records, "commit", "-qam", "rounds out of order")
         self.fails(self.home, "accept", "feat", "correctness", match="`## Round N` headings must ascend")
 
 
@@ -525,9 +525,9 @@ class ReviewAfterEvidence(CampaignCase):
         """Quest `feat` (correctness, criterion A1) at its round's end: State ready for review at its
         code, its check passed. Its gate.py waits for the file `go`."""
         wt = self.started("feat", files="app.py,gate.py", risk="normal", lenses="correctness")
-        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief = self.records / ".campaign/demo/quests/feat.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.go = self.root / "go"
         gate = f"import os, time\nfor _ in range(600):\n    if os.path.exists({str(self.go)!r}):\n        break\n    time.sleep(0.1)\n"
         self.commit(wt, {"app.py": "print('feature')\n", "gate.py": gate})
@@ -546,7 +546,7 @@ class ReviewAfterEvidence(CampaignCase):
                 f"| {f} | {b} | {k} | {i} | finding | probe | fix | {c} | |\n" for f, b, k, i, c in findings
             )
             text += f"\nCommit: {commit}\nVerdict: {said}\n\n## Findings\n\n{table}\n## Not run\n\n{not_run}\n"
-        folder = self.home / ".campaign/demo/reviews"
+        folder = self.records / ".campaign/demo/reviews"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "feat-correctness.md").write_text(text)
         self.git(self.home, "add", ".campaign/demo/reviews")
@@ -576,7 +576,7 @@ class ReviewAfterEvidence(CampaignCase):
     def test_the_idle_slots_advice_neither_mails_nor_wakes_the_lead(self) -> None:
         self.feature()
         jid = self.submit(self.wt("feat"), "--quest", "feat", "--", "python3 gate.py")  # the review waits on it
-        hunt = self.home / ".campaign/demo/hunt.md"
+        hunt = self.records / ".campaign/demo/hunt.md"
         hunt.write_text(hunt.read_text() + "| slow merge | job J1 row 3 | lib/merge.py | . | open |\n")
         self.git(self.home, "commit", "-qam", "hunt row")
         deadline = time.monotonic() + 60  # a queued job holds the advice back: wait until it runs

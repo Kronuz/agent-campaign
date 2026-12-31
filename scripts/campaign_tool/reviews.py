@@ -61,7 +61,6 @@ from .repo import (
     merge_base,
     on_commits,
     rev,
-    same_repo,
 )
 from .reuse import doc_path, job_at, job_with_key
 from .state import criteria_hash, dead_end, lens_floor, outside
@@ -786,7 +785,7 @@ def landing_gap_kinds(
     owned = [x for x in paths if lead_file(x)]
     if owned:
         gaps.append(Gap("files", f"{p['branch']} edits the lead's files: {', '.join(owned)}"))
-    apart = not same_repo(repo, c.home)
+    apart = not c.in_home(repo)
     if apart:
         meta = [x for x in paths if is_meta(x)]
         if meta:

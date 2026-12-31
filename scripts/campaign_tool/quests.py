@@ -83,6 +83,7 @@ from .state import (
     starved,
     weakening,
     worktree_path,
+    write_pointer,
     writes,
 )
 
@@ -138,6 +139,8 @@ def cmd_config(a: argparse.Namespace) -> int:
                 elif key == "peers" and sep and all(re.fullmatch(r"[\w.-]+=\S+", x) for x in csv(value)):
                     c.state["peers"] = csv(value)
                 elif key in ("outbox", "suite", "pin_check", "code") and sep:
+                    if key == "code":
+                        c.point(False)  # the repository it named no longer finds this home; `save` names the new one
                     c.state[key] = value
                 elif key.startswith("suite.") and NAME_RE.fullmatch(key[6:]) and sep:
                     c.state.setdefault("suites", {})[key[6:]] = value
@@ -596,7 +599,7 @@ def cmd_start(a: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
         wt = worktree_path(repo, c.name, name)
-        apart = not same_repo(repo, c.home)  # a quest in another repository keeps its journal in the home
+        apart = not c.in_home(repo)  # a quest in another repository keeps its journal in the home
         for path, home in [(wt, repo), *([(worktree_path(c.home, c.name, name), c.home)] if apart else [])]:
             if path.exists():
                 if why := half_made(home, path, branch):
@@ -608,7 +611,7 @@ def cmd_start(a: argparse.Namespace) -> int:
         else:
             git(repo, "worktree", "add", "-q", "-b", branch, str(wt), base)
         gitdir = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir"))
-        (gitdir / "campaign-home").write_text(f"{c.home}\n{c.name}\n")
+        write_pointer(gitdir, c.name, c.home)
         jwt = journal_worktree(c, name, branch) if apart else wt
         work = Path(c.meta) / "journal" / f"{name}.md"
         if not (jwt / work).exists():

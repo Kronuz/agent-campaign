@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 from harness import CampaignCase
 
@@ -104,6 +105,11 @@ class Migrate(CampaignCase):
         self.records.mkdir()
         self.fails(self.home, "migrate", match="holds no copy of")
         self.records.rmdir()
+        loose = self.home / META / "reviews" / "fix-design.md"  # a record main does not track would stay behind
+        loose.parent.mkdir(exist_ok=True)
+        loose.write_text("review\n")
+        self.fails(self.home, "migrate", match="untracked records: .campaign/demo/reviews/fix-design.md")
+        loose.unlink()
         wt = self.started("fix")
         (wt / META / "journal" / "fix.md").write_text("State: working\n")
         self.fails(self.home, "migrate", match="fix's journal has uncommitted changes")
@@ -154,6 +160,89 @@ class Migrate(CampaignCase):
         self.assertEqual(
             json.loads((self.records / META / "state.json").read_text())["quests"]["fix"]["status"], "landed"
         )
+
+    def marker(self) -> dict[str, Any]:
+        return json.loads((self.records / META / "state.json").read_text())["migrated"]
+
+    def shape(self) -> list[str]:
+        """Each repository's main, worktrees and branches."""
+        asks = (("rev-parse", "main"), ("worktree", "list"), ("branch", "--list"))
+        return [self.git(repo, *ask) for repo in (self.home, self.records) for ask in asks]
+
+    def test_messages_and_machine_files_move_with_the_records(self) -> None:
+        wt = self.started("fix")
+        self.ok(self.root, "message", "demo:", "the runner moved", "--from", "owner")
+        self.ok(self.home, "message", "fix", "cache the parse", "--from", "owner")
+        ident, old, new = str(self.home / META), self.home / ".git", self.records / ".git"
+        (old / "campaign-mail" / "demo" / "imported.json").write_text(json.dumps({"uids": ["far:msg-1"]}))
+        ledgers = ("campaign-todo-mail.json", "campaign-seen.json")
+        for ledger in ledgers:  # this campaign's entry, and another's that stays
+            (old / ledger).write_text(json.dumps({ident: {"todo": {}}, "/elsewhere/.campaign/x": {}}))
+        self.ok(self.home, "migrate")
+        for ledger in ledgers:
+            self.assertEqual(json.loads((new / ledger).read_text()), {ident: {"todo": {}}}, ledger)
+            self.assertEqual(json.loads((old / ledger).read_text()), {"/elsewhere/.campaign/x": {}}, ledger)
+        self.assertFalse((old / "campaign-mail" / "demo").exists())
+        imported = json.loads((new / "campaign-mail" / "demo" / "imported.json").read_text())
+        self.assertEqual(imported, {"uids": ["far:msg-1"]})  # no peer's message is imported again
+        self.assertIn("the runner moved", self.ok(self.records, "brief").out)
+        self.assertIn("cache the parse", self.ok(wt, "brief").out)
+        self.ok(self.home, "migrate", "--undo")
+        self.assertFalse((new / "campaign-mail" / "demo").exists())
+        self.assertEqual(len(list((old / "campaign-mail" / "demo").rglob("msg-*.json"))), 2)
+        self.assertIn(ident, json.loads((old / "campaign-seen.json").read_text()))
+        self.assertIn("the runner moved", self.ok(self.home, "brief").out)
+
+    def test_a_rerun_recreates_no_cleaned_up_journal(self) -> None:
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.marker()["moving"], [])  # each in-flight mark went as its quest moved
+        self.assertEqual([*self.marker()["flying"]], ["fix"])  # what --undo puts back
+        jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        self.git(self.records, "worktree", "remove", "--force", str(jwt))  # as its landing cleans up
+        self.git(self.records, "branch", "-q", "-D", "quest/demo/fix")
+        before = self.shape()
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(self.shape(), before)
+        self.assertFalse(jwt.exists())
+
+    def test_a_quest_gone_since_the_switch_is_not_recreated(self) -> None:
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.assertEqual(self.marker()["moving"], ["fix"])
+        jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        self.git(self.records, "worktree", "remove", "--force", str(jwt))
+        self.git(self.records, "branch", "-q", "-D", "quest/demo/fix")
+        self.git(self.home, "worktree", "remove", "--force", str(wt))  # the quest ended before the rerun
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertFalse(jwt.exists())
+        self.assertEqual(self.git(self.records, "branch", "--list", "quest/demo/fix"), "")
+        self.assertEqual(self.marker()["moving"], [])
+        self.assertFalse((self.home / META).exists())
+
+    def test_a_resume_refuses_a_checkout_that_changed(self) -> None:
+        self.history()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.git(self.home, "checkout", "-q", "-b", "side")
+        heads = [self.git(self.home, "rev-parse", ref) for ref in ("main", "side")]
+        self.fails(self.home, "migrate", match="is on side, not main")
+        self.assertEqual([self.git(self.home, "rev-parse", ref) for ref in ("main", "side")], heads)
+        self.git(self.home, "checkout", "-q", "main")
+        loose = self.home / META / "reviews" / "done-design.md"
+        loose.parent.mkdir(exist_ok=True)
+        loose.write_text("review\n")
+        self.fails(self.home, "migrate", match="untracked records: .campaign/demo/reviews/done-design.md")
+        self.assertEqual(self.git(self.home, "rev-parse", "main"), heads[0])
+        loose.unlink()
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")
+        self.assertEqual(self.git(self.home, "rev-parse", "side"), heads[1])
 
     def test_undo_after_the_move(self) -> None:
         for stop in ("switch", ""):
@@ -234,3 +323,48 @@ class RecordsApart(CampaignCase):
         )
         self.assertEqual(json.loads((records / META / "state.json").read_text())["quests"]["fix"]["status"], "landed")
         self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")
+
+    def test_a_job_finds_the_moved_campaign_by_its_old_directory(self) -> None:
+        self.ok(self.home, "migrate")
+        self.records = self.root / "app-campaign"
+        self.assertFalse((self.home / ".campaign").exists())  # no link: the registry names the records' home
+        self.ok(self.home, "config", "env=DEMO=1")
+        jid = self.submit(
+            self.home, "--level", "light", "--minutes", "1", "--", 'echo "${DEMO:-unset}" > "$JOB_OUT/env"'
+        )
+        self.ok(self.home, "wait", jid, "--timeout", "60", timeout=90)
+        self.assertEqual((self.root / "jobs" / jid / "a1" / "out" / "env").read_text().strip(), "1")
+
+
+class BornApart(CampaignCase):
+    """D1: a campaign begun in its own records repository is apart as a moved one is: its `code` names the
+    repository whose checkouts find it."""
+
+    def test_the_code_checkouts_find_the_home_that_names_them(self) -> None:
+        tool, home = self.repo("tool", {"tool.py": "1\n"}), self.repo("tool-campaign", {"README.md": "records\n"})
+        self.ok(home, "init", "--name", "born")
+        self.ok(home, "config", "code=../tool")
+        self.assertEqual((tool / ".git" / "campaign-home").read_text().split(), [str(home), "born"])
+        slot = self.root / "tool-slot"
+        self.git(tool, "worktree", "add", "-q", "--detach", str(slot))
+        for where in (tool, slot, home):
+            self.assertIn("born", self.ok(where, "status").out, where)
+        self.ok(tool, "config", "ci_later=weekly")  # the code's main checkout writes, as the home does
+        self.assertEqual(json.loads((home / ".campaign/born/state.json").read_text())["ci_later"], ["weekly"])
+        self.fails(slot, "config", "ci_later=nightly", match="written from the campaign's main checkout")
+        self.assertIn("already apart", self.ok(tool, "migrate").out)
+        other = self.repo("other", {"other.py": "1\n"})
+        self.ok(home, "config", "code=../other")  # the pointer follows `code`
+        self.assertFalse((tool / ".git" / "campaign-home").exists())
+        self.assertEqual((other / ".git" / "campaign-home").read_text().split(), [str(home), "born"])
+
+
+class Layout(CampaignCase):
+    """D2: apart, the suite's layout is a moved campaign's: no code checkout holds a `.campaign`."""
+
+    def test_a_code_checkout_holds_records_only_on_main(self) -> None:
+        wt = self.started("fix")
+        on_main = self.records == self.home
+        self.assertEqual(((self.home / ".campaign").exists(), (wt / ".campaign").exists()), (on_main, on_main))
+        self.assertTrue(self.journal_of("fix").exists())
+        self.assertIn("fix", self.ok(wt, "brief").out)

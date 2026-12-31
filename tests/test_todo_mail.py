@@ -62,7 +62,7 @@ class TodoMail(CampaignCase):
 
     def journal(self, pid: str, state: str, blocked: str = "", ago: float = 0) -> None:
         """Sets PID's journal State (and Blocked on), as written AGO seconds before now."""
-        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"
+        path = self.record_path(self.wt(pid), f".campaign/demo/journal/{pid}.md")
         text = re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M)
         if blocked:
             text = re.sub(r"(## Blocked on\n\n)<[^\n]*>", rf"\g<1>{blocked}", text, count=1)
@@ -185,9 +185,9 @@ class TodoMail(CampaignCase):
     def test_a_changed_gap_replaces_the_mail_at_the_next_look(self) -> None:
         self.env["CAMPAIGN_IDLE"] = "0"  # no contributor at work: its finish is the lead's
         self.started("fin", files="fin.py", check="unit=true")
-        brief = self.home / ".campaign/demo/quests/fin.md"
+        brief = self.records / ".campaign/demo/quests/fin.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 one: a test\n- A2 two: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.journal("fin", "ready for review")
         self.git(self.wt("fin"), "commit", "-qam", "State: ready for review")  # the to-do reads it committed
         self.look(0)
@@ -203,14 +203,16 @@ class TodoMail(CampaignCase):
     def round_state(self, pid: str, state: str) -> None:
         """Commits PID's journal State: the branch move that wakes the lead."""
         rel = f".campaign/demo/journal/{pid}.md"
-        text = re.sub(r"^State:.*$", f"State: {state}", (self.wt(pid) / rel).read_text(), count=1, flags=re.M)
+        text = re.sub(
+            r"^State:.*$", f"State: {state}", self.record_path(self.wt(pid), rel).read_text(), count=1, flags=re.M
+        )
         self.commit(self.wt(pid), {rel: text})
 
     def two_criteria(self) -> None:
         self.started("deep", files="deep.py,other.py", risk="high")
-        brief = self.home / ".campaign/demo/quests/deep.md"
+        brief = self.records / ".campaign/demo/quests/deep.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 deep: a test\n- A2 other: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(self.wt("deep"), {"deep.py": "x = 2\nassert x == 2\n", "other.py": "y = 2\nassert y == 2\n"})
 
     def test_a_review_is_proposed_once_the_round_s_jobs_exist_at_the_head(self) -> None:
@@ -255,7 +257,7 @@ class TodoMail(CampaignCase):
 
     def test_an_items_age_alone_never_resends(self) -> None:
         self.started("slow", files="slow.py")
-        journal = self.wt("slow") / ".campaign/demo/journal/slow.md"
+        journal = self.record_path(self.wt("slow"), ".campaign/demo/journal/slow.md")
         os.utime(journal, (time.time() - 7200,) * 2)
         self.look(0)
         (first,) = self.todo_mail()

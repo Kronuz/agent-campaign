@@ -1,49 +1,51 @@
 """`campaign migrate`: moves a campaign's records from its code repository's main into a sibling records
-repository, `<Repo>-campaign`, with their history. States and steps: references/host.md, "Where the records live"."""
+repository, `<Repo>-campaign`, with their history. States and steps: references/host.md, "Where the records live".
+
+The copy gets its marker in one commit: state.json gains `ident` (the old directory: jobs, tags and waits keep
+naming it), `code`, `migrated` (`marker`), each quest of the code repository names it as `../<Repo>`, each
+in-flight journal's `journal` names its worktree in `DIR-wt`; `migrated-commits.txt` maps old commits to copies.
+The copy is built at `DIR.migrating` and renamed with the marker: a DIR without it is never this command's."""
 
 from __future__ import annotations
 
 import argparse
-import fcntl
+import contextlib
 import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .core import META, Json, die, git, read_json, write_json
 from .journals import journal_worktree
-from .repo import file_at, has_ref, main_branch, main_checkout, toplevel
-from .state import campaigns, campaigns_in, moved_homes, register, worktree_path, writes
+from .repo import common_dir, file_at, has_ref, locked, main_branch, main_checkout, toplevel
+from .state import campaigns, campaigns_in, read_pointer, register, worktree_path, write_pointer, writes
+
+if TYPE_CHECKING:
+    from .campaign import Campaign
 
 STOP = "CAMPAIGN_MIGRATE_STOP"  # copy or switch: ends the run after that step, as a crash there would
 SAVED = "refs/campaign/migrated/heads/"  # an in-flight quest's journal branch the code repository no longer serves
+MAIL = "campaign-mail"  # a home's machine files, in its common git directory: its messages and peer-import ledger,
+LEDGERS = ("campaign-todo-mail.json", "campaign-seen.json")  # and each campaign's to-do mail and seen events, by ident
 
 
-def common(repo: Path) -> Path:
-    return Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+def campaign_of(home: Path, name: str) -> Campaign:
+    from .campaign import Campaign  # noqa: PLC0415  # campaign.py imports the modules this one does
 
-
-def point(code: Path, name: str, home: Path | None) -> None:
-    """Sets (or with None drops) NAME's records home in the code repository's common git directory."""
-    homes = {**moved_homes(common(code)), name: home}
-    text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
-    f = common(code) / "campaign-home"
-    if text and (not f.exists() or f.read_text() != text):
-        f.write_text(text)
-    elif not text and f.exists():
-        f.unlink()
+    return Campaign(home, name)
 
 
 def pin(wt: Path, home: Path, name: str) -> None:
     """Points a quest's worktree at the campaign's records home."""
     if wt.exists():
-        f = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir")) / "campaign-home"
-        if not f.exists() or f.read_text() != f"{home}\n{name}\n":
-            f.write_text(f"{home}\n{name}\n")
+        write_pointer(Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir")), name, home)
 
 
 def marker(home: Path, meta: str, code: Path) -> Json | None:
-    """The migration's record in HOME's state.json when it moved CODE's records and was not undone."""
+    """The migration's record in HOME's state.json when it moved CODE's records and was not undone: `from`,
+    `main` and `tree` (the copy's source), `flying` (the journals in flight at the copy, as `flying` gives them,
+    for `--undo`) and `moving` (those of them not moved yet: each leaves as its move completes)."""
     state = read_json(home / meta / "state.json") if (home / ".git").exists() else None
     moved = (state or {}).get("migrated")
     ours = isinstance(moved, dict) and moved.get("from") == str(code) and not moved.get("undone")
@@ -60,23 +62,28 @@ def registered(name: str) -> Path | None:
 
 def cmd_migrate(a: argparse.Namespace) -> int:
     code = main_checkout(toplevel(Path.cwd()))
-    moved, found = moved_homes(common(code)), campaigns_in(code)
-    one = [*found][:1] if len(found) == 1 else [*moved][:1] if len(moved) == 1 and not found else []
+    apart_, found = read_pointer(Path(common_dir(code))), campaigns_in(code)
+    one = [*found][:1] if len(found) == 1 else [*apart_][:1] if len(apart_) == 1 and not found else []
     name = os.environ.get("CAMPAIGN") or (one[0] if one else "")
     if not name:
-        die(f"{code} holds campaigns {', '.join([*found, *moved]) or 'none'}: pass --campaign NAME")
-    home = Path(os.path.abspath(a.to)) if a.to else moved.get(name) or code.parent / f"{code.name}-campaign"
+        die(f"{code} holds campaigns {', '.join([*found, *apart_]) or 'none'}: pass --campaign NAME")
+    home = Path(os.path.abspath(a.to)) if a.to else apart_.get(name) or code.parent / f"{code.name}-campaign"
     if home.parent != code.parent or home == code:
         die(f"{home} is not a sibling of {code}: the records' relative paths hold only beside the code")
-    with open(common(code) / "campaign.lock", "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        return undo(code, home, name) if a.undo else migrate(code, home, name, a.dry_run)
+    with contextlib.ExitStack() as held:  # the code's lock, then the records home's: both are written
+        held.enter_context(locked(code))
+        if not a.undo:
+            return migrate(code, home, name, a.dry_run)
+        if (home / ".git").is_dir():
+            held.enter_context(locked(home))
+        return undo(code, home, name)
 
 
 def migrate(code: Path, home: Path, name: str, dry: bool) -> int:
     meta, main = f"{META}/{name}", main_branch(code)
     tracked = bool(tree(code, main, meta))
     mark = marker(home, meta, code)
+    resumed = mark is not None
     if mark is None:
         if not tracked:
             there = registered(name)
@@ -84,55 +91,108 @@ def migrate(code: Path, home: Path, name: str, dry: bool) -> int:
                 print(f"{name}: records already apart in {there}: nothing to move")
                 return 0
             die(f"{code}'s {main} holds no campaign {name}")
-        state = read_json(code / meta / "state.json") or {}
-        if apart(state):
+        c = campaign_of(code, name)
+        if apart(c):
             print(f"{name}: records already apart: {code} holds no quest's code")
             return 0
-        refused = preflight(code, home, main, meta, state)
+        refused = [*unready(code, main, meta), *journal_dirt(c)]
+        if home.exists():
+            refused.append(f"{home} exists and holds no copy of {code}'s records: move it away")
         if refused:
             die(f"{name} cannot move:\n  " + "\n  ".join(refused))
         if dry:
             count = git(code, "rev-list", "--count", main, "--", meta)
             print(
-                f"would copy {count} commits of {meta} into {home}, point {name} there, move {len(flying(code, state))} "
+                f"would copy {count} commits of {meta} into {home}, point {name} there, move {len(flying(c))} "
                 f"in-flight journals to {home.name}-wt, and commit the removal of {meta} on {main}"
             )
             return 0
-        mark = copy(code, home, name, main, state)
+        mark = copy(c, home, main)
         if os.environ.get(STOP) == "copy":
             return 0
-    flown: dict[str, Json] = mark.get("flying", {})
-    if registered(name) != home:  # M1: copied, not switched
-        if tracked and changed_since(code, main, meta, mark):  # a record was written since the copy
-            if dry:
-                print(f"would copy {meta} again into {home}: {main} changed it since the copy")
-                return 0
-            shutil.rmtree(home)
-            return migrate(code, home, name, dry)
+    switched = registered(name) == home
+    left: list[str] = [*mark.get("moving", [])]
+    if resumed and (tracked or left or not switched):  # work is left, and the checkout may have changed since
+        refused = unready(code, main, meta)
+        if refused:
+            die(f"{name} cannot move:\n  " + "\n  ".join(refused))
+    if not switched and tracked and changed_since(code, main, meta, mark):  # M1: a record was written since the copy
         if dry:
-            print(f"would point {name} at {home} and commit the removal of {meta} on {main}")
+            print(f"would copy {meta} again into {home}: {main} changed it since the copy")
             return 0
-        register(name, home)
-        point(code, name, home)
-        move_journals(code, home, name, flown)
-        if os.environ.get(STOP) == "switch":
-            return 0
-    move_journals(code, home, name, flown)  # M2: each step skipped once done, so a rerun after a crash finishes it
-    sides = [w for w in same_worktrees(home, name, flown) if tree(w, "HEAD", meta) != tree(w, forked(w, main), meta)]
-    if dry and (tracked or sides):
+        shutil.rmtree(home)
+        return migrate(code, home, name, dry)
+    if dry and not switched:
+        print(f"would point {name} at {home} and commit the removal of {meta} on {main}")
+        return 0
+    if dry and (tracked or left):
+        sides = [j for j in left if mark["flying"][j]["same"]]
         print(f"would commit the removal of {meta} in {len(sides)} quest worktrees and on {main}")
         return 0
-    for wt in sides:  # first the quests' branches, so none brings a record into the code when it lands
-        base = forked(wt, main)
-        git(wt, "rm", "-r", "-q", "--ignore-unmatch", "--", meta)
-        if tree(wt, base, meta):
-            git(wt, "checkout", base, "--", meta)
-        git(wt, "commit", "-q", "-m", f"campaign: {name}'s records move to ../{home.name}; keep the base's", "--", meta)
-    if tracked:
-        remove(code, meta, name, home)
+    if not dry:
+        with locked(home):
+            if not switch(code, campaign_of(home, name), main, mark, switched):
+                return 0
+            if tracked:
+                remove(code, meta, name, home)
     removed = git(code, "log", "-1", "--format=%H", main, "--", meta)
     print(f"{name}: migrated at {removed[:12]}; its records are in {home}")
     return 0
+
+
+def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bool:
+    """The switch (M1 to M2), then each in-flight quest's move: every step is skipped once done, so a rerun
+    after a crash completes it and a rerun of a finished move writes nothing. False when $STOP ends the run."""
+    if not switched:
+        register(c.name, c.home)
+        c.point()
+    move_machine(code, c.home, c.name, c.ident)
+    flown, live = mark.get("flying", {}), flying(c)
+    left: list[str] = [*mark.get("moving", [])]
+    for jname in left:  # a quest cleaned up since the copy is never recreated
+        move_journal(code, c, jname, flown[jname], jname in live)
+    if not switched and os.environ.get(STOP) == "switch":
+        return False
+    for jname in left:  # the quests' branches before main's removal, so none brings a record into the code
+        if flown[jname]["same"] and jname in live:
+            keep_base((c.home / record(c.state, jname)["worktree"]).resolve(), main, c)
+        c.state["migrated"]["moving"].remove(jname)
+        c.save(f"campaign: {jname} moved with {c.name}'s records")
+    return True
+
+
+def move_machine(src: Path, dst: Path, name: str, ident: str) -> None:
+    """Moves campaign NAME's machine files from SRC's common git directory to DST's, where the tool reads them
+    once DST is the home: its mail (the peer-import ledger with it) and its entries in LEDGERS."""
+    old, new = Path(common_dir(src)), Path(common_dir(dst))
+    mail = old / MAIL / name
+    for f in sorted(x for x in mail.rglob("*") if x.is_file()):
+        to = new / MAIL / name / f.relative_to(mail)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        if to.exists() and f.name == "imported.json":  # both imported: neither's messages come again
+            uids = {*(read_json(to) or {}).get("uids", []), *(read_json(f) or {}).get("uids", [])}
+            write_json(to, {"uids": sorted(uids)})
+        elif not to.exists():
+            os.replace(f, to)
+    shutil.rmtree(mail, ignore_errors=True)
+    for ledger in LEDGERS:
+        there = (read_json(old / ledger) if (old / ledger).exists() else None) or {}
+        if ident in there:
+            here = (read_json(new / ledger) if (new / ledger).exists() else None) or {}
+            write_json(new / ledger, {**here, ident: there.pop(ident)})
+            write_json(old / ledger, there)
+
+
+def keep_base(wt: Path, main: str, c: Campaign) -> None:
+    """Resets a quest branch's records to where it left main: they merge with main's removal as no change."""
+    base = git(wt, "merge-base", "HEAD", main)
+    if tree(wt, "HEAD", c.meta) == tree(wt, base, c.meta):
+        return
+    git(wt, "rm", "-r", "-q", "--ignore-unmatch", "--", c.meta)
+    if tree(wt, base, c.meta):
+        git(wt, "checkout", base, "--", c.meta)
+    message = f"campaign: {c.name}'s records move to ../{c.home.name}; keep the base's"
+    git(wt, "commit", "-q", "-m", message, "--", c.meta)
 
 
 def remove(repo: Path, meta: str, name: str, home: Path) -> None:
@@ -140,33 +200,25 @@ def remove(repo: Path, meta: str, name: str, home: Path) -> None:
     git(repo, "commit", "-q", "-m", f"campaign: {name}'s records move to ../{home.name}", "--", meta)
 
 
-def forked(wt: Path, main: str) -> str:
-    """Where a quest's branch left main. Its records as they were there merge with main's removal as no change."""
-    return git(wt, "merge-base", "HEAD", main)
-
-
-def apart(state: Json) -> bool:
+def apart(c: Campaign) -> bool:
     """Whether the checkout is already only the records' home: it names its code repository, or every
     quest's code is elsewhere."""
-    quests = state.get("quests", {})
-    return bool(state.get("code")) or (
-        bool(quests) and all(p.get("repo", ".") not in (".", "./") for p in quests.values())
-    )
+    return bool(c.state.get("code")) or (bool(c.quests) and not any(c.in_home(c.repo(p)) for p in c.quests.values()))
 
 
-def flying(code: Path, state: Json) -> dict[str, Json]:
-    """Each quest and task with a worktree: journal name -> {branch, same (its code is in CODE), journal}."""
+def flying(c: Campaign) -> dict[str, Json]:
+    """Each quest and task with a worktree: journal name -> {branch, same (its code is in the home), journal}."""
     out: dict[str, Json] = {}
-    for pid, p in sorted(state.get("quests", {}).items()):
+    for pid, p in sorted(c.quests.items()):
         if not writes(p):
             continue
-        same = p.get("repo", ".") in (".", "./")
+        same = c.in_home(c.repo(p))
         records = [
             (pid, p),
             *((f"{pid}--{t}", r) for t, r in sorted(p.get("tasks", {}).items()) if not r.get("merged")),
         ]
         for jname, r in records:
-            if r.get("branch") and r.get("worktree") and (code / r["worktree"]).exists():
+            if r.get("branch") and r.get("worktree") and (c.home / r["worktree"]).exists():
                 out[jname] = {"branch": r["branch"], "same": same, "journal": r.get("journal", "")}
     return out
 
@@ -177,23 +229,17 @@ def record(state: Json, jname: str) -> Json:
     return p["tasks"][task] if task else p
 
 
-def same_worktrees(home: Path, name: str, flown: dict[str, Json]) -> list[Path]:
-    """The worktrees of the in-flight quests whose code is in the code repository."""
-    state = read_json(home / META / name / "state.json") or {}
-    wts = [(home / record(state, j)["worktree"]).resolve() for j, f in flown.items() if f["same"]]
-    return [w for w in wts if w.exists()]
-
-
-def journal_dirt(code: Path, meta: str, state: Json) -> list[str]:
+def journal_dirt(c: Campaign) -> list[str]:
     out: list[str] = []
-    for jname, f in flying(code, state).items():
-        where = code / (record(state, jname)["worktree"] if f["same"] else f["journal"])
-        if where.exists() and git(where, "status", "--porcelain", "--", meta):
+    for jname, f in flying(c).items():
+        where = c.home / (record(c.state, jname)["worktree"] if f["same"] else f["journal"])
+        if where.exists() and git(where, "status", "--porcelain", "--", c.meta):
             out.append(f"{jname}'s journal has uncommitted changes in {where.resolve()}")
     return out
 
 
-def preflight(code: Path, home: Path, main: str, meta: str, state: Json) -> list[str]:
+def unready(code: Path, main: str, meta: str) -> list[str]:
+    """Why the code's main checkout cannot give up its records now: every run with work left asks."""
     out: list[str] = []
     branch = git(code, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     if branch != main:
@@ -201,9 +247,10 @@ def preflight(code: Path, home: Path, main: str, meta: str, state: Json) -> list
     dirty = git(code, "diff", "--name-only", "HEAD").splitlines()
     if dirty:
         out.append(f"{code} has uncommitted changes: {', '.join(dirty[:8])}")
-    out += journal_dirt(code, meta, state)
-    if home.exists():
-        out.append(f"{home} exists and holds no copy of {code}'s records: move it away")
+    status = git(code, "status", "--porcelain", "--untracked-files=all", "--", meta).splitlines()
+    loose = [x[3:] for x in status if x.startswith("??")]
+    if loose:  # the copy takes what main tracks
+        out.append(f"{code} has untracked records: {', '.join(loose[:8])}: commit or remove them")
     return out
 
 
@@ -213,18 +260,18 @@ def changed_since(code: Path, main: str, meta: str, mark: Json) -> bool:
     return any(tree(code, ref, meta) != want for ref, want in heads.items() if has_ref(code, ref))
 
 
-def copy(code: Path, home: Path, name: str, main: str, state: Json) -> Json:
-    """Copies the history of META on MAIN and on each in-flight branch into a new repository, verifies it,
-    commits the marker, and only then puts it at HOME: a HOME without the marker is never this command's."""
-    meta = f"{META}/{name}"
+def copy(c: Campaign, home: Path, main: str) -> Json:
+    """Copies the history of C's records on MAIN and on each in-flight branch into a new repository, verifies
+    it, commits the marker, and only then puts it at HOME: a HOME without the marker is never this command's."""
+    code, name, meta = c.home, c.name, c.meta
     work = home.with_name(f"{home.name}.migrating")
     if work.exists():
         shutil.rmtree(work)
     git(code, "init", "-q", "-b", "main", str(work))
     alternates = work / ".git" / "objects" / "info" / "alternates"
-    alternates.write_text(f"{common(code) / 'objects'}\n")  # borrowed for the copy only
+    alternates.write_text(f"{Path(common_dir(code)) / 'objects'}\n")  # borrowed for the copy only
     head = git(code, "rev-parse", main)
-    flown = flying(code, state)
+    flown = flying(c)
     refs = [f"refs/heads/{main}", *sorted({f"refs/heads/{f['branch']}" for f in flown.values()})]
     old, new = work / ".git" / "migrate-old-marks", work / ".git" / "migrate-marks"
     exported = subprocess.Popen(
@@ -264,12 +311,14 @@ def copy(code: Path, home: Path, name: str, main: str, state: Json) -> Json:
     state = read_json(work / meta / "state.json") or {}
     state.setdefault("ident", str(code / meta))  # jobs, tags and waits keep naming it as before
     state["code"] = f"../{code.name}"
-    for p in state.get("quests", {}).values():
-        if p.get("repo", ".") in (".", "./"):
+    for pid, p in state.get("quests", {}).items():
+        if c.in_home(c.repo(c.quests[pid])):
             p["repo"] = state["code"]
     for jname in flown:  # every in-flight journal now lives in a worktree of the records home
         record(state, jname)["journal"] = os.path.relpath(worktree_path(home, name, jname), home)
-    mark = {"from": str(code), "main": head, "tree": want, **({"flying": flown} if flown else {})}
+    mark: Json = {"from": str(code), "main": head, "tree": want}
+    if flown:
+        mark.update(flying=flown, moving=sorted(flown))
     state["migrated"] = mark
     write_json(work / meta / "state.json", state)
     (work / meta / "migrated-commits.txt").write_text("".join(f"{x} {y}\n" for x, y in sorted(mapped.items())))
@@ -279,26 +328,21 @@ def copy(code: Path, home: Path, name: str, main: str, state: Json) -> Json:
     return mark
 
 
-def move_journals(code: Path, home: Path, name: str, flown: dict[str, Json]) -> None:
-    """Each in-flight journal gets its worktree in the records home; the quest's worktree points there; a
-    journal worktree of the code repository goes, its branch kept under refs/campaign/migrated/."""
-    from .campaign import Campaign  # noqa: PLC0415  # campaign.py imports the modules this one does
-
-    if not flown:
-        return
-    c = Campaign(home, name)
-    for jname, f in flown.items():
-        pin((home / record(c.state, jname)["worktree"]).resolve(), home, name)
-        if not worktree_path(home, name, jname).exists():
+def move_journal(code: Path, c: Campaign, jname: str, f: Json, live: bool) -> None:
+    """An in-flight journal gets its worktree in the records home (LIVE: its quest still has its own) and the
+    quest's worktree points there; a journal worktree of the code repository goes, its branch kept under SAVED."""
+    if live:
+        pin((c.home / record(c.state, jname)["worktree"]).resolve(), c.home, c.name)
+        if not worktree_path(c.home, c.name, jname).exists():
             journal_worktree(c, jname, f["branch"])
-        if f["same"]:
-            continue
-        old = (code / f["journal"]).resolve() if f["journal"] else None
-        if old and old.exists():
-            git(code, "worktree", "remove", "--force", str(old))
-        if has_ref(code, f"refs/heads/{f['branch']}"):
-            git(code, "update-ref", f"{SAVED}{f['branch']}", f"refs/heads/{f['branch']}")
-            git(code, "branch", "-q", "-D", f["branch"])
+    if f["same"]:
+        return
+    old = (code / f["journal"]).resolve() if f["journal"] else None
+    if old and old.exists():
+        git(code, "worktree", "remove", "--force", str(old))
+    if has_ref(code, f"refs/heads/{f['branch']}"):
+        git(code, "update-ref", f"{SAVED}{f['branch']}", f"refs/heads/{f['branch']}")
+        git(code, "branch", "-q", "-D", f["branch"])
 
 
 def undo(code: Path, home: Path, name: str) -> int:
@@ -329,8 +373,10 @@ def undo(code: Path, home: Path, name: str) -> int:
     git(code, "add", "-A", "--", meta)
     if git(code, "diff", "--cached", "--name-only", "--", meta):
         git(code, "commit", "-q", "-m", f"campaign: {name}'s records return from ../{home.name}", "--", meta)
+    was = campaign_of(home, name)
+    was.point(False)
     register(name, code)
-    point(code, name, None)
+    move_machine(home, code, name, was.ident)
     back = read_json(code / meta / "state.json") or {}
     for jname, f in flown.items():
         wt = (code / record(back, jname)["worktree"]).resolve()
@@ -345,9 +391,7 @@ def undo(code: Path, home: Path, name: str) -> int:
                 git(code, "update-ref", "-d", saved)
             jwt = (code / f["journal"]).resolve()
             if not jwt.exists():
-                from .campaign import Campaign  # noqa: PLC0415  # campaign.py imports the modules this one does
-
-                jwt = journal_worktree(Campaign(code, name), jname, f["branch"])
+                jwt = journal_worktree(campaign_of(code, name), jname, f["branch"])
         if jwt.exists():
             rel = f"{meta}/journal/{jname}.md"
             (jwt / rel).parent.mkdir(parents=True, exist_ok=True)
