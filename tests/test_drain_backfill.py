@@ -1,7 +1,7 @@
 """A due drain backfills: while it waits on running light work, the queued work expected to end by E (the
 running work's expected end) starts beside it, shortest first; once the work it waits on overruns E,
-backfill is work expected to end within DRAIN_SLACK of now. A job is as long as its command's runs
-measured, or with no run as its --minutes, where it is killed."""
+backfill is work expected to take no longer than the overrun has lasted, DRAIN_SLACK at most. A job is as
+long as its command's runs measured, or with no run as its --minutes, where it is killed."""
 
 from __future__ import annotations
 
@@ -170,11 +170,11 @@ class DrainBackfill(unittest.TestCase):
     def test_unmeasured_work_backfills_when_its_minutes_fit(self) -> None:
         """A2: a job no run has measured is as long as its --minutes, where it is killed. Before E (NOW +
         1000) one declared 16 minutes (960 s) starts and one declared 17 (1020 s) waits; past E (the suite
-        overruns since NOW - 400) one declared 10 minutes (DRAIN_SLACK) starts and one declared 11 waits.
+        overruns since NOW - 600) one declared 10 minutes (DRAIN_SLACK) starts and one declared 11 waits.
         The job that waits starts once a run measured it at 240 s."""
         for name, suite_started, drain_submitted, fits, over in (
             ("before E", NOW - 600, NOW - 1500, 16, 17),
-            ("past E", NOW - 2000, NOW - 3000, 10, 11),
+            ("past E", NOW - 2200, NOW - 3000, 10, 11),
         ):
             with self.subTest(name):
                 self.n = 0
@@ -188,10 +188,10 @@ class DrainBackfill(unittest.TestCase):
 
     def test_past_E_backfill_ends_within_the_slack(self) -> None:
         """A2: the suite the drain waits on (running since before the drain fell due at NOW - 1800)
-        overruns its expectation (E was NOW - 400): work expected to end within DRAIN_SLACK (600 s) of now
-        starts, a job no run has measured by its --minutes (5); work expected to end past it waits for the
-        drain, measured (610 s) or declared (30 minutes)."""
-        suite = self.running("suite", NOW - 2000)
+        overruns its expectation (E was NOW - 600): work expected to take no longer than the overrun has
+        lasted (600 s, DRAIN_SLACK) starts, a job no run has measured by its --minutes (5); work expected to
+        run longer waits for the drain, measured (610 s) or declared (30 minutes)."""
+        suite = self.running("suite", NOW - 2200)
         drain = self.drain(NOW - 3000)
         fits = [self.job("light", cmd, NOW - 300) for cmd in ("quick", "mid")]
         fits.append(self.job("light", "new", NOW - 300, minutes=5))
@@ -284,15 +284,16 @@ class DrainBackfill(unittest.TestCase):
     def test_the_drain_takes_its_hold_within_the_slack(self) -> None:
         """A2, tick by tick (30 s), each job running its measured length except where it overruns, the drain
         due at NOW - 300 and the suite it waits on expected to end at NOW + 1000 (E): backfill before E ends
-        by E; jobs queued at NOW + 1050 start only while the suite overruns, and only those expected to end
-        within DRAIN_SLACK; a backfill's own overrun opens no slack; the drain is admitted at the first tick
-        with no light job running, at most DRAIN_SLACK after the suite ends."""
+        by E; jobs queued at NOW + 1050 start only while the suite overruns, and only those expected to take
+        no longer than it has overrun (quick at 50 s, mid at 500 s; big, past DRAIN_SLACK, never); a
+        backfill's own overrun opens no slack; the drain is admitted at the first tick with no light job
+        running, at most DRAIN_SLACK after the suite ends."""
         lengths = {"suite": 1600.0, "a": 100.0, "b": 900.0, "c": 1500.0, "quick": 15.0, "mid": 500.0, "big": 700.0}
         cases = (  # the suite's and b's runs this time, what starts when, the drain's admission
             (1600.0, 900.0, {"a": NOW, "b": NOW}, 1020.0),
             (1600.0, 1100.0, {"a": NOW, "b": NOW}, 1110.0),
-            (2400.0, 900.0, {"a": NOW, "b": NOW, "quick": NOW + 1050, "mid": NOW + 1050}, 1800.0),
-            (2400.0, 1100.0, {"a": NOW, "b": NOW, "quick": NOW + 1050, "mid": NOW + 1050}, 1800.0),
+            (2400.0, 900.0, {"a": NOW, "b": NOW, "quick": NOW + 1050, "mid": NOW + 1500}, 2010.0),
+            (2400.0, 1100.0, {"a": NOW, "b": NOW, "quick": NOW + 1050, "mid": NOW + 1500}, 2010.0),
         )
         for suite_run, b_run, want, admit in cases:
             with self.subTest(suite=suite_run, b=b_run):
