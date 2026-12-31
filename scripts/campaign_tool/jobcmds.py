@@ -692,8 +692,6 @@ def rerun_jobs(
         spec["minutes"] = minutes
     for jid in list(specs):  # a job reruns on fresh slot builds: moved to new code, or no longer held
         builds(jid, found, specs, c, at)
-    for jid in list(specs):  # a job reruns after its dependencies' reruns where their inputs moved
-        moved_inputs(jid, found, specs, c, at)
     order: list[str] = []
 
     def visit(jid: str) -> None:  # a job after its prerequisites, so a rerun chain keeps its order
