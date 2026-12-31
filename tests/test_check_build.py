@@ -153,8 +153,9 @@ class CheckBuildJobs(CampaignCase):
         self.assertIn("a behavioral run, never a measurement", state["note"])
 
     def test_a5_check_runs_finds_a_failed_run_of_a_check_with_a_build_or_behavioral_flag(self) -> None:
-        wt = self.started("fix", files="app.py")
-        self.ok(self.home, "set", "fix", "--check", f"built:light:5={EXITS_3}", "--build", f"built={BUILD}")
+        stub_pmset(self.root / "bin", "100")  # unthrottled: a behavioral hold waits for a hot host to cool
+        # no third check: light work queued behind the drain in its slot keeps it from a lull until it is due
+        wt = self.started("fix", files="app.py", check=f"built:light:5={EXITS_3}", build=f"built={BUILD}")
         self.ok(self.home, "set", "fix", "--check", f"soak:behavioral:5={EXITS_3}")
         self.commit(wt, {"app.py": "print(2)\n"})
         queued = self.queued("fix")
