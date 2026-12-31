@@ -186,9 +186,10 @@ def replay_main() -> int:
                 if b.get("started") and float(b["started"]) <= t:
                     s["build"] = dict(b) if b.get("ended") and float(b["ended"]) <= t else {"started": b["started"]}
                 s["phase"] = "built" if b.get("ended") and float(b["ended"]) <= t else "build"
-            elif admitted:
+            elif admitted or st.get("phase") == "built":
                 s["phase"] = "built"
-            if (admitted and admitted <= t) or (not admitted and not spec.get("build")):
+            # a drain with nothing to build runs from its claim unless the store says it waited, built
+            if (admitted and admitted <= t) or (not admitted and not spec.get("build") and st.get("phase") != "built"):
                 s["phase"] = "run"
                 s.update({k: st[k] for k in ("admitted", "batch") if st.get(k)})
                 if started and started <= t:
@@ -331,7 +332,13 @@ def replay_main() -> int:
                 }
             for j in list(jobs.values()):
                 st, tr = j["state"], truth[j["id"]]
-                if st["state"] == "queued" and tr.get("gone") and tr["gone"] <= t:
+                # cancelled or skipped before its command started: queued, or claimed and waiting
+                if (
+                    not st.get("started")
+                    and st["state"] in ("queued", "running")
+                    and tr.get("gone")
+                    and tr["gone"] <= t
+                ):
                     j["state"] = {"state": tr["final"], "claimed": tr["gone"], "ended": tr["gone"], "exit": -1}
                 if st["state"] != "running":
                     continue
@@ -477,15 +484,15 @@ def replay_main() -> int:
     )
     adm = [(w, i) for w, k, i in sorted(events) if k == "admit" and by_id[i]["spec"].get("level") in heavy_levels]
     print("drains admitted:", ", ".join(f"{i[-6:]} {hm(w)}" for w, i in adm))
-    for d, (_t0, since, on) in sorted(due_first.items(), key=lambda x: x[1][0]):
+    for d, (t0, since, on) in sorted(due_first.items(), key=lambda x: x[1][0]):
+        # since: the tick's earliest fall-due over every due drain; t0: this drain's first due tick
         adm_at = next((w for w, i in adm if i == d), None)
+        waited = (
+            f"{(adm_at - t0) / 60:.0f} min after" if adm_at else f"never by {hm(hi)}, {(hi - t0) / 60:.0f} min after"
+        )
+        behind = [(i[-6:], hm(u)) for i, u in on]
         print(
-            f"drain {d}: fell due {hm(since)}, waits on {[(i[-6:], hm(u)) for i, u in on]}; admitted {hm(adm_at) if adm_at else 'never by ' + hm(hi)}"
-            + (
-                f", {(adm_at - since) / 60:.0f} min after its due"
-                if adm_at
-                else f", {(hi - since) / 60:.0f} min and waiting"
-            )
+            f"drain {d}: first due {hm(t0)} (fell due {hm(since)}), behind {behind}; admitted {hm(adm_at) if adm_at else '-'}, {waited}"
         )
     for d, (early, late, n) in sorted(ready_seen.items()):
         if d not in due_first:
