@@ -514,8 +514,8 @@ repository: it is `new`'s default `--repo`, and every write keeps a `campaign-ho
 common git directory (a home line and a campaign line per campaign), through which the code's
 checkouts find the records. Commands write from the records home's main checkout or the code's.
 
-`campaign migrate [--to DIR] [--dry-run] [--undo]`, in the code's main checkout under the home's
-lock, then the code's, moves a campaign whose records are on the code's main: the history of
+`campaign migrate [--to DIR] [--dry-run] [--undo]`, in the code's main checkout under the locks
+below, moves a campaign whose records are on the code's main: the history of
 `.campaign/NAME/` on main and on each in-flight branch, the campaign's mail, ledgers and outbox in
 `.git`, and each in-flight journal, whose quest keeps working. It never pushes. A second campaign of
 the same code repository moves with `--campaign NAME --to DIR`.
@@ -554,10 +554,25 @@ Rules every run keeps:
 - DIR is removed (that copy again, `--undo` at M1) only while it is the copy and nothing more: main
   at the marker's commit, nothing uncommitted, no worktree, no mail. Otherwise the run goes on, or
   refuses naming both sides when main changed the records too.
-- A command that writes the state locates its home again once it holds the lock: one that waited
-  on a move writes in DIR. A send (a message, one queued for a peer, a peer's import) does the same
-  under that lock held shared, so none writes in the place the records leave after the last sweep;
-  one that waited on `--undo` is refused, naming where the records are.
+- A command locates its records again once it holds the lock of the place it found, and goes where
+  they went: a write that waited on a move runs in DIR, and a send (a message, one queued for a
+  peer, a peer's import, the to-do mail) is written there, or back in the code after `--undo`. None
+  writes in the place the records leave after the last sweep.
+
+Two locks in a repository's `.git` order this. `campaign.lock` is its one writer's; only a move
+holds `campaign-move.lock`, the move gate, alone. A command takes its home's `campaign.lock`, then
+the code repository's, then a gate, and a send holds one gate and nothing else.
+
+| Command | `campaign.lock` | `campaign-move.lock` |
+|---|---|---|
+| A write (`set`, `start`, `land`, `config`) | its home's, alone | none |
+| A landing into another repository | that one's too: busy after `CAMPAIGN_LOCK_WAIT` | none |
+| `migrate`, `--undo` | the home's, then the code's, alone | then both places', alone, for the run |
+| A send | none: it waits for no writer | the place's, shared: it waits a move out |
+| A loop's send: the worker's to-do, a wait's peers, the skill's news | none | shared, never waited for: the next tick's |
+
+A copy's locks are taken while it is still `DIR.migrating`, and a lock waited for is the file at
+its path when it is given: a home removed and made again is held by the run that made it.
 
 `--undo` at M1 removes DIR. Later it runs these steps, and a rerun continues from the marker:
 
@@ -624,8 +639,8 @@ blocks a landing and stays in `campaign brief` until closed (`campaign message :
 contracts; it closes once that quest lands or drops, or yours order `--after NAME:ID`.
 
 Messages wait in the home's `.git` (`campaign-mail/<campaign>/`), so any agent can leave one
-without being the campaign's one writer: a send holds the home's lock shared, with other sends,
-for the write alone, and fails on a lock busy `CAMPAIGN_LOCK_WAIT` seconds. A new one notifies the owner and wakes the lead's
+without being the campaign's one writer: a send waits for no writer, only for a `campaign migrate`
+of that home (its move gate, "Where the records live"). A new one notifies the owner and wakes the lead's
 `campaign wait`; `campaign brief` lists it for the quest's contributor and the lead. Landing
 moves a quest's answered and closed messages into its state. In cmux, a `campaign` command (but
 `job`) records its surface as the lead's when none is recorded or cmux no longer lists the recorded
