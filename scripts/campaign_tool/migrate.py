@@ -324,7 +324,7 @@ def journal_dirt(code: Path, state: Json, meta: str, flown: dict[str, Json], mai
         if not rel or not where.exists() or not git(where, "status", "--porcelain", "--", meta):
             continue
         staged = git(where, "write-tree", f"--prefix={meta}/", check=False)
-        ours = main and f["same"] and staged in ("", tree(where, git(where, "merge-base", "HEAD", main), meta))
+        ours = False
         if not (ours and git_ok(where, "diff", "--quiet", "--", meta) and not loose(where, meta)):
             out.append(f"{jname}'s journal has uncommitted changes in {where}")
     return out
