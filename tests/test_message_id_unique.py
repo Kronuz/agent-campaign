@@ -158,7 +158,7 @@ class MessageIds(CampaignCase):
                 f"{T}34 by campaign",
             ):
                 self.assertIn(part, said)
-            self.assertIn("nothing closed: the open one is now msg-2", said)
+            self.assertIn("nothing closed: msg-1 keeps the closed one; the open one is now msg-2", said)
             self.assertEqual(
                 tool.mail.open_message(tool.campaign.Campaign(self.records, "demo"), "", "msg-2")["was"], "msg-1"
             )
@@ -186,7 +186,7 @@ class MessageIds(CampaignCase):
             "msg-1 names 2 messages for the lead",
             f"{T}08 by campaign-v3: lead: imported",
             f"{T}34 by campaign",
-            "nothing closed: the open one is now msg-2",
+            "nothing closed: msg-1 keeps the closed one; the open one is now msg-2",
         ):
             self.assertIn(part, r.text)
         self.assertEqual([m["id"] for m in self.state()["messages"]], ["msg-1"])
@@ -206,3 +206,61 @@ class MessageIds(CampaignCase):
             "noted",
             match="the lead has no open message msg-3",
         )
+
+    def test_a_close_left_behind_is_finished_by_its_close(self) -> None:
+        """F1 (P1): a close that wrote its record and died before it removed the file leaves the same message
+        open (id, at and by); closing it again removes the file and records nothing twice."""
+        state = self.state()
+        state["messages"] = [closed("msg-1", "08", "owner")]
+        self.write_state(state)
+        self.leave("msg-1", "08", "owner")
+        r = self.ok(self.home, "message", ":", "--close", "msg-1", "--reason", "again")
+        self.assertIn("the lead: msg-1 was closed already; its file, left behind, is removed", r.out)
+        self.assertEqual(self.mail(), {})
+        self.assertEqual([(m["id"], m["closed"]) for m in self.state()["messages"]], [("msg-1", "noted")])
+
+    def test_one_message_recorded_twice_keeps_its_id(self) -> None:
+        """F2 (P2): a settled to-do whose file a crash left after its record is not recorded again, and a record
+        held twice is kept once; neither gets a second id."""
+        state = self.state()
+        state["messages"] = [{"id": "msg-1", "at": T + "08", "by": "campaign", "closed": "its to-do is done"}]
+        self.write_state(state)
+        self.leave("msg-1", "08", "campaign")
+        (self.box() / "msg-1.json").write_text(
+            json.dumps({**json.loads((self.box() / "msg-1.json").read_text()), "settles": {"todo": "tok"}})
+        )
+        r = self.ok(self.home, "new", "other", "--title", "other", "--risk", "low", "--check", "unit=true")
+        self.assertNotIn("is now", r.err)
+        self.assertEqual([(m["id"], m.get("was")) for m in self.state()["messages"]], [("msg-1", None)])
+        self.assertEqual(self.mail(), {})
+        state = self.state()
+        state["messages"] = [closed("msg-1", "08", "owner"), closed("msg-1", "08", "owner")]
+        self.write_state(state)
+        r = self.ok(self.home, "new", "third", "--title", "third", "--risk", "low", "--check", "unit=true")
+        self.assertIn(f"campaign: the lead: msg-1 ({T}08, owner) was recorded twice: one record kept", r.err)
+        self.assertNotIn("is now", r.err)
+        self.assertEqual([(m["id"], m.get("was")) for m in self.state()["messages"]], [("msg-1", None)])
+
+    def test_an_earlier_open_message_moves_not_the_closed_one(self) -> None:
+        """F3 (P3): the open one is the earlier of the pair; the closed record keeps its id, since a reader acted
+        on it by that id, and the refusal names the open one's new id, never calling it a leftover."""
+        state = self.state()
+        state["messages"] = [closed("msg-1", "34", "campaign")]
+        self.write_state(state)
+        self.leave("msg-1", "08", "owner")
+        r = self.fails(self.home, "message", ":", "--close", "msg-1", "--reason", "x")
+        self.assertIn("nothing closed: msg-1 keeps the closed one; the open one is now msg-2", r.text)
+        self.assertNotIn("left behind", r.text)
+        self.assertEqual([(m["id"], m.get("was")) for m in self.state()["messages"]], [("msg-1", None)])
+        self.assertEqual([(k, m["at"], m["was"]) for k, m in self.mail().items()], [("msg-2", T + "08", "msg-1")])
+        self.ok(self.home, "message", ":", "--close", "msg-2", "--reason", "x")
+        self.assertEqual([m["id"] for m in self.state()["messages"]], ["msg-1", "msg-2"])
+
+    def test_a_last_id_that_is_not_a_number_is_refused_by_name(self) -> None:
+        """N3: an ids.json value a hand edit broke stops the send with the file's name, not a traceback."""
+        ids = self.box().parent / "ids.json"
+        ids.parent.mkdir(parents=True, exist_ok=True)
+        ids.write_text(json.dumps({"@": "seven"}))
+        r = self.fails(self.home, "message", ":", "hello", "--from", "owner")
+        self.assertIn(f"{ids}: @'s last id is not a number: 'seven'", r.text)
+        self.assertNotIn("Traceback", r.text)
