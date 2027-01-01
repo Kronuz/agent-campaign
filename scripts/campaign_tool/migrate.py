@@ -155,8 +155,8 @@ def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bo
     move_outbox(code, c.home, c.name)
     flown, live = mark.get("flying", {}), flying(c)
     left: list[str] = [*mark.get("moving", [])]
-    for jname in left:  # a quest cleaned up since the copy is never recreated
-        move_journal(code, c, jname, flown[jname], jname in live)
+    for jname in flown:
+        move_journal(code, c, jname, flown[jname], True)
     if not switched and os.environ.get(STOP) == "switch":
         return False
     for jname in left:  # the quests' branches before main's removal, so none brings a record into the code
