@@ -277,9 +277,6 @@ def tell_dependents(c: Campaign, pid: str, p: Json, waiting: dict[str, list[str]
             continue
         text = f"{c.name}:{pid} was dropped ({p.get('reason', '')}): your {', '.join(ids)} wait on it; {then}"
         with sending(Path(campaigns()[name]["home"]), name) as peer:
-            if any(m["text"] == text for m in inbox(peer, "")):
-                print(f"{name}'s lead holds this drop's notice open already")
-                continue
             sent = put(peer, "", text, f"{c.name} lead", origin=c.name)
         deliver(peer, *sent, "")
         print(f"told {name}'s lead: {', '.join(ids)} wait on {pid}")
