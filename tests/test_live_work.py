@@ -24,16 +24,16 @@ class LiveWork(CampaignCase):
         """Starts PID with criteria and returns its worktree, its journal untouched for LONG_AGO."""
         self.ok(self.home, "new", pid, "--title", pid, "--risk", "normal", "--check", "unit=python3 app.py")
         self.ok(self.home, "set", pid, f"files={pid}.py,app.py")
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         text = brief.read_text()
         start = text.index("## Acceptance criteria")
         end = text.index("\n## ", start + 1)
         brief.write_text(f"{text[:start]}## Acceptance criteria\n\n{CRITERIA}{text[end:]}")
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-q", "-m", "criteria")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-q", "-m", "criteria")
         self.ok(self.home, "start", pid)
         wt = self.wt(pid)
-        self.aged(wt / f".campaign/demo/journal/{pid}.md", LONG_AGO)
+        self.aged(self.journal_of(pid), LONG_AGO)
         return wt
 
     def aged(self, path: Path, seconds: float) -> None:
@@ -89,7 +89,7 @@ class LiveWork(CampaignCase):
         self.env["CAMPAIGN_IDLE"] = "3600"
         wt = self.launched()
         self.commit(wt, {"app.py": "print('v1')\n"})
-        self.aged(wt / ".campaign/demo/journal/feat.md", LONG_AGO)
+        self.aged(self.journal_of("feat"), LONG_AGO)
         (wt / "app.py").write_text("print('v2')\n")
         self.aged(wt / "app.py", 1800.0)
         self.assertEqual(self.doing()["feat"][0], "working", self.doing())
@@ -109,7 +109,7 @@ class LiveWork(CampaignCase):
             self.mail_todo(now)
         self.assertEqual(self.resumes(), [], "a Stop reopened the close")
         self.commit(self.wt("feat"), {"app.py": "print('new code')\n"})  # the code moves: the close ends
-        self.aged(self.wt("feat") / ".campaign/demo/journal/feat.md", LONG_AGO)
+        self.aged(self.journal_of("feat"), LONG_AGO)
         self.env["CAMPAIGN_IDLE"] = "0"  # the commit is no contributor at work
         self.mail_todo(3700.0)
         self.assertEqual(len(self.resumes()), 1, self.mails())

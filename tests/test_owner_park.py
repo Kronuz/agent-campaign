@@ -23,14 +23,14 @@ TEXT = """# plan
 
 class OwnerPark(CampaignCase):
     def plan(self, *rows: str) -> None:
-        (self.home / PLAN).write_text(TEXT + "".join(f"{r}\n" for r in rows))
+        (self.records / PLAN).write_text(TEXT + "".join(f"{r}\n" for r in rows))
 
     def parked(self, pid: str, question: str) -> None:
         self.ok(self.home, "new", pid, "--title", "t", "--risk", "low", "--files", f"{pid}.py")
         self.ok(self.home, "set", pid, "status=blocked", "until=owner", f"question={question}", "reason=owner")
 
     def age(self, pid: str, days: float) -> None:
-        state = self.home / ".campaign/demo/state.json"
+        state = self.records / ".campaign/demo/state.json"
         data = json.loads(state.read_text())
         data["quests"][pid]["parked"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days * 86400))
         state.write_text(json.dumps(data))
@@ -72,9 +72,9 @@ class OwnerPark(CampaignCase):
     def test_a2_a_legacy_park_is_never_cleared_and_lists_as_no_question(self) -> None:
         self.plan("| D7 | 2026-12-09 | Q3 and fix | owner | x |")
         self.parked("fix", "a quote")
-        data = json.loads((self.home / ".campaign/demo/state.json").read_text())
+        data = json.loads((self.records / ".campaign/demo/state.json").read_text())
         data["quests"]["fix"].pop("question")
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(data))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(data))
         out = self.ok(self.home, "brief").out
         self.assertNotIn("unpark fix", out)
         self.assertIn("parked on the owner, oldest first:\n  fix, 0 days: no question", out)

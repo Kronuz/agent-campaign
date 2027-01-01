@@ -22,9 +22,9 @@ PROSE = {"b/NOTES.md": "how b works\n", ".scratch/b/probe.txt": "a probe's captu
 
 class MergeKeeps(CampaignCase):
     def criteria(self, pid: str, text: str) -> None:
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", text))
-        self.git(self.home, "commit", "-qam", f"{pid} criteria")
+        self.git(self.records, "commit", "-qam", f"{pid} criteria")
 
     def spec(self, jid: str) -> dict[str, Any]:
         result: dict[str, Any] = json.loads((self.root / "jobs" / jid / "spec.json").read_text())

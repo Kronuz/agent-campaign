@@ -18,13 +18,13 @@ class EvidenceRounds(CampaignCase):
     def feat_quest(self) -> Path:
         self.ok(self.home, "new", "feat", "--title", "feat", "--risk", "normal", "--check", "unit=python3 app.py")
         self.ok(self.home, "set", "feat", "files=app.py", "lenses=correctness")
-        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief = self.records / ".campaign/demo/quests/feat.md"
         text = brief.read_text()
         start = text.index("## Acceptance criteria")
         end = text.index("\n## ", start + 1)
         brief.write_text(f"{text[:start]}## Acceptance criteria\n\n{CRITERIA}{text[end:]}")
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-q", "-m", "criteria")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-q", "-m", "criteria")
         self.ok(self.home, "config", "evidence_budget=2")
         self.ok(self.home, "start", "feat")
         return self.wt("feat")
@@ -35,7 +35,7 @@ class EvidenceRounds(CampaignCase):
     def rounds_now(self) -> int:
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
             return tool.reviews.evidence_rounds(c, "feat", tool.jobs.all_jobs())
 
     def open_item(self) -> str:
@@ -72,8 +72,8 @@ class EvidenceRounds(CampaignCase):
         state["quests"]["feat"]["tasks"] = {
             t: {"files": ["app.py"], "branch": f"quest/demo/feat--{t}"} for t in ("T1", "T2")
         }
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "two planned steps")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "two planned steps")
         for n in range(3):
             self.commit(wt, {"app.py": f"print({n + 20})\n"})
             self.ok(wt, *self.proof(wt, str(n)))
@@ -108,8 +108,8 @@ class EvidenceRounds(CampaignCase):
                 "base": f"{head}^",
             }
         state.setdefault("converge", {})["feat"] = {"at": time.time() + 1}  # a decision after both steps began
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "two steps, then a decision")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "two steps, then a decision")
         time.sleep(1.1)
         for n in range(2):
             self.commit(wt, {"app.py": f"print({n + 41})\n"})

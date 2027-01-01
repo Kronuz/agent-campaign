@@ -91,9 +91,9 @@ class ApprovePending(CampaignCase):
 
     def test_an_approve_pending_a_job_that_did_not_pass_is_refused_naming_it(self) -> None:
         wt = self.started("feat", files="app.py", risk="normal", lenses="correctness")
-        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief = self.records / ".campaign/demo/quests/feat.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print('feature')\n"})
         self.round_ended(wt, "feat")
         self.verified("feat")

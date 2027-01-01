@@ -19,7 +19,7 @@ ID = r"\d{6}-\d{6}-[0-9a-f]{6}"
 
 def set_state(case: CampaignCase, wt: Path, pid: str, state: str) -> None:
     """Commits State STATE in the quest's journal, unless it already says so."""
-    path = wt / f".campaign/demo/journal/{pid}.md"
+    path = case.record_path(wt, f".campaign/demo/journal/{pid}.md")
     text = re.sub(r"^State:.*$", lambda _: f"State: {state}", path.read_text(), count=1, flags=re.M)
     if text != path.read_text():
         case.commit(wt, {f".campaign/demo/journal/{pid}.md": text})
@@ -38,9 +38,9 @@ class RoundState(CampaignCase):
         self.env["CAMPAIGN_STRACE"] = ""
 
     def criteria(self, pid: str, text: str) -> None:
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", text))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
 
     def code(self, wt: Path) -> str:
         return self.git(wt, "log", "-1", "--format=%H", "--", ".", ":(exclude).campaign")[:12]
@@ -192,7 +192,7 @@ class Waiting(CampaignCase):
         wt = self.started("feat", files="app.py", after="dep")
         set_state(self, wt, "feat", f"evidence round at {self.git(wt, 'rev-parse', 'HEAD').strip()}")
         stamp = time.time() - 7200
-        for path in (wt / ".campaign/demo/journal/feat.md", self.wt("dep") / ".campaign/demo/journal/dep.md"):
+        for path in (self.journal_of("feat"), self.journal_of("dep")):
             os.utime(path, (stamp, stamp))
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):

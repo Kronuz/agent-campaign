@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import os
 import select as os_select
 import signal
@@ -19,12 +18,12 @@ from typing import Any
 from .alarm import watch_calls
 from .campaign import Campaign, find_campaign
 from .ci import forget_ci
-from .core import FLIGHT, TERMINAL, Json, git, jobs_dir, plural, read_json, write_json
+from .core import FLIGHT, TERMINAL, Busy, Json, git, jobs_dir, plural, read_json, write_json
 from .jobs import all_jobs, attempt_dir, job_summary, load_job, resolve_job
 from .journals import journal_state
 from .leads import watch_leads
 from .mail import fetch_peers, inbox, mailbox, peers, push_outbox
-from .repo import common_dir, frozen, has_ref, rev, same_repo
+from .repo import common_dir, frozen, has_ref, locked, rev
 from .runner import ensure_worker, reap, worker_log
 from .state import branches
 from .title import keep_title
@@ -38,7 +37,7 @@ def branch_heads(c: Campaign) -> dict[tuple[str, str], str]:
     for pid, p in c.quests.items():
         if p["status"] in FLIGHT:
             repo = c.repo(p)
-            where = [repo] if same_repo(repo, c.home) else [repo, c.home]
+            where = [repo] if c.in_home(repo) else [repo, c.home]
             for name, branch, _, _ in branches(c, pid):
                 found = [rev(r, branch) for r in where if has_ref(r, branch)]
                 if found:
@@ -130,9 +129,10 @@ def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
 
     def exchange() -> None:  # the peers' outboxes, and this one's, about once a minute
         if peers(c) and time.time() - exchanged[0] >= float(os.environ.get("CAMPAIGN_PEER_SECONDS", "60")):
-            fetch_peers(c)
-            push_outbox(c)
-            exchanged[0] = time.time()
+            with contextlib.suppress(Busy):  # the records are moving: the next tick exchanges
+                fetch_peers(c, 0)
+                push_outbox(c)
+                exchanged[0] = time.time()
 
     tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
     start = start or time.time()
@@ -158,8 +158,7 @@ def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
         nonlocal c
         last = made[0]
         if fresh:  # as the writer leaves it: a command writes mail before the state
-            with open(Path(common_dir(c.home)) / "campaign.lock", "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_SH)
+            with locked(c.home, shared=True):
                 loaded[0] = state_stamp(c)
                 c = Campaign(c.home, c.name)
         elif state_stamp(c) != loaded[0]:  # the lead landed, started or set something

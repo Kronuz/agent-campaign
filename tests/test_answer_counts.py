@@ -27,7 +27,7 @@ class AnswerCounts(CampaignCase):
 
     def asked(self, pid: str, ago: float) -> None:
         """Commits PID's journal State ASK, dated AGO seconds before now."""
-        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"
+        path = self.record_path(self.wt(pid), f".campaign/demo/journal/{pid}.md")
         text = re.sub(r"^State:.*$", f"State: {ASK}", path.read_text(), count=1, flags=re.M)
         text += f"\n- asked the lead, {ago:.0f} s ago\n"  # each commit changes the journal
         env, dated = self.env, f"@{int(time.time() - ago)} +0000"

@@ -36,9 +36,9 @@ class EvidenceReads(CampaignCase):
         (self.root / "gh.json").write_text(json.dumps(self.runs))
 
     def criterion(self, pid: str, text: str) -> None:
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", text))
-        self.git(self.home, "commit", "-qam", f"{pid}: criteria")
+        self.git(self.records, "commit", "-qam", f"{pid}: criteria")
 
     def journal(self, wt: Path, pid: str, rows: str) -> None:
         self.commit(wt, {f".campaign/demo/journal/{pid}.md": f"## Evidence\n\n{rows}"})

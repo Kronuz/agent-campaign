@@ -73,6 +73,7 @@ from .state import (
     off_release,
     overlap,
     parse_check,
+    pin,
     placed,
     record_scopes,
     refuse_dead,
@@ -138,6 +139,8 @@ def cmd_config(a: argparse.Namespace) -> int:
                 elif key == "peers" and sep and all(re.fullmatch(r"[\w.-]+=\S+", x) for x in csv(value)):
                     c.state["peers"] = csv(value)
                 elif key in ("outbox", "suite", "pin_check", "code") and sep:
+                    if key == "code":
+                        c.point(False)  # the repository it named no longer finds this home; `save` names the new one
                     c.state[key] = value
                 elif key.startswith("suite.") and NAME_RE.fullmatch(key[6:]) and sep:
                     c.state.setdefault("suites", {})[key[6:]] = value
@@ -596,19 +599,19 @@ def cmd_start(a: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
         wt = worktree_path(repo, c.name, name)
-        apart = not same_repo(repo, c.home)  # a quest in another repository keeps its journal in the home
+        apart = not c.in_home(repo)  # a quest in another repository keeps its journal in the home
         for path, home in [(wt, repo), *([(worktree_path(c.home, c.name, name), c.home)] if apart else [])]:
             if path.exists():
                 if why := half_made(home, path, branch):
                     die(f"{path} exists: {why}")
                 print(f"cleared {path} and {branch}: an interrupted start left them clean and commitless")
+        told = [] if a.task else tell_peers(c, a.id)  # first: a start that cannot tell them makes nothing
         if has_ref(repo, branch):
             git(repo, "worktree", "add", "-q", str(wt), branch)
             base = merge_base(repo, base, branch)
         else:
             git(repo, "worktree", "add", "-q", "-b", branch, str(wt), base)
-        gitdir = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir"))
-        (gitdir / "campaign-home").write_text(f"{c.home}\n{c.name}\n")
+        pin(wt, c.name, c.home)
         jwt = journal_worktree(c, name, branch) if apart else wt
         work = Path(c.meta) / "journal" / f"{name}.md"
         if not (jwt / work).exists():
@@ -634,9 +637,8 @@ def cmd_start(a: argparse.Namespace) -> int:
         p["updated"] = stamp()
         c.save(f"campaign: start {name} on {branch} at {base[:12]}")
     print(f"{name}: {branch} in {wt}" + (f"; its journal in {jwt}" if apart else ""))
-    if not a.task:
-        for peer in tell_peers(c, a.id):
-            print(f"told campaign {peer}'s lead that {a.id} overlaps its work (a message)")
+    for peer in told:
+        print(f"told campaign {peer}'s lead that {a.id} overlaps its work (a message)")
     return 0
 
 

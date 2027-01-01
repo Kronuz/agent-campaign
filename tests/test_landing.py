@@ -13,15 +13,15 @@ class FeatureModel(CampaignCase):
     """Evidence across merges from main, `land --merge-main`, [ci] criteria and task merges."""
 
     def criteria(self, pid: str, text: str) -> None:
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", text))
-        self.git(self.home, "commit", "-qam", f"{pid} criteria")
+        self.git(self.records, "commit", "-qam", f"{pid} criteria")
 
     def ci_green(self) -> None:
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)
@@ -166,9 +166,9 @@ class FeatureModel(CampaignCase):
 
     def test_a_fails_without_job_never_holds_a_task_merge(self) -> None:
         self.started("fix", files="app.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the value is two: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.ok(self.home, "start", "fix", "--task", "lib", "--files", "lib/**")
         task = self.wt("fix--lib")
         before = self.commit(task, {"lib/util.py": "X = 0\n"})
@@ -232,14 +232,14 @@ class Increments(CampaignCase):
         self.ok(self.home, "wait", "--quest", "big", "--timeout", "60")
         self.fails(self.home, "land", "big", "--upto", first, match="--reason")
         why = "behavior-preserving refactor"
-        brief = self.home / ".campaign/demo/quests/big.md"
+        brief = self.records / ".campaign/demo/quests/big.md"
         text = brief.read_text()
         start = text.index("## May land early")
         brief.write_text(text[:start] + "## May land early\n\nNone.\n")
-        self.git(self.home, "commit", "-qam", "nothing lands early")
+        self.git(self.records, "commit", "-qam", "nothing lands early")
         self.fails(self.home, "land", "big", "--upto", first, "--reason", why, match="says None under 'May land early'")
         brief.write_text(text)  # the template's placeholder: internal code behind tests may land early
-        self.git(self.home, "commit", "-qam", "the default")
+        self.git(self.records, "commit", "-qam", "the default")
         self.verified("big")
         self.fails(self.home, "land", "big", "--upto", "quest/demo/big", "--reason", why, match="the whole quest")
         self.ok(self.home, "land", "big", "--upto", first, "--reason", why)
@@ -251,11 +251,11 @@ class Increments(CampaignCase):
     def test_a_planned_increment_lands_at_the_branch_head(self) -> None:
         wt = self.started("big", files="lib/**", risk="normal", check="unit=true")
         head = self.commit(wt, {"lib/util.py": "X = 5\n"}, "task 1 of 3")
-        brief = self.home / ".campaign/demo/quests/big.md"
+        brief = self.records / ".campaign/demo/quests/big.md"
         text = brief.read_text()
         start = text.index("## May land early")
         brief.write_text(text[:start] + "## May land early\n\nEach task whose rows do not regress, with its test.\n")
-        self.git(self.home, "commit", "-qam", "tasks land as increments")
+        self.git(self.records, "commit", "-qam", "tasks land as increments")
         self.verified("big")
         self.ok(self.home, "land", "big", "--upto", head, "--reason", "task 1, its rows do not regress")
         p = self.quest("big")
@@ -404,8 +404,8 @@ class Integration(CampaignCase):
     def test_github_ci_must_be_green_at_the_target(self) -> None:
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         wt = self.started("fix", files="app.py", check="unit=true")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.verified("fix")
@@ -421,8 +421,8 @@ class Integration(CampaignCase):
     def test_landing_without_ci_needs_a_reason_and_is_recorded(self) -> None:
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         wt = self.started("fix", files="app.py", check="unit=true")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.verified("fix")
@@ -529,7 +529,7 @@ class Recovery(CampaignCase):
             "mode": "merge",
             "at": "now",
         }
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
         self.git(self.home, "merge", "-q", "--no-ff", "-m", "crash after this", head)  # main moved, then the lead died
         self.assertIn("interrupted", self.ok(self.home, "check").out)
         r = self.ok(self.home, "new", "next", "--title", "next")
@@ -542,8 +542,8 @@ class Recovery(CampaignCase):
         head = self.commit(wt, {"app.py": "print(2)\n"})
         state = self.state()
         state["landing"] = {"id": "fix", "target": head, "final": True, "mode": "ff", "at": "now"}
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "intent on disk")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "intent on disk")
         r = self.ok(self.home, "new", "next", "--title", "next")
         self.assertIn("main never moved", r.err)
         self.assertEqual(self.quest("fix")["status"], "active")

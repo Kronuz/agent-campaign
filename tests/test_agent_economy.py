@@ -101,7 +101,7 @@ class AgentEconomy(CampaignCase):
 
     def long_journal(self) -> Path:
         wt = self.started("fix", files="app.py")
-        path = wt / ".campaign" / "demo" / "journal" / "fix.md"
+        path = self.record_path(wt, ".campaign") / "demo" / "journal" / "fix.md"
         doing = "".join(f"- step {n}: did a thing\n  and noted it\n" for n in range(1, 101))
         text = path.read_text().replace("## Doing\n", "## Doing\n\n" + doing, 1)
         path.write_text(text)

@@ -42,7 +42,7 @@ class Style(CampaignCase):
         out = self.ok(self.home, "map").out
         self.assertIn("- 🔥 **fix**", out)
         self.assertIn(f"Failing: {failed} failed", out)
-        journal = wt / ".campaign/demo/journal/fix.md"
+        journal = self.record_path(wt, ".campaign/demo/journal/fix.md")
         journal.write_text(journal.read_text() + f"\n{failed} failed on purpose: the overflow check.\n")
         self.assertIn("- 🔨 **fix**", self.ok(self.home, "map").out, "a failure its journal names still burns")
         data = json.loads(self.ok(self.home, "brief", "--json").out)
@@ -99,9 +99,9 @@ class Sidebar(CampaignCase):
             "--check",
             "unit=true",
         )
-        plan = self.home / ".campaign/demo/PLAN.md"  # PLAN.md orders M2 first, unlike the quests
+        plan = self.records / ".campaign/demo/PLAN.md"  # PLAN.md orders M2 first, unlike the quests
         plan.write_text(plan.read_text().replace("| <M1> | <ids> | <command> |", "| M2 | b | |\n| M1 | a | |"))
-        self.git(self.home, "commit", "-q", "-am", "milestones")
+        self.git(self.records, "commit", "-q", "-am", "milestones")
         self.ok(self.home, "new", "b", "--title", "b", "--risk", "low", "--files", "README.md", "--milestone", "M2")
         self.assertIn("set-progress|0.0000|--label|demo M2: 0 of 1 quests landed · launchable: b|", calls.read_text())
         self.ok(self.home, "start", "a")
@@ -231,20 +231,20 @@ class Sidebar(CampaignCase):
 
 class Map(CampaignCase):
     def test_the_map_shows_intent_result_documents_and_progress(self) -> None:
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         text = plan.read_text().replace(
             "- <what success means, measurably>", "- Totals print right,\n  in every locale"
         )
         text = text.replace("| <M1> | <ids> | <command> |", "| M1 | fix, open | python3 app.py |")
         plan.write_text(text)
-        self.git(self.home, "commit", "-q", "-am", "plan")
+        self.git(self.records, "commit", "-q", "-am", "plan")
         wt = self.started("fix", files="app.py,docs/**", milestone="M1")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("## Outcome\n", "## Outcome\n\nPrints two instead of one.\n", 1))
-        self.git(self.home, "commit", "-q", "-am", "fix outcome")
+        self.git(self.records, "commit", "-q", "-am", "fix outcome")
         journal = ".campaign/demo/journal/fix.md"
         result = (
-            (wt / journal)
+            self.record_path(wt, journal)
             .read_text()
             .replace(
                 "## Result\n", "## Result\n\nPrints 2; 1.0 ms per call (job x). How: docs/mechanisms/print.md.\n", 1
@@ -255,7 +255,7 @@ class Map(CampaignCase):
         self.ok(self.home, "map", "--write")
         self.ok(self.home, "new", "open", "--title", "Open work", "--files", "README.md", "--milestone", "M1")
         self.ok(self.home, "land", "fix")
-        written = (self.home / ".campaign/demo/MAP.md").read_text()
+        written = (self.records / ".campaign/demo/MAP.md").read_text()
         self.assertIn("- ✅ **fix**", written, "the landing did not refresh MAP.md")
         out = self.ok(self.home, "map").out
         self.assertIn("- 🎯 Totals print right, in every locale\n", out)
@@ -274,7 +274,7 @@ class Map(CampaignCase):
         self.assertIn("\033[", colored)
         self.assertEqual(re.sub(r"\033\[[0-9;]*m", "", colored), out, "color changed the map's text")
         self.ok(self.home, "map", "--write")
-        self.assertNotIn("\033", (self.home / ".campaign/demo/MAP.md").read_text(), "MAP.md holds color codes")
+        self.assertNotIn("\033", (self.records / ".campaign/demo/MAP.md").read_text(), "MAP.md holds color codes")
 
     def test_work_done_before_the_campaign_is_recorded_on_the_map(self) -> None:
         self.env.update(GIT_AUTHOR_DATE="2026-10-01T12:00:00", GIT_COMMITTER_DATE="2026-10-01T12:00:00")
@@ -282,13 +282,13 @@ class Map(CampaignCase):
         for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
             self.env.pop(key)
         self.ok(self.home, "new", "pins", "--title", "Pins at head", "--risk", "normal")
-        (self.home / ".campaign/demo/quests/pins.md").write_text(
+        (self.records / ".campaign/demo/quests/pins.md").write_text(
             "# pins: Pins at head\n\n## Outcome\n\nEvery library at its head.\n\n## Acceptance criteria\n\n"
             "- A1 [artifact] Pins at head: `docs/status/pins.md`\n"
             "- A2 [artifact] Pins checked in CI: `docs/status/pins.md`\n"
             "- A3 [artifact] Pins listed: `docs/status/pins.md`\n"
         )
-        journal = self.home / ".campaign/demo/journal/pins.md"
+        journal = self.records / ".campaign/demo/journal/pins.md"
         journal.parent.mkdir(parents=True, exist_ok=True)
         journal.write_text(
             "# pins: journal\n\nState: landed\n\n## Evidence\n\n| Criterion | Evidence |\n|---|---|\n"
@@ -296,8 +296,8 @@ class Map(CampaignCase):
             '| A3 | `docs/status/pins.md`: "[x] K9 pins listed" |\n\n'
             "## Result\n\nAll 12 pins at head; CI green.\n"
         )
-        self.git(self.home, "add", ".campaign")
-        self.git(self.home, "commit", "-q", "-m", "history: pins")
+        self.git(self.records, "add", ".campaign")
+        self.git(self.records, "commit", "-q", "-m", "history: pins")
         self.fails(self.home, "land", "pins", "--earlier", match="--record")
         reason = "docs/status/pins.md; reviewed in docs/reviews/pins.md, APPROVE; CI run 1"
         self.ok(self.home, "land", "pins", "--record", old, "--earlier", "--reason", reason)
@@ -310,9 +310,9 @@ class Map(CampaignCase):
         self.assertIn("; left open: A2, A3)", out)  # A3 quotes what the ledger never says
         self.assertIn("Result: All 12 pins at head; CI green.", out)
         self.assertNotIn("none yet", out)  # reviewed by the process of its time
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         plan.write_text(plan.read_text().replace("| <M1> | <ids> | <command> |", "| M9 | | grep -E 'a\\|b' x |"))
-        self.git(self.home, "commit", "-q", "-am", "an empty milestone")
+        self.git(self.records, "commit", "-q", "-am", "an empty milestone")
         out = self.ok(self.home, "map").out
         self.assertIn("## ⬜ M9: no quests yet", out)
         self.assertIn("Validation on main: grep -E 'a|b' x\n", out, "an escaped pipe split the cell")

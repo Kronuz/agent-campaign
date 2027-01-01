@@ -23,13 +23,13 @@ class TodoHolds(CampaignCase):
         """Starts PID, with criteria (and LENSES), and returns its worktree."""
         self.ok(self.home, "new", pid, "--title", pid, "--risk", "normal", "--check", "unit=python3 app.py")
         self.ok(self.home, "set", pid, f"files={pid}.py,app.py", *([f"lenses={lenses}"] if lenses else []))
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         text = brief.read_text()
         start = text.index("## Acceptance criteria")
         end = text.index("\n## ", start + 1)
         brief.write_text(f"{text[:start]}## Acceptance criteria\n\n{CRITERIA}{text[end:]}")
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-q", "-m", "criteria")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-q", "-m", "criteria")
         self.ok(self.home, "start", pid)
         return self.wt(pid)
 
@@ -54,7 +54,7 @@ class TodoHolds(CampaignCase):
     def journal(self, wt: Path, pid: str, state: str = "", note: str = "") -> None:
         """Commits PID's journal with State STATE (else as it is) and NOTE appended."""
         rel = f".campaign/demo/journal/{pid}.md"
-        text = (wt / rel).read_text()
+        text = self.record_path(wt, rel).read_text()
         if state:
             text = re.sub(r"^State:.*$", f"State: {state}", text, count=1, flags=re.M)
         self.commit(wt, {rel: text + (f"\n{note}\n" if note else "")})

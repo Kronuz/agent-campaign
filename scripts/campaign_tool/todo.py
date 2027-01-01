@@ -31,14 +31,14 @@ from .campaign import (
     waiter_outcomes,
 )
 from .ci import forget_ci
-from .core import FLIGHT, CampaignError, Json, atomic_write, git, plural, section, stamp_time
+from .core import FLIGHT, Busy, CampaignError, Json, atomic_write, git, plural, registered, section, stamp_time
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
 from .evidence import READY as ROUND  # the State that opens a round; READY is the to-do's own
 from .jobs import quest_jobs
 from .journals import journal_text, state_of
-from .mail import leave_message, recorded_lead, surface_spaces, todo_mail, todo_mail_file
+from .mail import announce, put, recorded_lead, sending, surface_spaces, todo_mail, todo_mail_file
 from .map import first_paragraph
-from .repo import ancestor, code_tree, frozen, has_ref, rev, same_repo
+from .repo import ancestor, code_tree, frozen, has_ref, rev
 from .reviews import (
     RULING_WAITS,
     converge_item,
@@ -49,7 +49,7 @@ from .reviews import (
     ruling_waits,
     task_gaps,
 )
-from .state import branches, registry
+from .state import branches
 from .worker import drains, light_slots, light_weight
 
 KINDS = (
@@ -100,7 +100,7 @@ def round_at_head(c: Campaign, k: str, p: Json, jobs: list[Json]) -> bool:
         if not ready(state):
             break
         since, setter = at, commit
-    mine = same_repo(repo, c.home)
+    mine = c.in_home(repo)
 
     def after(j: Json) -> bool:
         commit = j["spec"].get("commit") or ""
@@ -482,20 +482,25 @@ def lasts(c: Campaign, record: Json, tokens: set[str]) -> bool:
 
 def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool:
     """One look at C's to-do (`mail_pass`), one process at a time, on C's state as it stands once the
-    lock is held: a look that read it before another's mail or the lead's close never acts on it."""
-    with open(todo_mail_file(c).with_suffix(".lock"), "w") as lock:
+    lock is held: a look that read it before another's mail or the lead's close never acts on it. The
+    look holds C's move gate (`sending`) from before its record to its message, asked without waiting:
+    during `campaign migrate` it raises `Busy` with nothing recorded, and the next one looks again."""
+    with sending(c, 0) as here, open(todo_mail_file(here).with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return mail_pass(Campaign(c.home, c.name), jobs, now, workspace)
+        pending, sent = mail_pass(Campaign(here.home, here.name), jobs, now, workspace)
+    if sent:
+        announce(here, *sent, "the lead")  # the wake is the notice
+    return pending
 
 
-def mail_pass(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool:
+def mail_pass(c: Campaign, jobs: list[Json], now: float, workspace: str) -> tuple[bool, tuple[Path, Json] | None]:
     """One look at C's to-do for its live lead, whose cmux workspace is WORKSPACE: when an item is new
     or was last sent `repeat_seconds` ago, or the list differs from the one last sent (an item came
     or left, or its gap or command changed: `said`), every item goes in one message, critical path
     first, that replaces the one before (`settled`); an item first sent `escalate_after` ago and
     undone is told to the owner once, and draws a pill in the lead's workspace while one is.
     Recorded, with when each item was first and last sent and what was sent, in `todo_mail_file`.
-    True while the list holds items."""
+    True while the list holds items, and the message it left (`put`: the caller holds the gate)."""
     records = todo_mail(c)
     rec: Json = dict(records.get(c.ident) or {})
     forget_ci()  # CI that was running may have finished
@@ -543,9 +548,7 @@ def mail_pass(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
     rec["pill"] = drawn
     records[c.ident] = rec
     atomic_write(todo_mail_file(c), json.dumps(records, indent=2) + "\n")
-    if text:
-        leave_message(c, "", text, "campaign", quietly=True, settles={"todo": rec["token"]})  # the wake is the notice
-    return bool(items)
+    return bool(items), put(c, "", text, "campaign", settles={"todo": rec["token"]}) if text else None
 
 
 SCAN = 30.0  # seconds between the worker's looks at which campaign's to-do is due
@@ -556,16 +559,16 @@ _failed: dict[str, float] = {}  # campaign ident -> when its look last failed, w
 def lead_todo(jobs: list[Json], now: float) -> bool:
     """The worker's tick: at most every SCAN seconds, looks at the registered campaign longest
     unlooked whose recorded lead cmux lists, once `mail_every` passed for it (`mail_todo`); a
-    campaign with no recorded lead is skipped unread. True while cmux lists a recorded lead: the
-    worker stays to mail it."""
+    campaign with no recorded lead is skipped unread, and one whose records are moving is passed over
+    for the next longest unlooked, in the same tick. True while cmux lists a recorded lead: the worker
+    stays to mail it."""
     last = _scanned[0]
     if now - float(last["at"]) < SCAN:
         return bool(last["pending"])
     led: list[tuple[str, Path, str]] = []
-    folder = registry()
-    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
-        if lead := recorded_lead(f.name):
-            led.append((f.name, Path(f.read_text().strip()), lead))
+    for name, there in registered().items():
+        if lead := recorded_lead(name):
+            led.append((name, there.parents[1], lead))
     spaces = surface_spaces() if led else None
     due: list[tuple[float, Campaign, str]] = []
     live = [(name, home, lead) for name, home, lead in led if spaces is not None and lead in spaces]
@@ -578,12 +581,16 @@ def lead_todo(jobs: list[Json], now: float) -> bool:
         looked = max(float(rec.get("looked", float("-inf"))), _failed.get(c.ident, float("-inf")))
         if now - looked >= mail_every():
             due.append((looked, c, spaces[lead] if spaces else ""))
-    if due:
-        _, c, workspace = min(due, key=lambda d: d[0])
+    due.sort(key=lambda d: d[0])
+    while due:  # one look a tick
+        _, c, workspace = due.pop(0)
         try:
             mail_todo(c, jobs, now, workspace)
+        except Busy:  # its records are moving: the next campaign now, this one at a later scan
+            continue
         except Exception as e:  # a campaign the worker cannot read never stops its queue
             _failed[c.ident] = now
             print(f"campaign: the to-do of {c.name} failed: {e}", file=sys.stderr)
-    _scanned[0] = {"at": now if len(due) <= 1 else now - SCAN, "pending": bool(live)}  # the rest, next tick
+        break
+    _scanned[0] = {"at": now - SCAN if due else now, "pending": bool(live)}  # the rest, next tick
     return bool(live)
