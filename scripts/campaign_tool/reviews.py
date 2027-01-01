@@ -208,12 +208,14 @@ def drift(
     target: str,
     accepted: dict[str, str],
     *,
+    since: str,
     diffs: dict[str, str] | None = None,
     tested: Sequence[str] = (),
 ) -> list[str]:
-    """Quest paths whose own changes at target differ from what was accepted: a path's blob, or with
-    DIFFS its changed lines, so main's lines merged into a quest file keep it. Only the quest's own
-    changes count, and documentation no TESTED glob matches never does."""
+    """Quest paths whose own changes at target differ from what was accepted at SINCE: a path's blob,
+    or with DIFFS its changed lines, so main's lines merged into a quest file keep it. Only the quest's
+    own diff against its merge base with main counts: an accepted path it no longer changes counts
+    unless merges of main took it off (`merged_off`), and documentation no TESTED glob matches never does."""
     base = merge_base(repo, main_head, target)
     now_paths = [x for x in changed(repo, base, target) if not is_meta(x) and not doc_path(x, tested)]
     at_target = blobs(repo, target, now_paths)
@@ -222,8 +224,24 @@ def drift(
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
     rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
-    at_main = blobs(repo, main_head, rest)
-    return out + [x for x in rest if at_main[x] != accepted[x]]
+    return out + [x for x in rest if not merged_off(repo, main_head, since, target, x)]
+
+
+def merged_off(repo: Path, main_head: str, since: str, target: str, path: str) -> bool:
+    """Whether only merges of main changed PATH on TARGET's first-parent line after SINCE: each commit
+    there that changes it is a merge that takes it from a parent main holds (MAIN_HEAD's ancestor)
+    that changed it since their merge base (what the merge brings). A commit that is no merge, a
+    merge of another branch (a task's), or one that edits PATH or takes an untouched side's copy (a
+    resolution reverting the quest's change), changes what was reviewed."""
+    line = git(repo, "log", "--first-parent", "--format=%H %P", f"{since}..{target}", "--", path).splitlines()
+    for commit, first, *others in (x.split() for x in line):
+        if not others:
+            return False
+        blob = blobs(repo, commit, [path])[path]
+        brought = [p for p in others if blobs(repo, p, [path])[path] == blob and ancestor(repo, p, main_head)]
+        if not any(blob != blobs(repo, merge_base(repo, first, p), [path])[path] for p in brought):
+            return False
+    return True
 
 
 # the whole verdict is one word: "APPROVE WITH CONDITIONS" is no APPROVE
@@ -936,7 +954,13 @@ def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]
             )
         elif lens != "design":  # design approves the approach before the code exists
             moved_since = drift(
-                repo, main_head, target, acc["blobs"], diffs=acc.get("diffs"), tested=c.state.get("tested_docs", [])
+                repo,
+                main_head,
+                target,
+                acc["blobs"],
+                since=acc["commit"],
+                diffs=acc.get("diffs"),
+                tested=c.state.get("tested_docs", []),
             )
             upstream = [x for x in changed(repo, acc.get("base", base), base) if not is_meta(x)]
             if moved_since:

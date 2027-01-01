@@ -798,7 +798,9 @@ def cmd_accept(a: argparse.Namespace) -> int:
                 die(f"{rel}: no 'Commit:' line naming the reviewed commit in {repo}")
             reviewed = rev(repo, r["commit"])
             seen = own_blobs(repo, main_head, reviewed)
-            since = drift(repo, main_head, commit, seen, diffs=own_diffs(repo, main_head, reviewed), tested=docs)
+            since = drift(
+                repo, main_head, commit, seen, since=reviewed, diffs=own_diffs(repo, main_head, reviewed), tested=docs
+            )
             if r["verdict"] == "APPROVE" and since:
                 die(
                     f"the review approved {reviewed[:12]}; {commit[:12]} changes {', '.join(since[:8])} since: "
