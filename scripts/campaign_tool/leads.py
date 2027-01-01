@@ -253,6 +253,7 @@ def tell_peers(c: Campaign, pid: str) -> list[str]:
             continue
         text = f"{c.name}:{pid} started and " + "; ".join(dict.fromkeys(items))
         settles = {"quest": f"{c.name}:{pid}", "ours": sorted(set(ours.get(name, [])))}
+        Campaign(Path(other["home"]), name)  # mutant A1: loaded before the gate
         with sending(Path(other["home"]), name) as peer:
             if any(m["text"] == text for m in inbox(peer, "")):
                 continue
@@ -276,6 +277,7 @@ def tell_dependents(c: Campaign, pid: str, p: Json, waiting: dict[str, list[str]
             print(f"{pid} dropped: {', '.join(ids)} wait on it; {then}")
             continue
         text = f"{c.name}:{pid} was dropped ({p.get('reason', '')}): your {', '.join(ids)} wait on it; {then}"
+        Campaign(Path(campaigns()[name]["home"]), name)  # mutant A1
         with sending(Path(campaigns()[name]["home"]), name) as peer:
             if any(m["text"] == text for m in inbox(peer, "")):
                 print(f"{name}'s lead holds this drop's notice open already")

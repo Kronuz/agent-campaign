@@ -504,6 +504,7 @@ def cmd_message(a: argparse.Namespace) -> int:
         target = here
     else:
         die(f"{lost}; or address the message as NAME:ID or NAME:")
+    Campaign(*target)  # mutant A1
     with sending(*target) as c:  # where the records are once no move runs: the reply names that place
         if pid:
             p = c.quest(pid)
