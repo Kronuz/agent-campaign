@@ -156,7 +156,6 @@ class Campaign:
         for f in closed:
             f.unlink(missing_ok=True)
         register(self.state["campaign"], self.home)
-        self.point()
         sidebar(self)
         if os.environ.get("CAMPAIGN_NO_COMMIT") == "1":
             return
