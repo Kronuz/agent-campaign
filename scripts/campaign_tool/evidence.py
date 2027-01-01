@@ -1026,12 +1026,25 @@ def fails_without_why(j: Json) -> str:
     return f"{j['id']} {state}: no result yet" if state in ("queued", "running") else f"{j['id']} {state}"
 
 
+def invalid_fails_without(j: Json) -> str:
+    """Why a --fails-without job that ended proves nothing by its own record (`fails_without_met`), with
+    the remedy; "" when it counts or has no result yet. A criterion it keeps unmet names it in its gap
+    and lists it among the runs `land --waive` accepts (`tagged_row`'s "failed"), both by this call."""
+    if j["state"].get("state") not in ("done", "failed") or fails_without_met(j):
+        return ""
+    return (
+        f"{fails_without_why(j)}: an invalid fails-without, it proves nothing: submit one whose log fails a test, "
+        f"or the lead's `land --waive {j['id']} --reason R`"
+    )
+
+
 def tagged_row(
     repo: Path, commits: list[str], entry: Json, named: Json | None = None, quest: Json | None = None, *, cid: str = ""
 ) -> Json:
     """A tagged criterion's evidence: a run of one of its tagged jobs, or the check its text names,
     that passed at one of COMMITS' code (across merges from main), and, when any is tagged, a
-    fails-without job that exited 0."""
+    fails-without job that exited 0. Without one, its invalid fails-without jobs (`invalid_fails_without`)
+    keep it unmet, listed in "failed"."""
     passed: list[str] = [named["evidence"]] if named and named["met"] else []
     why: list[str] = []
     for j in entry["runs"].values():
@@ -1052,13 +1065,15 @@ def tagged_row(
             why.append(f"{j['id']} ran other code" if state == "done" else f"{j['id']} {state}")
     readings = {j["id"]: mutant_reading(j, repo, commits, quest) for j in entry["fails"]}
     fails = [i for i, w in readings.items() if not w]
+    invalid = {j["id"]: w for j in entry["fails"] if readings[j["id"]] and (w := invalid_fails_without(j))}
     if entry["fails"] and not fails:
-        why += list(readings.values())
+        why += [invalid.get(i) or w for i, w in readings.items()]
     if fails and not passed:
         why.append(f"{', '.join(fails)} fail without the fix: no run tagged --for {cid or 'it'} passed here")
     text = ", ".join(passed) + (f"; fails without: {', '.join(fails)}" if fails else "")
     met = bool(passed) and (bool(fails) or not entry["fails"])
-    return {"journal": "jobs", "evidence": text or "none passed", "met": met, "why": [] if met else why}
+    row: Json = {"journal": "jobs", "evidence": text or "none passed", "met": met, "why": [] if met else why}
+    return {**row, "failed": list(invalid)} if invalid and not fails else row
 
 
 def ci_row(c: Campaign, p: Json, commits: list[str], ci: bool) -> Json:
@@ -1096,13 +1111,18 @@ def criteria_evidence(
     names, CI for a [ci] one (waived when not CI), else its rows in the journals' Evidence tables
     (journals written before tags, and the other kinds). A job criterion is met only at a commit where
     no run tagged for it, cited in its rows or of the check its text names failed at the code
-    (`failed_at`), but the WAIVED jobs (`land --waive`); its failure row lists them ("failed"). A row
-    citing a job still queued or running keeps its criterion unmet (`cited_in_flight`)."""
+    (`failed_at`) and no invalid fails-without job keeps it unmet (`tagged_row`), but the WAIVED jobs
+    (`land --waive`); its failure row lists them ("failed"). A row citing a job still queued or running
+    keeps its criterion unmet (`cited_in_flight`)."""
     commits = list(dict.fromkeys(commits))  # a repeated tip is one commit
     wanted = criteria(c, pid)
     p = c.quests[pid]
     every = all_jobs() if jobs is None else jobs
-    tags = {x: t for x, t in tagged(c, pid, every).items() if wanted.get(x, {}).get("kind") == "job"}
+    tags = {
+        x: {**t, "fails": [j for j in t["fails"] if j["id"] not in waived]}
+        for x, t in tagged(c, pid, every).items()
+        if wanted.get(x, {}).get("kind") == "job"
+    }
     by_id = {j["id"]: j for j in every}
     cited = citations(journals, wanted)
     against: dict[str, dict[str, dict[str, str]]] = {}
@@ -1134,8 +1154,9 @@ def criteria_evidence(
 def waivers(
     c: Campaign, pid: str, target: str, journals: dict[str, str], *, waive: list[str], reason: str
 ) -> dict[str, str]:
-    """`land --waive JOB --reason R`: each job WAIVE names, with the reason, when it is a failed run
-    that keeps a criterion of the quest unmet at TARGET (a failure row's "failed"); else it refuses."""
+    """`land --waive JOB --reason R`: each job WAIVE names, with the reason, when it is a failed run or
+    an invalid fails-without that keeps a criterion of the quest unmet at TARGET (a row's "failed", which
+    the gap names by the same reading); else it refuses."""
     if not waive:
         return {}
     if not reason:
@@ -1145,7 +1166,9 @@ def waivers(
     for jid in waive:
         if jid not in failed:
             named = f" ({', '.join(sorted(failed))})" if failed else ""
-            die(f"--waive {jid}: not a failed run keeping a criterion of {pid} unmet at {target[:12]}{named}")
+            die(
+                f"--waive {jid}: not a failed run or invalid fails-without keeping a criterion of {pid} unmet at {target[:12]}{named}"
+            )
     return dict.fromkeys(waive, reason)
 
 

@@ -457,9 +457,9 @@ def parser() -> argparse.ArgumentParser:
         metavar="JOB",
         action="append",
         default=[],
-        help="land past this failed run at the code (repeatable; with --reason, recorded with the landing): the "
-        "lead's call, for a run that failed for a cause outside the code; a commit that changes the code clears "
-        "a failure with no waiver",
+        help="land past this failed run at the code, or this invalid fails-without (it proves nothing) "
+        "(repeatable; with --reason, recorded with the landing): the lead's call, for a run that failed for a "
+        "cause outside the code; a commit that changes the code clears a failure with no waiver",
     )
     p.add_argument(
         "--merge-main",
