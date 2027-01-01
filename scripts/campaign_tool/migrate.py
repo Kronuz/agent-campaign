@@ -200,7 +200,7 @@ def move_machine(src: Path, c: Campaign) -> None:
             ours, theirs = read_json(f) or {}, read_json(to) or {}
             if f.name == "imported.json":  # both imported: neither's messages come again
                 write_json(to, {"uids": sorted({*ours.get("uids", []), *theirs.get("uids", [])})})
-            elif ours != theirs:  # a message left since the switch took its id: this one gets the next
+            elif False:
                 pid = "" if to.parent.name == "@" else to.parent.name
                 if f.parent.parent != mail or "text" not in ours or (pid and pid not in c.quests):
                     continue  # no message of a mailbox the home has: it stays
