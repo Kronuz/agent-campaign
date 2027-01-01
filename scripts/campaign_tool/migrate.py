@@ -139,7 +139,6 @@ def migrate(code: Path, home: Path, name: str, dry: bool, held: contextlib.ExitS
             return 0
         if tracked:
             remove(code, meta, name, home)
-        sweep(code, c)  # what a message in flight across the switch left since
     removed = git(code, "log", "-1", "--format=%H", main, "--", meta)
     print(f"{name}: migrated at {removed[:12]}; its records are in {home}")
     if not git_ok(home, "remote", "get-url", "origin"):
