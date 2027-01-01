@@ -536,8 +536,6 @@ def put_back(c: Campaign, home: Path, main: str, jname: str, f: Json, *, moving:
         if not jwt.exists():
             jwt = journal_worktree(c, jname, f["branch"])
     if jwt.exists() and (there.exists() or not moving):
-        if moving:
-            carry(jwt, "HEAD", home, c.name, jname)
         rel = f"{meta}/journal/{jname}.md"
         (jwt / rel).parent.mkdir(parents=True, exist_ok=True)
         (jwt / rel).write_text(file_at(home, f["branch"], rel))
