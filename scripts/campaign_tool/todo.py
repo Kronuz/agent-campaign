@@ -559,8 +559,9 @@ _failed: dict[str, float] = {}  # campaign ident -> when its look last failed, w
 def lead_todo(jobs: list[Json], now: float) -> bool:
     """The worker's tick: at most every SCAN seconds, looks at the registered campaign longest
     unlooked whose recorded lead cmux lists, once `mail_every` passed for it (`mail_todo`); a
-    campaign with no recorded lead is skipped unread. True while cmux lists a recorded lead: the
-    worker stays to mail it."""
+    campaign with no recorded lead is skipped unread, and one whose records are moving is passed over
+    for the next longest unlooked, in the same tick. True while cmux lists a recorded lead: the worker
+    stays to mail it."""
     last = _scanned[0]
     if now - float(last["at"]) < SCAN:
         return bool(last["pending"])
@@ -580,14 +581,16 @@ def lead_todo(jobs: list[Json], now: float) -> bool:
         looked = max(float(rec.get("looked", float("-inf"))), _failed.get(c.ident, float("-inf")))
         if now - looked >= mail_every():
             due.append((looked, c, spaces[lead] if spaces else ""))
-    if due:
-        _, c, workspace = min(due, key=lambda d: d[0])
+    due.sort(key=lambda d: d[0])
+    while due:  # one look a tick
+        _, c, workspace = due.pop(0)
         try:
             mail_todo(c, jobs, now, workspace)
-        except Busy:  # its records are moving: the next scan looks where they went
-            pass
+        except Busy:  # its records are moving: the next campaign now, this one at a later scan
+            continue
         except Exception as e:  # a campaign the worker cannot read never stops its queue
             _failed[c.ident] = now
             print(f"campaign: the to-do of {c.name} failed: {e}", file=sys.stderr)
-    _scanned[0] = {"at": now if len(due) <= 1 else now - SCAN, "pending": bool(live)}  # the rest, next tick
+        break
+    _scanned[0] = {"at": now - SCAN if due else now, "pending": bool(live)}  # the rest, next tick
     return bool(live)
