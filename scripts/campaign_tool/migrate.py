@@ -259,7 +259,6 @@ def keep_base(wt: Path, main: str, c: Campaign, jname: str) -> None:
     if tree(wt, "HEAD", c.meta) == want:
         return
     tip = git(wt, "rev-parse", "HEAD")
-    carry(wt, tip, c.home, c.name, jname)
     if git(wt, "write-tree", f"--prefix={c.meta}/", check=False) != want:  # not staged already, by a run that died
         git(wt, "rm", "-r", "-q", "--ignore-unmatch", "--", c.meta)
         if want:
