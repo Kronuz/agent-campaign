@@ -167,8 +167,8 @@ def switch(code: Path, c: Campaign, main: str) -> bool:
     sweep(code, c)
     if fresh and stop == "sweep":
         return False
-    for jname in left:  # a quest cleaned up since the copy is never recreated
-        move_journal(code, c, jname, flown[jname], jname in live)
+    for jname in flown:
+        move_journal(code, c, jname, flown[jname], True)
     if fresh and stop == "switch":
         return False
     for jname in left:  # the quests' branches before main's removal, so none brings a record into the code
