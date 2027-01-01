@@ -702,7 +702,7 @@ def named_jobs(views: list[tuple[str, list[Json]]], name: str) -> list[Json]:
     """The jobs `ci:NAME` means: each whose name contains NAME, and every job of a workflow named NAME
     (case ignored)."""
     low = name.lower()
-    return [j for flow, jobs in views for j in jobs if low in str(j.get("name", "")).lower() or flow.lower() == low]
+    return [j for flow, jobs in views for j in jobs if low in str(j.get("name", "")).lower()]
 
 
 def ci_names(views: list[tuple[str, list[Json]]]) -> str:
