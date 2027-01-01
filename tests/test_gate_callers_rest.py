@@ -254,7 +254,8 @@ class LockTake(CampaignCase):
     5 s mark fell between `flock` returning and the thread's cancel printed after the take."""
 
     def lock(self) -> Path:
-        return self.records_git(self.home) / "campaign.lock"
+        """The writer's lock of the repository `locked(self.home)` takes: the code's, in either layout."""
+        return Path(self.git(self.home, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "campaign.lock"
 
     def test_a_free_take_starts_no_thread(self) -> None:
         tool = campaign_module()
