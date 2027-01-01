@@ -317,6 +317,7 @@ class CampaignCase(unittest.TestCase):
         if repo == self.home:
             return self.records
         jwt = self.root / "app-campaign-wt" / repo.parent.name / repo.name
+        # else REPO: test_campaigns writes a campaign file in a library's worktree, for its landing to refuse
         return jwt if repo.parent.parent == self.root / "app-wt" and jwt.is_dir() else repo
 
     def record_path(self, repo: Path, rel: str) -> Path:
