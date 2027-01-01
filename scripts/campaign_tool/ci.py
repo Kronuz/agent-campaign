@@ -671,32 +671,65 @@ def red_main(c: Campaign, repo: Path, found: tuple[str, Json, str]) -> str:
     )
 
 
+def ci_views(repo: Path, runs: list[Json]) -> list[tuple[str, list[Json]]] | str:
+    """Each of RUNS' workflow name with its jobs (`gh run view`: name, status, conclusion), or why gh
+    cannot say."""
+    asked = [(str(run.get("name", "")), gh_start(repo, run_view(run), view_kept)) for run in runs]
+    found: list[tuple[str, list[Json]]] = []
+    for flow, ask in asked:
+        code, view = ask.result()
+        if code != 0:
+            return f"gh failed: {view}"
+        found.append((flow, list((view or {}).get("jobs", []))))
+    return found
+
+
 def ci_jobs(repo: Path, commit: str) -> list[Json] | str:
-    """The GitHub CI jobs of the runs that speak for COMMIT (`ci_at`: name, status, conclusion), or why
-    there are none."""
+    """The GitHub CI jobs of the runs that speak for COMMIT (`ci_at`: name, status, conclusion, and
+    workflow, its run's), or why there are none."""
     if not shutil.which("gh"):
         return "gh is not installed"
     ci = ci_at(repo, commit)
     if ci.code != 0:
         return f"gh failed: {ci.runs}"
-    found: list[Json] = []
-    for code, view in [x.result() for x in [gh_start(repo, run_view(run), view_kept) for run in ci.runs]]:
-        if code != 0:
-            return f"gh failed: {view}"
-        found += (view or {}).get("jobs", [])
-    return found
+    views = ci_views(repo, ci.runs)
+    if isinstance(views, str):
+        return views
+    return [{**j, "workflow": flow} for flow, jobs in views for j in jobs]
+
+
+def named_jobs(views: list[tuple[str, list[Json]]], name: str) -> list[Json]:
+    """The jobs `ci:NAME` means: each whose name contains NAME, and every job of a workflow named NAME
+    (case ignored)."""
+    low = name.lower()
+    return [j for flow, jobs in views for j in jobs if low in str(j.get("name", "")).lower() or flow.lower() == low]
+
+
+def ci_names(views: list[tuple[str, list[Json]]]) -> str:
+    """The workflow and job names of VIEWS, for a `ci:NAME` that matches none of them."""
+    return "; ".join(
+        f"workflow {flow!r}: " + (", ".join(repr(str(j.get("name", ""))) for j in jobs) or "no jobs")
+        for flow, jobs in views
+    )
 
 
 def ci_job(repo: Path, commit: str, name: str) -> str:
-    """ "success" when every CI job at COMMIT whose name contains NAME passed; else why not."""
-    jobs = ci_jobs(repo, commit)
-    if isinstance(jobs, str):
-        return jobs
-    mine = [j for j in jobs if name.lower() in str(j.get("name", "")).lower()]
-    if not jobs and unlisted_ci(repo, commit) == "running":  # "" while runs are listed
+    """ "success" when every CI job at COMMIT that `ci:NAME` means (`named_jobs`) passed; else why not."""
+    if not shutil.which("gh"):
+        return "gh is not installed"
+    ci = ci_at(repo, commit)
+    if ci.code != 0:
+        return f"gh failed: {ci.runs}"
+    views = ci_views(repo, ci.runs)
+    if isinstance(views, str):
+        return views
+    if not views and unlisted_ci(repo, commit) == "running":  # "" while runs are listed
         return f"CI job {name!r} is running"
-    if not mine:
+    if not views:
         return f"no CI job named {name!r} at {commit[:12]} (push the branch)"
+    mine = named_jobs(views, name)
+    if not mine:
+        return f"no CI job or workflow named {name!r} at {commit[:12]}; its CI has {ci_names(views)}"
     if any(j.get("status") != "completed" for j in mine):
         return f"CI job {name!r} is running"
     failed = [
@@ -708,6 +741,33 @@ def ci_job(repo: Path, commit: str, name: str) -> str:
     if gone:
         return f"CI job {', '.join(gone)} was cancelled, not failed (a newer push supersedes it; rerun it if none will)"
     return "success"
+
+
+def branch_runs(branch: str) -> list[str]:
+    """The `gh` arguments listing BRANCH's latest CI runs."""
+    fields = "databaseId,status,conclusion,name,updatedAt,attempt"
+    return ["run", "list", "--branch", branch, "--json", fields, "--limit", "50"]
+
+
+def unknown_ci_names(repo: Path, names: list[str]) -> str:
+    """A warning naming what exists when a `ci:NAME` of NAMES matches nothing in the latest run of each
+    workflow on REPO's default branch, or why gh could not say; "" when each matches or gh is absent."""
+    if not names or not shutil.which("gh"):
+        return ""
+    branch = main_branch(repo)
+    code, runs = gh_json(repo, branch_runs(branch), runs_kept)
+    views = ci_views(repo, newest(runs)) if code == 0 else f"gh failed: {runs}"
+    said = ", ".join(f"ci:{n}" for n in names)
+    if isinstance(views, str):
+        return f"warning: could not check {said} against {branch}'s CI: {first_line(views)}"
+    if not views:
+        return f"warning: {branch} has no CI runs to check {said} against"
+    miss = ", ".join(f"ci:{n}" for n in names if not named_jobs(views, n))
+    return (
+        f"warning: {miss} matches no CI job or workflow in {branch}'s latest runs; they have {ci_names(views)}"
+        if miss
+        else ""
+    )
 
 
 def ci_gates(c: Campaign, p: Json) -> list[CiGate]:
