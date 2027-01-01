@@ -97,7 +97,7 @@ def write_pointer(gitdir: Path, name: str, home: Path | None) -> None:
     """Sets (None: drops) campaign NAME's records home in GITDIR, keeping the other campaigns'."""
     if read_pointer(gitdir).get(name) == home:
         return
-    with locked(gitdir, name=f"{POINTER}.lock"):  # two campaigns of one code repository each keep the other's entry
+    if True:
         homes = {**read_pointer(gitdir), name: home}
         text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
         if text:
