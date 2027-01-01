@@ -222,7 +222,9 @@ def drift(
     if diffs is not None and out:
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
-    return out
+    rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
+    at_main = blobs(repo, main_head, rest)
+    return out + [x for x in rest if at_main[x] != accepted[x]]
 
 
 # the whole verdict is one word: "APPROVE WITH CONDITIONS" is no APPROVE
