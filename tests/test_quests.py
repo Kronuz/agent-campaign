@@ -17,6 +17,35 @@ from harness import CAMPAIGN, CampaignCase, campaign_module
 
 
 class Quests(CampaignCase):
+    def test_a_start_that_cannot_tell_an_overlapping_campaign_makes_nothing(self) -> None:
+        """The move gate's rule at `start`: its notice to another campaign goes before anything is made, so one
+        whose `migrate --undo` is under way refuses the start whole, and the start after the undo tells it."""
+        quest = ("--risk", "low", "--check", "unit=true")
+        other = self.repo("lib", {"x.py": "1\n"})
+        self.ok(other, "init", "--name", "other")
+        self.ok(other, "new", "use", "--title", "use", *quest, "--files", "use.py", "--consumes", "proto")
+        self.ok(other, "start", "use")
+        self.ok(other, "migrate")
+        self.ok(self.home, "new", "api", "--title", "api", *quest, "--files", "api.py", "--provides", "proto")
+        marker = self.root / "lib-campaign" / ".campaign" / "other" / "state.json"
+        state = json.loads(marker.read_text())
+        state["migrated"].update(step="undoing", back=[])  # as the undo's first commit leaves it
+        marker.write_text(json.dumps(state))
+
+        def made() -> tuple[str, bool]:
+            mine = json.loads((self.records / ".campaign" / "demo" / "state.json").read_text())
+            return mine["quests"]["api"]["status"], (self.root / "app-wt" / "demo" / "api").exists()
+
+        self.fails(self.home, "start", "api", match="other's records are on their way back to")
+        self.assertEqual(made(), ("planned", False))
+        self.git(marker.parent, "checkout", "--", marker.name)
+        self.ok(other, "migrate", "--undo")
+        started = self.ok(self.home, "start", "api")
+        self.assertIn("told campaign other's lead that api overlaps its work", started.out)
+        self.assertEqual(made(), ("active", True))
+        mail = (other / ".git" / "campaign-mail" / "other" / "@").glob("msg-*.json")
+        self.assertEqual(["demo:api started" in json.loads(f.read_text())["text"] for f in mail], [True])
+
     def test_wait_returns_when_an_contributor_commits_its_journal(self) -> None:
         wt = self.started("fix", files="app.py")
         waiting = subprocess.Popen(

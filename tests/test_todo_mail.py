@@ -94,6 +94,28 @@ class TodoMail(CampaignCase):
         self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
         self.assertEqual(["`campaign start top`" in m["text"] for m in self.todo_mail()], [True])
 
+    def test_a_campaign_whose_records_are_moving_holds_up_no_other_campaign_s_to_do(self) -> None:
+        """Re-review R5: the scan passes over a campaign whose records are moving, for the next in the same tick."""
+        other = self.repo("other", {"x.py": "1\n"})
+        self.ok(other, "init", "--name", "other")
+        self.ok(other, "new", "side", "--title", "side", "--risk", "low", "--files", "side.py", "--check", "unit=true")
+        (self.root / "leads" / "other").write_text(json.dumps({"surface": "surface-lead"}) + "\n")
+        self.new("top")
+
+        def mailed() -> dict[str, list[bool]]:
+            sent = {}
+            for name, home, quest in (("demo", self.home, "top"), ("other", other, "side")):
+                mail = (self.records_git(home) / "campaign-mail" / name / "@").glob("msg-*.json")
+                sent[name] = [f"`campaign start {quest}`" in json.loads(f.read_text())["text"] for f in mail]
+            return sent
+
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # demo, the first the scan looks at, is moving
+            self.look(0)
+            self.assertEqual(mailed(), {"demo": [], "other": [True]})
+        self.look(31)
+        self.assertEqual(mailed(), {"demo": [True], "other": [True]})
+
     def test_the_worker_mails_the_lead_with_no_job_queued(self) -> None:
         self.new("top")
         worker = subprocess.Popen(

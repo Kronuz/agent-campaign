@@ -1116,7 +1116,7 @@ class MoveGate(CampaignCase):
 
     def test_a_start_waits_out_a_move_of_the_campaign_it_tells(self) -> None:
         """R1's class: a send waits for a move as long as it lasts, past the wait a lock is given up after,
-        so a `start` that saved still tells the other lead."""
+        and a `start` asks before it makes anything: it tells the other lead, then it is recorded."""
         other = self.overlap()
         with self.held(other, GATE):
             starting = subprocess.Popen(
@@ -1128,12 +1128,11 @@ class MoveGate(CampaignCase):
                 text=True,
             )
             self.addCleanup(starting.kill)
-            self.wait_until(lambda: self.quest("api").get("status") == "active", timeout=60)  # saved
             time.sleep(5)  # the move lasts past $CAMPAIGN_LOCK_WAIT
-            self.assertEqual((starting.poll(), self.told(other)), (None, []))
+            self.assertEqual((starting.poll(), self.quest("api")["status"], self.told(other)), (None, "planned", []))
         said = starting.communicate(timeout=120)[0]
         self.assertEqual(starting.returncode, 0, said)
-        self.assertEqual(len(self.told(other)), 1, said)
+        self.assertEqual((self.quest("api")["status"], len(self.told(other))), ("active", 1), said)
 
     def test_a_to_do_look_mails_under_a_writer_and_records_nothing_during_a_move(self) -> None:
         """R1 (b), D2: the worker's look took no gate before its record, and its message waited on every
