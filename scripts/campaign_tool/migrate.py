@@ -84,7 +84,7 @@ def migrate(code: Path, home: Path, name: str, dry: bool, held: contextlib.ExitS
                 return 0
             die(f"{code}'s {main} holds no campaign {name}")
         c = campaign_of(code, name)
-        if c.apart or (c.quests and not any(c.in_home(c.repo(p)) for p in c.quests.values())):
+        if c.state.get("code") or (c.quests and not any(c.in_home(c.repo(p)) for p in c.quests.values())):
             print(f"{name}: records already apart: {code} holds no quest's code")
             return 0
         refused = [*unready(code, main, meta), *journal_dirt(code, c.state, meta, flying(c))]
