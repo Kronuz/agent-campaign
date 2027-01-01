@@ -927,6 +927,11 @@ def plan(
     # expectation within the queue's order
     backfill = bool(overdue) and (bool(lights) or bool(outside))
     queued = queue_order(queued, aged, holds, first, expect if backfill else None)
+    # before E the drain waits at most until the work it waits on reaches its deadline (T, where it is killed):
+    # backfill whose own deadline is past T plus DRAIN_SLACK could lengthen it more than the slack, overrunning
+    holding_on = [*lights, *(r for r in running if r["spec"].get("level") == "strict")]
+    deadlines = [*map(killed, holding_on), *(float(h["until"]) for h in outside)]
+    killed_by = max(deadlines) + drain_slack if waited_on and over < 0 else math.inf
 
     def ends_by(j: Json) -> float:
         """When work J started now must end: by the due of a ready drain that became ready before it, or now
@@ -955,9 +960,9 @@ def plan(
 
     def past_due(j: Json) -> bool:
         """Whether view J, started now, would end past what `ends_by` allows (a full batch's yield: past
-        YIELD_SECONDS more): a drain goes ahead of it."""
+        YIELD_SECONDS more), or reach its deadline past `killed_by`: a drain goes ahead of it."""
         by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
-        return now + expect(j) > by
+        return now + expect(j) > by or now + declared_seconds(j["spec"]) > killed_by
 
     # light work that could start before a drain's due: none, and it is a lull (the docstring's rule)
     before_due = any(waits_for_host(j) and not past_due(j) and j.get("job", j)["id"] not in after_drain for j in queued)
