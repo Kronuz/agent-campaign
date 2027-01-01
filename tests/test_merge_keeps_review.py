@@ -96,6 +96,17 @@ class MergeKeepsReview(CampaignCase):
         self.assertIn("changed since: rows.tsv", self.run_cli(self.home, "status", "feat").text)
         self.fails(self.home, "accept", "feat", "correctness", match="changes rows.tsv since")
 
+    def test_a1_s9_a_task_branch_merge_that_reverts_the_reviewed_change_voids_the_review(self) -> None:
+        wt, _ = self.reviewed()
+        self.ok(self.home, "accept", "feat", "correctness")
+        self.git(wt, "checkout", "-q", "-b", "task", "quest/demo/feat")
+        self.commit(wt, {"rows.tsv": ROWS}, "task reverts the row")
+        self.git(wt, "checkout", "-q", "quest/demo/feat")
+        self.git(wt, "merge", "-q", "--no-ff", "-m", "merge task", "task")  # as land.py merges a task
+        self.assertEqual(self.git(wt, "diff", "--name-only", "main", "HEAD", "--", "rows.tsv"), "")
+        self.assertIn("changed since: rows.tsv", self.run_cli(self.home, "status", "feat").text)
+        self.fails(self.home, "accept", "feat", "correctness", match="changes rows.tsv since")
+
 
 GATE_CMD = "sh -c 'cp \"$JOB_REF_GATE\"/harness/gate.sh harness/ && sh harness/gate.sh'"
 

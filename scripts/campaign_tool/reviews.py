@@ -224,20 +224,21 @@ def drift(
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
     rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
-    return out + [x for x in rest if not merged_off(repo, since, target, x)]
+    return out + [x for x in rest if not merged_off(repo, main_head, since, target, x)]
 
 
-def merged_off(repo: Path, since: str, target: str, path: str) -> bool:
+def merged_off(repo: Path, main_head: str, since: str, target: str, path: str) -> bool:
     """Whether only merges of main changed PATH on TARGET's first-parent line after SINCE: each commit
-    there that changes it is a merge that takes it from a parent that changed it since their merge
-    base (what the merge brings). A commit that is no merge, or a merge that edits PATH or takes an
-    untouched side's copy (a resolution reverting the quest's change), changes what was reviewed."""
+    there that changes it is a merge that takes it from a parent main holds (MAIN_HEAD's ancestor)
+    that changed it since their merge base (what the merge brings). A commit that is no merge, a
+    merge of another branch (a task's), or one that edits PATH or takes an untouched side's copy (a
+    resolution reverting the quest's change), changes what was reviewed."""
     line = git(repo, "log", "--first-parent", "--format=%H %P", f"{since}..{target}", "--", path).splitlines()
     for commit, first, *others in (x.split() for x in line):
         if not others:
             return False
         blob = blobs(repo, commit, [path])[path]
-        brought = [p for p in others if blobs(repo, p, [path])[path] == blob]
+        brought = [p for p in others if blobs(repo, p, [path])[path] == blob and ancestor(repo, p, main_head)]
         if not any(blob != blobs(repo, merge_base(repo, first, p), [path])[path] for p in brought):
             return False
     return True
