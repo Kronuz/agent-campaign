@@ -1,5 +1,5 @@
-"""A clean merge of main keeps an acceptance whose files it takes off the quest's own diff, and an
---inputs job's evidence when it leaves the job's inputs (Xapiand msg-863)."""
+"""A clean merge of main keeps an acceptance whose files it takes off the quest's own diff; an --inputs
+job still reads what lies under a folder its command names (Xapiand msg-863)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from unittest import mock
 
 from harness import CampaignCase, campaign_module
 
-ROWS = "a\nb\nc\nd\ne\nf\ng\n"
+ROWS = "".join(f"{c}\n" for c in "abcdefghijklmnop")
 
 
 class MergeKeepsReview(CampaignCase):
@@ -57,12 +57,53 @@ class MergeKeepsReview(CampaignCase):
         self.verified("feat")
         self.fails(self.home, "land", "feat", match="changed since: app.py")
 
+    def merged_review(self, later: bool) -> Path:
+        """The reviewer's S6 (LATER: S6b): the quest's row and main's row in rows.tsv, merged before the
+        review, which names the merge (or a later quest commit that leaves rows.tsv alone)."""
+        wt = self.started("feat", files="app.py,rows.tsv", risk="normal", lenses="correctness")
+        self.commit(self.home, {"rows.tsv": ROWS})
+        self.git(wt, "merge", "-q", "--no-edit", "main")
+        self.commit(wt, {"rows.tsv": ROWS.replace("a\n", "A\n")})
+        self.commit(self.home, {"rows.tsv": ROWS.replace("p\n", "P\n")})
+        self.git(wt, "merge", "-q", "--no-edit", "main")  # the reviewed bytes of rows.tsv are this merge's
+        if later:
+            self.commit(wt, {"app.py": "print('later')\n"})
+        self.review("feat", "correctness", "APPROVE")
+        self.ok(self.home, "accept", "feat", "correctness")
+        self.commit(self.home, {"rows.tsv": ROWS.replace("a\n", "A\n").replace("p\n", "P\n").replace("h\n", "H\n")})
+        self.git(wt, "merge", "-q", "--no-edit", "main")  # main lands the quest's row: rows.tsv leaves the diff
+        self.assertEqual(self.git(wt, "diff", "--name-only", "main", "HEAD", "--", "rows.tsv"), "")
+        return wt
+
+    def test_a1_s6_reviewed_bytes_a_merge_made_keep_the_review_when_a_merge_takes_them_off(self) -> None:
+        self.merged_review(later=False)
+        self.assertNotIn("changed since", self.ok(self.home, "status", "feat").out)
+        self.ok(self.home, "accept", "feat", "correctness")
+
+    def test_a1_s6b_so_does_a_review_of_a_later_commit_that_leaves_the_file_alone(self) -> None:
+        self.merged_review(later=True)
+        self.assertNotIn("changed since", self.ok(self.home, "status", "feat").out)
+        self.ok(self.home, "accept", "feat", "correctness")
+
+    def test_a1_s7_a_merge_whose_resolution_reverts_the_reviewed_change_voids_the_review(self) -> None:
+        wt, _ = self.reviewed()
+        self.ok(self.home, "accept", "feat", "correctness")
+        self.commit(self.home, {"lib/util.py": "X = 9\n"})  # main never touches rows.tsv
+        self.git(wt, "merge", "-q", "--no-commit", "main")
+        (wt / "rows.tsv").write_text(ROWS)  # the merge takes the untouched side's copy: the quest's row is gone
+        self.git(wt, "commit", "-q", "-am", "merge main")
+        self.assertEqual(self.git(wt, "diff", "--name-only", "main", "HEAD", "--", "rows.tsv"), "")
+        self.assertIn("changed since: rows.tsv", self.run_cli(self.home, "status", "feat").text)
+        self.fails(self.home, "accept", "feat", "correctness", match="changes rows.tsv since")
+
 
 GATE_CMD = "sh -c 'cp \"$JOB_REF_GATE\"/harness/gate.sh harness/ && sh harness/gate.sh'"
 
 
-class MergeKeepsInputsEvidence(CampaignCase):
-    """msg-863's A4: an --inputs job that copies its gate's script from a GATE ref into a folder it names."""
+class NamedFolderStaysRead(CampaignCase):
+    """msg-863's A4: an --inputs job whose command names harness/ (it copies its gate's script there from
+    a GATE ref) reads what lies under harness/, as its gate sources files there: a merge of main that
+    changes one voids its evidence. The remedy is the job's: harness/** in --inputs, or a narrower command."""
 
     def twin(self, jid: str, head: str) -> Any:
         tool = campaign_module()
@@ -71,8 +112,8 @@ class MergeKeepsInputsEvidence(CampaignCase):
             spec = tool.load_job(self.root / "jobs" / jid)["spec"]
             return tool.evidence.twin_at(spec, self.home, head, c.quests["feat"]["files"])
 
-    def test_a2_a_merge_outside_its_inputs_keeps_it_and_one_inside_voids_it(self) -> None:
-        gate = self.commit(self.home, {"harness/gate.sh": "grep -q 2 src/core.py\n", "harness/allow.tsv": "a\n"})
+    def test_a2_a_merge_under_a_folder_the_command_names_voids_an_inputs_job(self) -> None:
+        gate = self.commit(self.home, {"harness/gate.sh": "grep -q 2 src/core.py\n", "harness/env.sh": "E=1\n"})
         wt = self.started("feat", files="src/**")
         head = self.commit(wt, {"src/core.py": "X = 2\n"})
         jid = self.submit(wt, "--quest", "feat", "--inputs", "src/**", "--ref", f"GATE={gate}", "--", GATE_CMD)
@@ -80,12 +121,12 @@ class MergeKeepsInputsEvidence(CampaignCase):
         self.assertEqual(self.job(jid)["state"], "done")
         self.assertEqual(self.twin(jid, head)["id"], jid)
 
-        self.commit(self.home, {"harness/allow.tsv": "a\nb\n"})  # main's own row, under the folder cp names
+        self.commit(self.home, {"other/o.txt": "1\n"})  # outside its inputs and the folders it names
         self.git(wt, "merge", "-q", "--no-edit", "main")
         kept = self.twin(jid, self.git(wt, "rev-parse", "HEAD"))
-        self.assertIsNotNone(kept, "a merge outside the job's inputs made it other code")
-        self.assertEqual(kept["id"], jid)  # its inputs' bytes, its key, are the same
+        self.assertIsNotNone(kept, "a merge outside what the job reads made it other code")
+        self.assertEqual(kept["id"], jid)
 
-        self.commit(self.home, {"src/other.py": "Y = 1\n"})  # an input
+        self.commit(self.home, {"harness/env.sh": "E=2\n"})  # under harness/, which its command names
         self.git(wt, "merge", "-q", "--no-edit", "main")
-        self.assertIsNone(self.twin(jid, self.git(wt, "rev-parse", "HEAD")))
+        self.assertIsNone(self.twin(jid, self.git(wt, "rev-parse", "HEAD")), "harness/env.sh is read")
