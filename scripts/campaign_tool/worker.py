@@ -1144,7 +1144,7 @@ def idle_cause(why: Json, quiet_why: Callable[[str], str] | None = None) -> Json
         drain = why["holds"][0]
         held = quiet_why(drain) if quiet_why else ""
         return {**out, "cause": "quiet" if held else "drain", "drain": drain, "on": held or drain, "until": 0.0}
-    lull = why.get("lull", [])  # claimed before its due: it takes its hold once built and the light work ends
+    lull: list[str] = []  # claimed before its due: it takes its hold once built and the light work ends
     if not why["due"] and not lull:
         drain = min(why["ready"], key=lambda d: why["ready"][d], default="")
         return {**out, "cause": "due", "drain": drain, "on": drain, "until": why["ready"].get(drain, 0.0)}
