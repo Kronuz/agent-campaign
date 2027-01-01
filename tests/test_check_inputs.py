@@ -31,9 +31,9 @@ class Reads(CampaignCase):
         self.env["COLUMNS"] = "400"
 
     def criterion(self, pid: str, text: str) -> None:
-        brief = self.home / ".campaign/demo/quests" / f"{pid}.md"
+        brief = self.records / ".campaign/demo/quests" / f"{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", text))
-        self.git(self.home, "commit", "-qam", f"{pid} criteria")
+        self.git(self.records, "commit", "-qam", f"{pid} criteria")
 
     def reused(self, jid: str) -> bool:
         """Whether `job rerun JID` answers with JID itself."""

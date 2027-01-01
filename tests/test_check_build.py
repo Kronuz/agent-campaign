@@ -166,7 +166,7 @@ class CheckBuildJobs(CampaignCase):
         mine = {k: v for k, v in self.env.items() if k.startswith(("CAMPAIGN_", "QUIET_"))}
         with mock.patch.dict(os.environ, mine):
             m = campaign_module()
-            c = m.Campaign(self.home)
+            c = m.Campaign(self.records)
             every = m.jobs.all_jobs()
             for name in ("built", "soak"):
                 with self.subTest(name):
