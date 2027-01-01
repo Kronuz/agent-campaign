@@ -202,19 +202,31 @@ def all_passed(items: Any) -> bool:
     return bool(items) and all(x.get("status") == "completed" and x.get("conclusion") in ok for x in items)
 
 
-def ci_commit(repo: Path, commit: str) -> str:
-    """The commit whose CI speaks for COMMIT: itself, or, when it has no runs, its nearest
-    first-parent ancestor that differs only in campaign files or documentation, which CI workflows
-    skip (`paths-ignore`). COMMIT and its pushed ancestors are asked, all at once."""
+class CiRuns(NamedTuple):
+    commit: str  # the nearest candidate listing a run (COMMIT when none does): the commit named for it
+    code: int  # 0, else a failed ask's return code
+    runs: Any  # each workflow's newest run at the nearest candidate that ran it; a failed ask's error
+
+
+def ci_at(repo: Path, commit: str) -> CiRuns:
+    """The CI that speaks for COMMIT: per workflow, its newest run (`newest`) at the nearest of
+    `ci_candidates` that ran it, so a workflow run at a journal commit hides none of its code
+    commit's. COMMIT and its pushed ancestors are asked, all at once; one failed ask fails it."""
     asked = [
         (k, gh_start(repo, ci_runs(k), runs_kept if k == commit else ancestor_kept))
         for k in ci_candidates(repo, commit)
     ]
-    for k, runs in asked:
-        code, listed = runs.result()
-        if code == 0 and listed:
-            return k
-    return commit
+    named = ""
+    runs: dict[str, Json] = {}
+    for k, ask in asked:
+        code, listed = ask.result()
+        if code != 0:
+            return CiRuns(commit, code, listed)
+        found = newest(listed)
+        for run in found:
+            runs.setdefault(str(run.get("name")), run)
+        named = named or (k if found else "")
+    return CiRuns(named or commit, 0, list(runs.values()))
 
 
 def ci_candidates(repo: Path, commit: str) -> list[str]:
@@ -404,13 +416,12 @@ def age_of(stamp: str) -> float:
 def ci_state(repo: Path, commit: str, later: list[str]) -> str:
     if not shutil.which("gh"):
         return "gh is not installed"
-    head, commit = commit, ci_commit(repo, commit)
-    code, listed = gh_json(repo, ci_runs(commit), runs_kept)
-    if code != 0:
-        return f"gh failed: {listed}"
-    runs = [r for r in newest(listed) if r.get("name") not in later]
+    ci = ci_at(repo, commit)
+    if ci.code != 0:
+        return f"gh failed: {ci.runs}"
+    runs = [r for r in ci.runs if r.get("name") not in later]
     if not runs:
-        unlisted = "" if listed else unlisted_ci(repo, head)
+        unlisted = "" if ci.runs else unlisted_ci(repo, commit)
         if unlisted.startswith("gh failed: "):
             return unlisted
         if unlisted.startswith("stuck since "):
@@ -439,15 +450,15 @@ def suites_args(commit: str) -> list[str]:
 
 
 def unlisted_ci(repo: Path, commit: str) -> str:
-    """When no candidate of COMMIT (ci_commit's walk) lists a run: GitHub's run list can omit a
+    """When no candidate of COMMIT (`ci_at`'s walk) lists a run: GitHub's run list can omit a
     queued run for 20 minutes and more (detent msg-24), its check suite never. "running" while a
     github-actions suite at a candidate is queued or in progress and younger than QUEUE_LIMIT,
     "stuck since T" past it, "gh failed: E" when none is live and an ask failed (it cannot say), ""
     with none (or runs listed: the run list answers)."""
-    found = ci_candidates(repo, commit)
-    lists = [gh_start(repo, ci_runs(k), runs_kept if k == commit else ancestor_kept) for k in found]
-    if any(code == 0 and listed for code, listed in (x.result() for x in lists)):
+    ci = ci_at(repo, commit)
+    if ci.code == 0 and ci.runs:
         return ""
+    found = ci_candidates(repo, commit)
     gone = unpushed(repo, found[:1])  # an unpushed head has no CI: its ancestors' suites still count
     born: list[str] = []
     failed: list[str] = []
@@ -467,8 +478,8 @@ def unlisted_ci(repo: Path, commit: str) -> str:
 
 def gating_runs(repo: Path, commit: str, later: list[str]) -> list[Json]:
     """The gating CI runs (`ci_state`'s) at COMMIT."""
-    code, listed = gh_json(repo, ci_runs(ci_commit(repo, commit)), runs_kept)
-    runs = newest(listed) if code == 0 else []
+    ci = ci_at(repo, commit)
+    runs = ci.runs if ci.code == 0 else []
     return [r for r in runs if r.get("name") not in later and "databaseId" in r]
 
 
@@ -550,10 +561,10 @@ def ci_gate(c: Campaign, p: Json, target: str, ask: Callable[[str], str] | None 
     repo = c.repo(p)
     later = c.state.get("ci_later", [])
     question = ask or (lambda k: ci_state(repo, k, later))
-    own = CiGate(question(target), ci_commit(repo, target), False)
+    own = CiGate(question(target), ci_at(repo, target).commit, False)
     if decided(own.state):
         return own
-    found = [own, *(CiGate(question(k), ci_commit(repo, k), True) for k in ci_carried(c, p, target))]
+    found = [own, *(CiGate(question(k), ci_at(repo, k).commit, True) for k in ci_carried(c, p, target))]
     done = [g for g in found if decided(g.state)]
     if not done:
         return next((g for g in found if not g.state.startswith("no CI")), own)
@@ -661,15 +672,15 @@ def red_main(c: Campaign, repo: Path, found: tuple[str, Json, str]) -> str:
 
 
 def ci_jobs(repo: Path, commit: str) -> list[Json] | str:
-    """The GitHub CI jobs of every run at COMMIT (name, status, conclusion), or why there are none."""
+    """The GitHub CI jobs of the runs that speak for COMMIT (`ci_at`: name, status, conclusion), or why
+    there are none."""
     if not shutil.which("gh"):
         return "gh is not installed"
-    commit = ci_commit(repo, commit)
-    code, runs = gh_json(repo, ci_runs(commit), runs_kept)
-    if code != 0:
-        return f"gh failed: {runs}"
+    ci = ci_at(repo, commit)
+    if ci.code != 0:
+        return f"gh failed: {ci.runs}"
     found: list[Json] = []
-    for code, view in [x.result() for x in [gh_start(repo, run_view(run), view_kept) for run in newest(runs)]]:
+    for code, view in [x.result() for x in [gh_start(repo, run_view(run), view_kept) for run in ci.runs]]:
         if code != 0:
             return f"gh failed: {view}"
         found += (view or {}).get("jobs", [])

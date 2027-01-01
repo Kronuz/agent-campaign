@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from harness import CampaignCase, campaign_module, failing
@@ -18,6 +19,7 @@ T_OK = "int main(void) { return 0; }\n"
 FAKE_STRACE = """#!/bin/sh
 while [ "$1" != "--" ]; do [ "$1" = "-o" ] && { shift; out=$1; }; shift; done
 shift
+[ "$*" = true ] && { echo '1 +++ exited with 0 +++' > "$out"; exit 0; }  # tracer()'s probe
 "$@"
 code=$?
 case "$(cat "$STRACE_MODE")" in
@@ -136,6 +138,28 @@ class ReadSets(CampaignCase):
             "the trace ends before every process exits",
         )
         self.assertEqual(self.problem("10 clone(child_stack=NULL, flags=SIGCHLD) = 11\n11 +++ exited with 0 +++\n"), "")
+
+    def test_a_killed_child_has_ended_and_a_killed_root_has_not(self) -> None:
+        """A leftover `sweep` killed (the trace's `+++ killed by`) ends; the command itself killed does not."""
+        clone = "10 clone(child_stack=NULL, flags=SIGCHLD) = 11\n"
+        self.assertEqual(
+            self.problem(clone + '11 openat(AT_FDCWD, "a.h", O_RDONLY) = 3\n11 +++ killed by SIGTERM +++\n'), ""
+        )
+        killed = clone + "11 +++ exited with 0 +++\n10 +++ killed by SIGKILL +++\n"
+        (self.root / "trace").write_text(killed)
+        self.assertEqual(
+            campaign_module().strace_paths(self.root / "trace", "/r")[1], "the trace ends before every process exits"
+        )
+
+    def test_a_tracer_counts_only_when_its_probe_writes_a_trace(self) -> None:
+        """`tracer()` drops a strace whose probe exits 0 without a trace (defence: never observed)."""
+        tool = campaign_module()
+        for name, body in (("silent", "exit 0\n"), ("writes", FAKE_STRACE)):
+            fake = self.root / "bin" / f"strace-{name}"
+            fake.write_text(body if body.startswith("#!") else "#!/bin/sh\n" + body)
+            fake.chmod(0o755)
+            with self.subTest(name), unittest.mock.patch.dict(os.environ, CAMPAIGN_STRACE=str(fake)):
+                self.assertEqual(tool.tracer(), "" if name == "silent" else str(fake))
 
 
 class FalseReuse(CampaignCase):
