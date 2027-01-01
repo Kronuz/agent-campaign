@@ -572,14 +572,14 @@ the code repository's, then a gate, and a send holds one gate and nothing else.
 | A loop's send: the worker's to-do, a wait's peers, the skill's news | none | shared, never waited for: the next tick's |
 
 Every caller of the gate keeps three rules. It takes the gate before it records its effect: a
-`start` tells the overlapping campaigns before it makes anything, and a loop loads the campaign it
-sends to under that campaign's gate. A send waits only on a move, as long as the move lasts. A loop
-that finds a campaign moving passes over it for its next one in the same pass: the worker's scan
-looks at the next campaign due, and the skill's news goes to the next lead and the next sender's
-peers.
-Until quest gate-callers-rest lands, `leads.py`'s two notices and `campaign message` break rule 2.
+`start` tells the overlapping campaigns before it makes anything, and every send names its campaign
+by home and name to `sending`, which yields it loaded under that campaign's gate, so no sender reads
+its target before the gate. A send waits only on a move, as long as the move lasts. A loop that
+finds a campaign moving passes over it for its next one in the same pass: the worker's scan looks at
+the next campaign due, and the skill's news goes to the next lead and the next sender's peers.
 
-A wait for either lock that lasts 5 seconds says once, on stderr, what is held: "a command is
+A free lock is taken at the first ask, with nothing started beside it. A held one is asked again
+until it is free, and a wait that lasts 5 seconds says once, on stderr, what is held: "a command is
 writing its records or its main" for `campaign.lock`, "`campaign migrate` is moving its records"
 for the gate.
 
