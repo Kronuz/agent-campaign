@@ -31,7 +31,7 @@ from .campaign import (
     waiter_outcomes,
 )
 from .ci import forget_ci
-from .core import FLIGHT, CampaignError, Json, atomic_write, git, plural, section, stamp_time
+from .core import FLIGHT, CampaignError, Json, atomic_write, git, plural, registered, section, stamp_time
 from .evidence import JOB_ID, committed_state, iterating, journal_states, ready, set_at_head
 from .evidence import READY as ROUND  # the State that opens a round; READY is the to-do's own
 from .jobs import quest_jobs
@@ -49,7 +49,7 @@ from .reviews import (
     ruling_waits,
     task_gaps,
 )
-from .state import branches, registry
+from .state import branches
 from .worker import drains, light_slots, light_weight
 
 KINDS = (
@@ -562,10 +562,9 @@ def lead_todo(jobs: list[Json], now: float) -> bool:
     if now - float(last["at"]) < SCAN:
         return bool(last["pending"])
     led: list[tuple[str, Path, str]] = []
-    folder = registry()
-    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
-        if lead := recorded_lead(f.name):
-            led.append((f.name, Path(f.read_text().strip()), lead))
+    for name, there in registered().items():
+        if lead := recorded_lead(name):
+            led.append((name, there.parents[1], lead))
     spaces = surface_spaces() if led else None
     due: list[tuple[float, Campaign, str]] = []
     live = [(name, home, lead) for name, home, lead in led if spaces is not None and lead in spaces]

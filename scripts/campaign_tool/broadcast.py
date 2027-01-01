@@ -14,10 +14,22 @@ from pathlib import Path
 from typing import Any
 
 from .campaign import Campaign, find_campaign, resolved
-from .core import META, SKILL, CampaignError, Json, die, git, git_ok, jobs_dir, plural, read_json, write_json
+from .core import (
+    SKILL,
+    CampaignError,
+    Json,
+    die,
+    git,
+    git_ok,
+    jobs_dir,
+    plural,
+    read_json,
+    registered,
+    write_json,
+)
 from .mail import inbox, leave_message, peers, send_message
 from .repo import SHA
-from .state import campaigns, registry
+from .state import campaigns
 
 LANDED, INSTALLED = "landed", "installed"
 KINDS = (LANDED, INSTALLED)
@@ -118,10 +130,9 @@ def registry_marks() -> dict[str, int]:
     """Each registered campaign's state.json modification time: a new campaign, or a quest moving to
     the skill's repository, changes who sends and who is told."""
     marks: dict[str, int] = {}
-    folder = registry()
-    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
+    for name, there in registered().items():
         with contextlib.suppress(OSError):
-            marks[f.name] = (Path(f.read_text().strip()) / META / f.name / "state.json").stat().st_mtime_ns
+            marks[name] = (there / "state.json").stat().st_mtime_ns
     return marks
 
 
