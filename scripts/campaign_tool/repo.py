@@ -263,8 +263,8 @@ def locked(
     """Holds the lock NAME of REPO's repository (SHARED: with the others that share it), raising `Busy`
     after WAIT seconds (None: it waits). LOCK is its one writer's; GATE is the move's (`state.housed`). A
     command takes its records home's LOCK, then the code repository's, then a GATE. The lock held is the
-    file at its path: when the repository was made again while this waited, it takes the new one's. The
-    file names the process that holds it alone, which a SHARED wait says once, after NOTICE seconds."""
+    file at its path: when the repository was made again while this waited, it takes the new one's. A
+    SHARED wait without a bound says once, after NOTICE seconds, what it waits for."""
     path = Path(common_dir(repo)) / name
     mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (fcntl.LOCK_NB if shared or wait is not None else 0)
     began = time.time()
@@ -283,7 +283,7 @@ def locked(
                     if wait is not None and waited >= wait:  # bounded: two landings into each other never deadlock
                         raise Busy(f"{repo} is busy: {why}; retry") from None
                     if wait is None and waited >= NOTICE:  # said once: from here it waits without asking again
-                        print(f"campaign: waiting for {repo}: {why}{holder(path)}", file=sys.stderr)
+                        print(f"campaign: waiting for {repo}: {why}", file=sys.stderr)
                         mode &= ~fcntl.LOCK_NB
                     time.sleep(0.2)
             try:
@@ -291,21 +291,8 @@ def locked(
             except OSError:
                 mine = False
             if mine:
-                if not shared:  # who holds it alone, for a waiter to say
-                    with contextlib.suppress(OSError):
-                        os.ftruncate(fh.fileno(), 0)
-                        fh.write(str(os.getpid()))
-                        fh.flush()
                 yield
                 return
-
-
-def holder(lock: Path) -> str:
-    """The process the lock file LOCK names as holding it alone, as " (pid N)"; "" when it names none."""
-    try:
-        return f" (pid {int(lock.read_text())})"
-    except (OSError, ValueError):
-        return ""
 
 
 def same_repo(a: Path, b: Path) -> bool:

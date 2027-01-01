@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import fcntl
 import json
-import re
 import signal
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-from harness import SKILL, CampaignCase
+from harness import CAMPAIGN, SKILL, CampaignCase
 
 DIE_AT_RECORD = """
 import os, signal, sys
@@ -26,15 +25,6 @@ def dying(path, data):
     real(path, data)
 broadcast.write_json = dying
 broadcast.announce_skill()
-"""
-MOVING = """
-import sys, time
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from campaign_tool import repo
-with repo.locked(Path(sys.argv[2]), name=repo.GATE):  # as `campaign migrate` holds a home's move gate
-    print("held", flush=True)
-    time.sleep(float(sys.argv[3]))
 """
 
 
@@ -284,20 +274,25 @@ class LeadBroadcasts(CampaignCase):
 
 
 class Broadcast(CampaignCase):
-    def test_a_message_that_waits_on_a_move_says_once_which_process_moves_the_records(self) -> None:
-        """Re-review N1: a send waits for a move as long as it lasts, and names its process after a few seconds."""
-        move = subprocess.Popen(
-            [sys.executable, "-c", MOVING, str(SKILL / "scripts"), str(self.records), "8"],
-            stdout=subprocess.PIPE,
-            text=True,
-            env=self.env,
-        )
-        with move:
-            assert move.stdout is not None
-            self.assertEqual(move.stdout.readline(), "held\n")
-            sent = self.ok(self.root, "message", "demo:", "during the move", "--from", "owner")
-        said = re.findall(r"campaign: waiting for .*: `campaign migrate` is moving its records \(pid (\d+)\)", sent.err)
-        self.assertEqual(said, [str(move.pid)])
+    def test_a_message_that_waits_on_a_move_says_once_what_it_waits_for(self) -> None:
+        """Re-review N1: a send waits for a move as long as it lasts, and after a few seconds says so, once."""
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # demo's records are moving
+            sending = subprocess.Popen(
+                [sys.executable, str(CAMPAIGN), "message", "demo:", "during the move", "--from", "owner"],
+                cwd=self.root,
+                env=self.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.addCleanup(sending.kill)
+            with self.assertRaises(subprocess.TimeoutExpired, msg="the send did not wait for the move"):
+                sending.wait(timeout=7)
+        _, said = sending.communicate(timeout=60)
+        self.assertEqual(sending.returncode, 0, said)
+        waits = f"campaign: waiting for {self.records}: `campaign migrate` is moving its records"
+        self.assertEqual([line for line in said.splitlines() if "waiting for" in line], [waits])
         mail = (self.records_git(self.home) / "campaign-mail" / "demo" / "@").glob("msg-*.json")
         self.assertEqual([json.loads(f.read_text())["text"] for f in mail], ["during the move"])
 
