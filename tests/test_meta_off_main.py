@@ -729,7 +729,8 @@ class Migrate(CampaignCase):
         waiting.communicate(timeout=120)  # it read the place the records left: only what it wrote counts
         text = ["the encoder drops the last byte"]
         self.assertEqual((self.mail(self.records), self.mail(self.home)), (text, []))
-        self.assertEqual(len(json.loads((self.records / ".git" / MAIL / "imported.json").read_text())["uids"]), 1)
+        ledger = self.records / ".git" / MAIL / "imported.json"
+        self.assertEqual(len(json.loads(ledger.read_text())["uids"]) if ledger.exists() else 0, 1)
         self.assertFalse((self.home / ".git" / MAIL).exists())
         self.run_cli(self.records, "wait", "--commits", "--timeout", "5")
         self.assertEqual(self.mail(self.records), text)
