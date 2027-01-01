@@ -605,6 +605,7 @@ def cmd_start(a: argparse.Namespace) -> int:
                 if why := half_made(home, path, branch):
                     die(f"{path} exists: {why}")
                 print(f"cleared {path} and {branch}: an interrupted start left them clean and commitless")
+        told = [] if a.task else tell_peers(c, a.id)  # first: a start that cannot tell them makes nothing
         if has_ref(repo, branch):
             git(repo, "worktree", "add", "-q", str(wt), branch)
             base = merge_base(repo, base, branch)
@@ -636,9 +637,8 @@ def cmd_start(a: argparse.Namespace) -> int:
         p["updated"] = stamp()
         c.save(f"campaign: start {name} on {branch} at {base[:12]}")
     print(f"{name}: {branch} in {wt}" + (f"; its journal in {jwt}" if apart else ""))
-    if not a.task:
-        for peer in tell_peers(c, a.id):
-            print(f"told campaign {peer}'s lead that {a.id} overlaps its work (a message)")
+    for peer in told:
+        print(f"told campaign {peer}'s lead that {a.id} overlaps its work (a message)")
     return 0
 
 

@@ -74,6 +74,13 @@ def find_campaign(cwd: Path) -> Campaign:
     return Campaign(home, os.environ.get("CAMPAIGN") or pinned)
 
 
+def reached(home: Path, name: str, wait: float | None = None) -> Campaign:
+    """Campaign NAME, found in HOME, loaded where its records are once no `campaign migrate` of them runs
+    (WAIT as in `mail.sending`): what a sender reads before it writes to another campaign's mailbox."""
+    with housed(home, name, send=True, wait=wait) as place:
+        return Campaign(*place)
+
+
 class Campaign:
     def __init__(self, home: Path, name: str = "") -> None:
         self.home = home

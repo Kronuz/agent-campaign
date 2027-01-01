@@ -13,7 +13,7 @@ from collections.abc import Collection, Generator
 from pathlib import Path
 from typing import Any
 
-from .campaign import Campaign, find_campaign, resolved
+from .campaign import find_campaign, reached, resolved
 from .core import (
     SKILL,
     Busy,
@@ -221,7 +221,8 @@ def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen:
     """Campaign NAME's lead gets one message per kind whose commit moved since it was last told (a
     campaign never told starts from the commits seen before this change), naming, for a landing, the
     commits its own landings do not contain (none left: nothing is sent); an install names them all.
-    False when its records are moving: nothing is recorded for the kinds left."""
+    It is read under its move gate (`reached`). False when its records are moving: nothing is recorded
+    for the kinds left."""
     path = notices() / f"{name}.json"
     record = read_json(path) or {}
     for kind in KINDS:
@@ -229,17 +230,17 @@ def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen:
         last = record.get(kind) or seen.get(kind) or head
         if not head or last == head:
             continue
-        c = Campaign(Path(info["home"]), name)
         key = f"skill {kind} {head}"
-        held = [*inbox(c, "", settled_too=True), *c.state.get("messages", [])]
-        if not any(m.get("notice") == key for m in held):
-            repo = source if kind == LANDED and source else skill
-            skip = landed_by(info, repo) if kind == LANDED else ()
-            if text := describe(kind, skill, repo, last, head, skip=skip):
-                try:
+        try:
+            c = reached(Path(info["home"]), name, 0)
+            held = [*inbox(c, "", settled_too=True), *c.state.get("messages", [])]
+            if not any(m.get("notice") == key for m in held):
+                repo = source if kind == LANDED and source else skill
+                skip = landed_by(info, repo) if kind == LANDED else ()
+                if text := describe(kind, skill, repo, last, head, skip=skip):
                     leave_message(c, "", text, by, wait=0, notice=key)
-                except Busy:
-                    return False
+        except Busy:
+            return False
         record[kind] = head
         write_json(path, record)
     return True
@@ -251,7 +252,11 @@ def tell_far(registered: Json, senders: list[str], *, skill: Path, source: Path,
     False when a sender's records are moving: its peers left are told by the next command."""
     done = True
     for sender in senders:
-        c = Campaign(Path(registered[sender]["home"]), sender)
+        try:
+            c = reached(Path(registered[sender]["home"]), sender, 0)
+        except Busy:
+            done = False
+            continue
         for peer in peers(c):
             if peer in registered:
                 continue  # told here, as a campaign of this machine
@@ -318,7 +323,7 @@ def cmd_broadcast(a: argparse.Namespace) -> int:
     for name, info in registered.items():
         if name == here.name:
             continue
-        c = Campaign(Path(info["home"]), name)
+        c = reached(Path(info["home"]), name)
         if any(m["text"] == text and m.get("origin") == here.name for m in inbox(c, "")):
             print(f"{name}'s lead holds this message open already")
             continue
