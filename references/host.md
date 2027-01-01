@@ -555,8 +555,9 @@ Rules every run keeps:
   at the marker's commit, nothing uncommitted, no worktree, no mail. Otherwise the run goes on, or
   refuses naming both sides when main changed the records too.
 - A command that writes the state locates its home again once it holds the lock: one that waited
-  on a move writes in DIR. A message takes no lock: one sent across the flip is moved by the sweep
-  at the run's end, or by the next run's.
+  on a move writes in DIR. A send (a message, one queued for a peer, a peer's import) does the same
+  under that lock held shared, so none writes in the place the records leave after the last sweep;
+  one that waited on `--undo` is refused, naming where the records are.
 
 `--undo` at M1 removes DIR. Later it runs these steps, and a rerun continues from the marker:
 
@@ -623,7 +624,8 @@ blocks a landing and stays in `campaign brief` until closed (`campaign message :
 contracts; it closes once that quest lands or drops, or yours order `--after NAME:ID`.
 
 Messages wait in the home's `.git` (`campaign-mail/<campaign>/`), so any agent can leave one
-without being the campaign's one writer. A new one notifies the owner and wakes the lead's
+without being the campaign's one writer: a send holds the home's lock shared, with other sends,
+for the write alone, and fails on a lock busy `CAMPAIGN_LOCK_WAIT` seconds. A new one notifies the owner and wakes the lead's
 `campaign wait`; `campaign brief` lists it for the quest's contributor and the lead. Landing
 moves a quest's answered and closed messages into its state. In cmux, a `campaign` command (but
 `job`) records its surface as the lead's when none is recorded or cmux no longer lists the recorded

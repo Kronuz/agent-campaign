@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Collection, Generator
 from pathlib import Path
@@ -249,6 +250,7 @@ def common_dir(p: Path) -> str:
 
 
 LOCK = "campaign.lock"  # in a repository's common git directory
+_holds = threading.local()  # this thread's locks: file -> held shared
 
 
 @contextlib.contextmanager
@@ -257,10 +259,17 @@ def locked(
 ) -> Generator[None, None, None]:
     """Holds the lock NAME of REPO's repository: one writer of the records in it and of its main at a time
     (SHARED: with other readers), given up as busy after WAIT seconds. A command that takes two takes its
-    records home's, then the code repository's."""
+    records home's, then the code repository's. A thread that holds it takes it again at no cost."""
+    path = Path(common_dir(repo)) / name
+    mine: dict[Path, bool] = _holds.__dict__.setdefault("held", {})
+    if path in mine:  # a second `flock` of its own would wait on the first
+        if mine[path] and not shared:
+            die(f"{repo}: a write inside a read of its lock")
+        yield
+        return
     mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait is None else fcntl.LOCK_NB)
     deadline = time.time() + (wait or 0)
-    with open(Path(common_dir(repo)) / name, "a") as fh:
+    with open(path, "a") as fh:
         while True:
             try:
                 fcntl.flock(fh, mode)
@@ -269,7 +278,11 @@ def locked(
                 if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
                     die(f"{repo} is busy: another campaign is writing to it; retry")
                 time.sleep(0.2)
-        yield
+        mine[path] = shared
+        try:
+            yield
+        finally:
+            del mine[path]
 
 
 def same_repo(a: Path, b: Path) -> bool:

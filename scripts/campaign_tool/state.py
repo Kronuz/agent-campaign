@@ -19,6 +19,7 @@ from .core import (
     RISKS,
     SHORT_RUN,
     STATUSES,
+    UNDOING,
     CampaignError,
     Json,
     atomic_write,
@@ -80,6 +81,15 @@ def records_home(home: Path, shared: Path, name: str) -> tuple[Path, str] | None
     if not name and len(apart) == 1 and set(campaigns_in(home)) <= set(apart):
         name = next(iter(apart))
     return (apart[name], name) if name in apart else None
+
+
+def refuse_returned(data: Json, name: str, home: Path) -> None:
+    """Dies when DATA, campaign NAME's state in HOME, says `campaign migrate --undo` gave its records back:
+    HOME is a copy from then on, and no command reads or writes it."""
+    gone = data.get("migrated") if isinstance(data.get("migrated"), dict) else {}
+    if gone.get("step") in UNDOING:
+        how = "are back in" if gone["step"] == "undone" else "are on their way back to"
+        die(f"{name}'s records {how} {gone.get('from')} (`campaign migrate --undo` there); {home} keeps a copy")
 
 
 POINTER = "campaign-home"  # in a git directory: a home line, then its campaign's name, per campaign

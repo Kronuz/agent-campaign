@@ -189,8 +189,8 @@ class Migrate(CampaignCase):
         found = [json.loads(f.read_text()) for f in (repo / ".git" / MAIL).rglob("msg-*.json")]
         return sorted(m["text"] for m in found if "settles" not in m)  # but those the tool left by itself
 
-    def peer_message(self, text: str) -> None:
-        """A message for the lead from a campaign on another machine, imported from its outbox by a wait."""
+    def peer_message(self, text: str, imported: bool = True) -> None:
+        """A message for the lead from a campaign on another machine, IMPORTED from its outbox by a wait."""
         bare = self.root / "far.git"
         self.git(self.root, "init", "-q", "--bare", str(bare))
         far = self.repo("far", {"f.py": "1\n"})
@@ -203,7 +203,8 @@ class Migrate(CampaignCase):
         self.env["CAMPAIGN_JOBS"] = here
         self.ok(self.home, "config", f"peers=far={bare}")
         self.env["CAMPAIGN_PEER_SECONDS"] = "0"
-        self.assertIn(text, self.ok(self.home, "wait", "--commits", "--timeout", "30").out)
+        if imported:
+            self.assertIn(text, self.ok(self.home, "wait", "--commits", "--timeout", "30").out)
 
     def test_messages_and_machine_files_move_with_the_records(self) -> None:
         wt = self.started("fix")
@@ -637,6 +638,101 @@ class Migrate(CampaignCase):
         self.assertFalse((self.home / ".git" / MAIL).exists())
         self.ok(self.home, "migrate")
         self.assertEqual(self.mail(self.records), ["before the move", "from the quest, mid-move"])
+
+    def sent_across(self, *message: str, move: str = "migrate", at: str = "fast-import") -> tuple[int, str]:
+        """Sends MESSAGE from the place the records leave while MOVE is held at its git step AT, before its
+        flip and under its locks: the send found that place and waits for the move. Its exit and output,
+        once the move is done."""
+        found, go = self.root / "found", self.root / "go"
+        moving = subprocess.Popen(
+            [sys.executable, str(CAMPAIGN), *move.split()],
+            cwd=self.home,
+            env={
+                **self.env,
+                "PATH": self.git_at(),
+                "GIT_AT": at,
+                "GIT_AT_DO": f"touch {found}; while [ ! -f {go} ]; do sleep 0.05; done",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.addCleanup(moving.kill)
+        self.wait_until(found.exists)
+        send = subprocess.Popen(
+            [sys.executable, str(CAMPAIGN), "message", *message],
+            cwd=self.home if move == "migrate" else self.records,
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.addCleanup(send.kill)
+        with self.assertRaises(subprocess.TimeoutExpired, msg="the send did not wait for the move"):
+            send.wait(timeout=3)
+        go.touch()
+        out = moving.communicate(timeout=120)[0]
+        said = send.communicate(timeout=120)[0]
+        self.assertEqual(moving.returncode, 0, out)
+        return send.returncode, said
+
+    def test_a_message_sent_across_the_move_waits_for_it_and_reaches_the_home(self) -> None:
+        """Finding 5's cause: a send that found the code's `.git` before the flip wrote there after the run's
+        last sweep. It takes its place's lock, shared, and locates again, as a write does."""
+        self.started("fix")
+        self.assertEqual(self.sent_across("demo:", "across the move", "--from", "owner")[0], 0)
+        self.assertEqual((self.mail(self.records), self.mail(self.home)), (["across the move"], []))
+        self.assertFalse((self.home / ".git" / MAIL).exists())
+        self.assertIn("across the move", self.ok(self.records, "brief").out)
+
+    def test_a_message_sent_across_the_undo_is_refused_and_none_stays_in_the_copy(self) -> None:
+        """Finding 5's class, at undo: a send that found the records home before they went back is refused
+        once the undo is done, naming where they are; the copy's `.git` takes no message no command reads."""
+        self.started("fix")
+        self.ok(self.home, "migrate")
+        self.ok(self.records, "message", "demo:", "before the undo", "--from", "owner")
+        code, said = self.sent_across("demo:", "across the undo", "--from", "owner", move="migrate --undo", at="status")
+        self.assertEqual(code, 2, said)
+        self.assertIn(f"demo's records are back in {self.home}", said)
+        self.assertEqual((self.mail(self.home), self.mail(self.records)), (["before the undo"], []))
+
+    def test_a_message_for_a_peer_sent_across_the_move_is_queued_in_the_home(self) -> None:
+        """Finding 5's class, at the outbox: the ref a send adds to is the records home's once they moved."""
+        self.ok(self.home, "config", "peers=far=/nowhere")
+        self.ok(self.home, "message", "far:", "one", "--from", "lead")
+        first = self.git(self.home, "rev-parse", OUTBOX)
+        self.assertEqual(self.sent_across("far:", "two, across the move", "--from", "lead")[0], 0)
+        self.assertEqual(self.git(self.home, "rev-parse", OUTBOX), first)  # nothing added in the code since
+        self.assertEqual(self.git(self.records, "rev-parse", f"{OUTBOX}~1"), first)
+        queued = self.git(self.records, "ls-tree", "-r", "--name-only", OUTBOX).splitlines()
+        texts = sorted(json.loads(self.git(self.records, "show", f"{OUTBOX}:{f}"))["text"] for f in queued)
+        self.assertEqual(texts, ["one", "two, across the move"])
+
+    def test_a_peers_message_imported_across_the_move_is_imported_once(self) -> None:
+        """Finding 5's class, at the import: a wait that found the code before the move leaves a peer's
+        message, and the ledger that says so, where the records are; the next wait imports nothing again."""
+        self.peer_message("the encoder drops the last byte", imported=False)
+        found, go = self.root / "found", self.root / "go"
+        hold = f"touch {found}; while [ ! -f {go} ]; do sleep 0.05; done"  # at the fetch of the peer's outbox
+        waiting = subprocess.Popen(
+            [sys.executable, str(CAMPAIGN), "wait", "--commits", "--timeout", "20"],
+            cwd=self.home,
+            env={**self.env, "PATH": self.git_at(), "GIT_AT": "fetch", "GIT_AT_DO": hold},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.addCleanup(waiting.kill)
+        self.wait_until(found.exists)
+        self.ok(self.home, "migrate")
+        go.touch()
+        waiting.communicate(timeout=120)  # it read the place the records left: only what it wrote counts
+        text = ["the encoder drops the last byte"]
+        self.assertEqual((self.mail(self.records), self.mail(self.home)), (text, []))
+        self.assertEqual(len(json.loads((self.records / ".git" / MAIL / "imported.json").read_text())["uids"]), 1)
+        self.assertFalse((self.home / ".git" / MAIL).exists())
+        self.run_cli(self.records, "wait", "--commits", "--timeout", "5")
+        self.assertEqual(self.mail(self.records), text)
 
     def test_the_runs_last_step_takes_a_message_left_during_it(self) -> None:
         """Finding 5: a message a command in flight leaves in the code's `.git` after the switch moves too."""

@@ -20,7 +20,6 @@ from .core import (
     FLIGHT,
     STATUSES,
     TERMINAL,
-    UNDOING,
     CampaignError,
     Json,
     atomic_write,
@@ -62,6 +61,7 @@ from .state import (
     locate,
     offered,
     records_home,
+    refuse_returned,
     register,
     select,
     unstarted_waits,
@@ -83,12 +83,7 @@ class Campaign:
         data = read_json(self.path)
         if data is None:
             die(f"{self.path} does not exist")
-        gone = data.get("migrated") if isinstance(data.get("migrated"), dict) else {}
-        if gone.get("step") in UNDOING:  # `campaign migrate --undo` gave the records back: no command works on its copy
-            how = "are back in" if gone["step"] == "undone" else "are on their way back to"
-            die(
-                f"{self.name}'s records {how} {gone.get('from')} (`campaign migrate --undo` there); {home} keeps a copy"
-            )
+        refuse_returned(data, self.name, home)
         self.migrated = migrate_parks(data)
         self.closing: list[Path] = []  # message files the next save removes, once the state records them
         errors = validate(data)

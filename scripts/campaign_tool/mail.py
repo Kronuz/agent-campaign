@@ -10,15 +10,15 @@ import secrets
 import shutil
 import subprocess
 import sys
-from collections.abc import Collection
+from collections.abc import Collection, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import report
 
 from .core import CampaignError, Json, atomic_write, die, git, git_ok, jobs_dir, read_json, stamp, write_json
-from .repo import common_dir
-from .state import foreign
+from .repo import common_dir, locked
+from .state import foreign, records_home, refuse_returned
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -161,9 +161,29 @@ def todo_mail(c: Campaign) -> Json:
     return {}
 
 
+@contextlib.contextmanager
+def sending(c: Campaign) -> Generator[Campaign, None, None]:
+    """C where its records are now, under its home's lock, shared with every other send. `campaign migrate`
+    holds that lock alone while the records and the mail move, so a send that found the place they leave
+    waits for the move and writes where they went; it gives up on a busy lock as a landing does."""
+    wait = float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))
+    with contextlib.ExitStack() as held:
+        while True:
+            if not common_dir(c.home):
+                die(f"{c.home} is not a git checkout")
+            held.enter_context(locked(c.home, shared=True, wait=wait))
+            moved = records_home(c.home, Path(common_dir(c.home)), c.name)
+            if not moved or moved[0] == c.home:
+                break
+            held.close()
+            c = type(c)(*moved)
+        refuse_returned(read_json(c.path) or {}, c.name, c.home)
+        yield c
+
+
 def mailbox(c: Campaign, pid: str) -> Path:
     """Where messages for a quest ("" for the campaign's lead) wait, in the home's .git: any
-    agent on the machine can leave one there without being the campaign's one writer."""
+    agent on the machine can leave one there (`sending`) without being the campaign's one writer."""
     common = common_dir(c.home)
     if not common:
         die(f"{c.home} is not a git checkout")
@@ -185,23 +205,31 @@ def leave_message(
     """Leaves a message for a quest ("" for the lead) under a fresh id, and notifies the owner (but
     QUIETLY). SHOWN as in `wake_lead`; EXTRA holds what closes a message the tool leaves by itself
     (`settled`)."""
-    folder = mailbox(c, pid)
-    folder.mkdir(parents=True, exist_ok=True)
-    record = c.quests[pid] if pid else c.state
-    taken = [m["id"] for m in [*inbox(c, pid, settled_too=True), *record.get("messages", [])]]
-    n = 1 + max([int(str(x).partition("-")[2] or 0) for x in taken] or [0])
-    tmp = folder / f".message.{os.getpid()}.tmp"
-    while True:  # a fresh id even when two agents write at once
-        message = {"id": f"msg-{n}", "at": stamp(), "by": by, "text": text, **({"origin": origin} if origin else {})}
-        message.update(extra)
-        tmp.write_text(json.dumps(message, indent=2) + "\n")
-        try:
-            os.link(tmp, folder / f"msg-{n}.json")
-            break
-        except FileExistsError:
-            n += 1
-        finally:
-            tmp.unlink(missing_ok=True)
+    with sending(c) as here:
+        c = here
+        folder = mailbox(c, pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        record = c.quests[pid] if pid else c.state
+        taken = [m["id"] for m in [*inbox(c, pid, settled_too=True), *record.get("messages", [])]]
+        n = 1 + max([int(str(x).partition("-")[2] or 0) for x in taken] or [0])
+        tmp = folder / f".message.{os.getpid()}.tmp"
+        while True:  # a fresh id even when two agents write at once
+            message = {
+                "id": f"msg-{n}",
+                "at": stamp(),
+                "by": by,
+                "text": text,
+                **({"origin": origin} if origin else {}),
+            }
+            message.update(extra)
+            tmp.write_text(json.dumps(message, indent=2) + "\n")
+            try:
+                os.link(tmp, folder / f"msg-{n}.json")
+                break
+            except FileExistsError:
+                n += 1
+            finally:
+                tmp.unlink(missing_ok=True)
     if not quietly:
         notify(f"Message for {pid or c.name}", f"{by}: {text}"[:200])
     if wake:
@@ -256,6 +284,14 @@ def send_message(c: Campaign, peer: str, pid: str, text: str, by: str, *, uid: s
     a UID the outbox already holds is not added again."""
     uid = uid or f"{c.name}-{secrets.token_hex(4)}"
     message = {"uid": uid, "from": c.name, "quest": pid, "at": stamp(), "by": by, "text": text}
+    with sending(c) as here:
+        queue_message(here, peer, uid, message)
+    push_outbox(here)
+    return uid
+
+
+def queue_message(c: Campaign, peer: str, uid: str, message: Json) -> None:
+    """Adds MESSAGE for PEER to C's outbox under UID, unless the outbox holds that UID."""
     blob = subprocess.run(
         ["git", "-C", str(c.home), "hash-object", "-w", "--stdin"],
         input=json.dumps(message, indent=2) + "\n",
@@ -273,8 +309,7 @@ def send_message(c: Campaign, peer: str, pid: str, text: str, by: str, *, uid: s
     for _ in range(5):  # another agent may add a message at the same moment
         parent = git(c.home, "rev-parse", "--verify", "--quiet", outbox_ref(c.name), check=False)
         if parent and git_ok(c.home, "cat-file", "-e", f"{parent}:{peer}/{uid}.json"):
-            push_outbox(c)
-            return uid
+            return
         try:
             plumb("read-tree", *([parent] if parent else ["--empty"]))
             plumb("update-index", "--add", "--cacheinfo", f"100644,{blob},{peer}/{uid}.json")
@@ -283,8 +318,7 @@ def send_message(c: Campaign, peer: str, pid: str, text: str, by: str, *, uid: s
         finally:
             index.unlink(missing_ok=True)
         if git_ok(c.home, "update-ref", outbox_ref(c.name), commit, parent or "0" * 40):
-            push_outbox(c)
-            return uid
+            return
     die("the outbox kept changing under this message; try again")
 
 
@@ -302,28 +336,35 @@ def push_outbox(c: Campaign) -> bool:
 
 
 def fetch_peers(c: Campaign) -> list[str]:
-    """Fetches each peer's outbox and leaves the messages it holds for this campaign; their ids."""
-    imported = mailbox(c, "").parent / "imported.json"
-    seen: set[str] = set(((read_json(imported) if imported.exists() else None) or {}).get("uids", []))
+    """Fetches each peer's outbox and leaves the messages it holds for this campaign; their ids. The
+    ledger of what was imported is read and written with the messages, in one send (`sending`)."""
+    cache = c.home  # where the fetch keeps the peers' refs: any repository does
+    fetched = [
+        name
+        for name, where in peers(c).items()
+        if git_ok(cache, "fetch", "--quiet", "--no-tags", where, f"+{outbox_ref(name)}:refs/campaign/peer/{name}")
+    ]
     left: list[str] = []
-    for name, where in peers(c).items():
-        local = f"refs/campaign/peer/{name}"
-        if not git_ok(c.home, "fetch", "--quiet", "--no-tags", where, f"+{outbox_ref(name)}:{local}"):
-            continue
-        for path in git(c.home, "ls-tree", "-r", "--name-only", local, "--", f"{c.name}/", check=False).splitlines():
-            with contextlib.suppress(ValueError, CampaignError):
-                message = json.loads(git(c.home, "show", f"{local}:{path}"))
-                if message["uid"] in seen:
-                    continue
-                pid = message.get("quest", "")
-                open_quest = pid in c.quests and c.quests[pid]["status"] not in ("landed", "dropped")
-                text = message["text"] if open_quest or not pid else f"for {pid}: {message['text']}"
-                left.append(
-                    leave_message(
-                        c, pid if open_quest else "", text, f"{message['from']}: {message['by']}", message["uid"]
+    with sending(c) as here:
+        c = here
+        imported = mailbox(c, "").parent / "imported.json"
+        seen: set[str] = set(((read_json(imported) if imported.exists() else None) or {}).get("uids", []))
+        for name in fetched:
+            local = f"refs/campaign/peer/{name}"
+            for path in git(cache, "ls-tree", "-r", "--name-only", local, "--", f"{c.name}/", check=False).splitlines():
+                with contextlib.suppress(ValueError, CampaignError):
+                    message = json.loads(git(cache, "show", f"{local}:{path}"))
+                    if message["uid"] in seen:
+                        continue
+                    pid = message.get("quest", "")
+                    open_quest = pid in c.quests and c.quests[pid]["status"] not in ("landed", "dropped")
+                    text = message["text"] if open_quest or not pid else f"for {pid}: {message['text']}"
+                    left.append(
+                        leave_message(
+                            c, pid if open_quest else "", text, f"{message['from']}: {message['by']}", message["uid"]
+                        )
                     )
-                )
-                seen.add(message["uid"])
-    if left:
-        write_json(imported, {"uids": sorted(seen)})
+                    seen.add(message["uid"])
+        if left:
+            write_json(imported, {"uids": sorted(seen)})
     return left
