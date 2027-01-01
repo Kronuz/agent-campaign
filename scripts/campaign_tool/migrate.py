@@ -66,8 +66,6 @@ def cmd_migrate(a: argparse.Namespace) -> int:
     if home.parent != code.parent or home == code:
         die(f"{home} is not a sibling of {code}: the records' relative paths hold only beside the code")
     with contextlib.ExitStack() as held:  # the records home's lock, then the code's; a copy's own once it is made
-        if (home / ".git").is_dir():
-            held.enter_context(locked(home))
         held.enter_context(locked(code))
         return undo(code, home, name) if a.undo else migrate(code, home, name, a.dry_run, held)
 
