@@ -492,7 +492,7 @@ CPU_SYS = Path("/sys/devices/system/cpu")
 
 def pmset_timeout() -> float:
     """Seconds one pmset read may take: QUIET_PMSET_TIMEOUT, default 2 (a read takes about 25 ms)."""
-    text = env("QUIET_PMSET_TIMEOUT", "2")
+    text = "2"
     with contextlib.suppress(ValueError):
         if 0 < float(text) < float("inf"):
             return float(text)
