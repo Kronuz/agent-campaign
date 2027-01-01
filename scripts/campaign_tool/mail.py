@@ -309,20 +309,26 @@ class Message(NamedTuple):
         return self.records[0] if self.records else self.file[1]
 
 
-def messages(c: Campaign, pid: str) -> list[Message]:
+def messages(c: Campaign, pid: str, strays: list[str] | None = None) -> list[Message]:
     """Every message of a quest ("" the lead), closed or open: each closed record of the state, then each file
     of the mailbox, joins the message it holds (`same`) or starts one. The one reading of records against files:
-    the save's pass (`settle_mail`) and the close's lookup (`open_message`) decide on this and nothing else."""
+    the save's pass (`settle_mail`) and the close's lookup (`open_message`) decide on this and nothing else.
+    An entry with no message id (`number`) is no message: it is left out, and named in STRAYS."""
+    whom = pid or "the lead"
     record = c.state if not pid else c.quests.get(pid) or {}
     folder = mailbox(c, pid)
-    files: list[tuple[Path | None, Json]] = []
+    entries: list[tuple[Path | None, Json]] = [(None, e) for e in record.get("messages") or []]
     for f in sorted(folder.glob("*-*.json"), key=lambda f: number(f.stem)) if folder.is_dir() else []:
         with contextlib.suppress(CampaignError):
-            if m := read_json(f):
-                files.append((f, m))
+            if (m := read_json(f)) is not None:
+                entries.append((f, m))
     found: list[Message] = []
     near: dict[tuple[str, str], list[Message]] = {}  # by time and sender: the few messages an entry may be
-    for path, e in [*((None, e) for e in record.get("messages") or []), *files]:
+    for path, e in entries:
+        if not (isinstance(e, dict) and number(e.get("id"))):
+            if strays is not None:
+                strays.append(f"{path or f'a closed record of {whom}'} holds no message id ({str(e)[:60]})")
+            continue
         beside = near.setdefault((str(e.get("at")), str(e.get("by"))), [])
         m = next((m for m in beside if any(same(e, x) for x in m.entries)), None)
         if m is None:
@@ -367,8 +373,9 @@ def settle_mail(c: Campaign) -> list[Path]:
         if pid and not record.get("messages"):  # files alone never share an id: a mailbox names each by its id
             continue
         whom = pid or "the lead"
-        held = messages(c, pid)
-        said = renumber(c, pid, held)
+        strays: list[str] = []
+        held = messages(c, pid, strays)
+        said = renumber(c, pid, held) + [f"{stray}: not read as a message, left as it is" for stray in strays]
         twice = {id(e): e for m in held for e in m.records[1:]}
         if twice:
             record["messages"][:] = [e for e in record["messages"] if id(e) not in twice]
@@ -409,12 +416,13 @@ def open_message(c: Campaign, pid: str, mid: str) -> Message:
     names another message too is refused, naming each, since a close would have to guess which the lead meant:
     the state is saved first, which gives each an id of its own (`settle_mail`), and the refusal says which."""
     whom = pid or "the lead"
-    named = [m for m in messages(c, pid) if any(str(e.get("id")) == mid for e in m.entries)]
-    found = next(
-        (m for m in named if any(e.get("id") == mid for _, e in m.files) and (pid or not settled(c, m.file[1]))), None
-    )
+    held = messages(c, pid)
+    waiting = [m for m in held if m.files and (pid or not settled(c, m.file[1]))]
+    named = [m for m in held if any(str(e.get("id")) == mid for e in m.entries)]
+    found = next((m for m in waiting if any(e.get("id") == mid for _, e in m.files)), None)
     if found is None:
-        die(f"{whom} has no open message {mid}")
+        now = [str(m.body.get("id")) for m in waiting if not m.records and m.body.get("was") == mid]
+        die(f"{whom} has no open message {mid}" + (f"; the one that was {mid} is now {', '.join(now)}" if now else ""))
     if len(named) > 1:
         before = [(dict(m.body), "closed" if m.records else "open", bool(m.records and m.files)) for m in named]
         c.save(f"campaign: renumber the messages whose ids repeat for {whom}")

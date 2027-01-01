@@ -232,6 +232,9 @@ class MessageIds(CampaignCase):
             self.assertIn(part, r.text)
         self.assertEqual([m["id"] for m in self.state()["messages"]], ["msg-1"])
         self.assertEqual(list(self.mail()), ["msg-2"])
+        again = self.fails(self.home, "message", ":", "--close", "msg-1", "--reason", "noted")
+        self.assertIn("the lead has no open message msg-1; the one that was msg-1 is now msg-2", again.text)
+        self.assertEqual(list(self.mail()), ["msg-2"])
         self.ok(self.home, "message", ":", "--close", "msg-2", "--reason", "noted")
         self.assertEqual(
             [(m["id"], m.get("was")) for m in self.state()["messages"]], [("msg-1", None), ("msg-2", "msg-1")]
@@ -542,6 +545,31 @@ class MessageIds(CampaignCase):
         self.assertNotIn("is now", again)
         self.assertNotIn("recorded twice", again)
         self.assertEqual(left(), after)
+
+    def test_an_entry_with_no_message_id_is_left_as_it_is(self) -> None:
+        """F5 (D1): a mailbox file with no id, or one that is not msg-N, is no message: a save leaves it under
+        its name, untouched, and names it; so with a closed record. The messages beside them are still told
+        apart."""
+        hand = {"at": T + "01", "by": "hand", "text": "no id"}
+        odd = {"id": "x", "at": T + "02", "by": "hand", "text": "not a message id"}
+        self.box().mkdir(parents=True, exist_ok=True)
+        (self.box() / "msg-7.json").write_text(json.dumps(hand))
+        (self.box() / "msg-8.json").write_text(json.dumps(odd))
+        strays = [{**odd, "closed": "noted"}, {**odd, "at": T + "03", "closed": "noted"}]
+        state = self.state()
+        state["messages"] = [closed("msg-1", "08", "owner"), *strays]
+        self.write_state(state)
+        self.leave("msg-1", "34", "campaign")
+        said = self.write()
+        for name in ("msg-7.json", "msg-8.json"):
+            self.assertIn(f"campaign: {self.box() / name} holds no message id (", said)
+        self.assertEqual(said.count("a closed record of the lead holds no message id ("), 2, said)
+        self.assertEqual(said.count(": not read as a message, left as it is"), 4, said)
+        self.assertEqual(said.count("is now"), 1, said)
+        files = {f.name: json.loads(f.read_text()) for f in self.box().iterdir()}
+        moved = {"id": "msg-9", "was": "msg-1", "at": T + "34", "by": "campaign", "text": "campaign at 34"}
+        self.assertEqual(files, {"msg-7.json": hand, "msg-8.json": odd, "msg-9.json": moved})
+        self.assertEqual(self.state()["messages"], [closed("msg-1", "08", "owner"), *strays])
 
     def test_a_quest_mailbox_is_reconciled_as_the_lead_s(self) -> None:
         """The same pass on a quest's record and mailbox: the open twin of a closed message moves, a close's
