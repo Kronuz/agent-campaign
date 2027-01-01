@@ -177,7 +177,6 @@ def sending(c: Campaign) -> Generator[Campaign, None, None]:
                 break
             held.close()
             c = type(c)(*moved)
-        refuse_returned(read_json(c.path) or {}, c.name, c.home)
         yield c
 
 
