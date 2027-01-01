@@ -18,7 +18,7 @@ from typing import Any
 from .alarm import watch_calls
 from .campaign import Campaign, find_campaign
 from .ci import forget_ci
-from .core import FLIGHT, TERMINAL, Json, git, jobs_dir, plural, read_json, write_json
+from .core import FLIGHT, TERMINAL, Busy, Json, git, jobs_dir, plural, read_json, write_json
 from .jobs import all_jobs, attempt_dir, job_summary, load_job, resolve_job
 from .journals import journal_state
 from .leads import watch_leads
@@ -129,9 +129,10 @@ def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
 
     def exchange() -> None:  # the peers' outboxes, and this one's, about once a minute
         if peers(c) and time.time() - exchanged[0] >= float(os.environ.get("CAMPAIGN_PEER_SECONDS", "60")):
-            fetch_peers(c)
-            push_outbox(c)
-            exchanged[0] = time.time()
+            with contextlib.suppress(Busy):  # the records are moving: the next tick exchanges
+                fetch_peers(c, 0)
+                push_outbox(c)
+                exchanged[0] = time.time()
 
     tick = float(os.environ.get("CAMPAIGN_WAIT_TICK", "5"))
     start = start or time.time()
