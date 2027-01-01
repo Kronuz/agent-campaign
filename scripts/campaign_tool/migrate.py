@@ -478,7 +478,7 @@ def undo(code: Path, home: Path, name: str) -> int:
     flown: dict[str, Json] = {j: mark["flying"][j] for j in mark.get("back", [])}
     if fresh:
         live = flying(campaign_of(home, name))  # a quest landed or dropped since the copy stays as HOME has it
-        flown = {j: f for j, f in mark.get("flying", {}).items() if j in live}
+        flown = dict(mark.get("flying", {}))
         refused += [f"{j} started since the move: land or drop it first" for j in live if j not in flown]
     state = read_json(home / meta / "state.json") or {}
     for jname, f in flown.items():  # what putting a journal back would discard
