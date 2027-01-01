@@ -277,7 +277,7 @@ def job_reads(scope: ReadScope) -> Callable[[str], bool]:
         above = [path[:i] for i, c in enumerate(path) if c == "/"]  # its folders, below the root
         return (
             any(names_path(t, cwd, path) for t in texts)
-            or not named.isdisjoint([*above, path])
+            or not named.isdisjoint([path] if globs else [*above, path])
             or (not beside.isdisjoint(above) and not _reuse.write_up(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)
