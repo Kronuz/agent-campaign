@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Collection, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -247,11 +248,27 @@ def common_dir(p: Path) -> str:
     return _common[str(p)]
 
 
+LOCK = "campaign.lock"  # in a repository's common git directory
+
+
 @contextlib.contextmanager
-def locked(repo: Path) -> Generator[None, None, None]:
-    """Holds REPO's campaign lock: one writer of the records in it at a time."""
-    with open(Path(common_dir(repo)) / "campaign.lock", "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+def locked(
+    repo: Path, *, shared: bool = False, wait: float | None = None, name: str = LOCK
+) -> Generator[None, None, None]:
+    """Holds the lock NAME of REPO's repository: one writer of the records in it and of its main at a time
+    (SHARED: with other readers), given up as busy after WAIT seconds. A command that takes two takes its
+    records home's, then the code repository's."""
+    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait is None else fcntl.LOCK_NB)
+    deadline = time.time() + (wait or 0)
+    with open(Path(common_dir(repo)) / name, "a") as fh:
+        while True:
+            try:
+                fcntl.flock(fh, mode)
+                break
+            except BlockingIOError:
+                if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
+                    die(f"{repo} is busy: another campaign is writing to it; retry")
+                time.sleep(0.2)
         yield
 
 

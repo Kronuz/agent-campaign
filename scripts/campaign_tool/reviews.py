@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import os
 import re
@@ -57,6 +56,7 @@ from .repo import (
     has_ref,
     is_meta,
     lead_file,
+    locked,
     main_branch,
     merge_base,
     on_commits,
@@ -956,17 +956,7 @@ def repo_lock(c: Campaign, repo: Path) -> Generator[None, None, None]:
     if c.in_home(repo):
         yield
         return
-    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    deadline = time.time() + float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))
-    with open(common / "campaign.lock", "w") as fh:
-        while True:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
-                    die(f"{repo} is busy: another campaign is writing to it; retry")
-                time.sleep(0.2)
+    with locked(repo, wait=float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))):
         yield
 
 

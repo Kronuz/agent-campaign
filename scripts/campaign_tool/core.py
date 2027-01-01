@@ -26,6 +26,11 @@ ENTRY = SKILL / "scripts" / "campaign.py"  # the command, which imports this pac
 TEMPLATES = SKILL / "templates"
 META = ".campaign"  # .campaign/NAME/ holds a campaign's files in its home repository
 EXCLUDE_META = (f":(exclude){META}",)
+UNDOING = (
+    "undoing",
+    "returned",
+    "undone",
+)  # `campaign migrate --undo`'s steps: the records home is a copy from the first
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 LEAD_FILES = ("state.json", "PLAN.md", "hunt.md", "quests/", "reviews/")  # the lead writes these, never a quest branch
 STATUSES = ("planned", "active", "review", "landed", "blocked", "dropped")
@@ -263,16 +268,24 @@ def registry() -> Path:
     return jobs_dir().parent / "campaigns"
 
 
+def registered() -> dict[str, Path]:
+    """Each campaign the registry names -> its directory in the home its last write named: the one reader."""
+    out: dict[str, Path] = {}
+    for entry in sorted(registry().glob("*")) if registry().is_dir() else []:
+        with contextlib.suppress(OSError):
+            out[entry.name] = Path(entry.read_text().strip()) / META / entry.name
+    return out
+
+
 def campaign_dir(ident: str) -> Path:
     """The directory of the campaign that jobs, tags and waits name IDENT: IDENT itself, or for a
     campaign whose records moved (its state.json keeps IDENT as `ident`), where the registry has it."""
     where = Path(ident)
     if (where / "state.json").exists():
         return where
-    for entry in sorted(registry().glob("*")) if registry().is_dir() else []:
+    for there in registered().values():
         with contextlib.suppress(OSError, CampaignError):
-            there = Path(entry.read_text().strip()) / META / entry.name
-            if ((read_json_shared(there / "state.json") if there.is_dir() else None) or {}).get("ident") == ident:
+            if (read_json_shared(there / "state.json") or {}).get("ident") == ident:
                 return there
     return where
 

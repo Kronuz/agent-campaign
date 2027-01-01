@@ -27,9 +27,10 @@ from .core import (
     git,
     git_ok,
     read_json_shared,
+    registered,
     registry,
 )
-from .repo import has_ref, is_meta, main_branch, main_checkout, rev
+from .repo import has_ref, is_meta, locked, main_branch, main_checkout, rev
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -94,13 +95,20 @@ def read_pointer(gitdir: Path) -> dict[str, Path]:
 
 def write_pointer(gitdir: Path, name: str, home: Path | None) -> None:
     """Sets (None: drops) campaign NAME's records home in GITDIR, keeping the other campaigns'."""
-    homes = {**read_pointer(gitdir), name: home}
-    text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
-    f = gitdir / POINTER
-    if text and (not f.exists() or f.read_text() != text):
-        atomic_write(f, text)  # a lookup from the code's checkouts reads it at any time
-    elif not text and f.exists():
-        f.unlink()
+    if read_pointer(gitdir).get(name) == home:
+        return
+    with locked(gitdir, name=f"{POINTER}.lock"):  # two campaigns of one code repository each keep the other's entry
+        homes = {**read_pointer(gitdir), name: home}
+        text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
+        if text:
+            atomic_write(gitdir / POINTER, text)  # a lookup from the code's checkouts reads it at any time
+        else:
+            (gitdir / POINTER).unlink(missing_ok=True)
+
+
+def pin(wt: Path, name: str, home: Path) -> None:
+    """Points a quest's or a journal's worktree WT at campaign NAME's records home."""
+    write_pointer(Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir")), name, home)
 
 
 def campaigns_in(home: Path) -> dict[str, str]:
@@ -231,15 +239,13 @@ def validate(data: Json) -> list[str]:
 def campaigns() -> dict[str, Json]:
     """Every registered campaign whose home still holds it: name -> {home, state}."""
     out: dict[str, Json] = {}
-    for f in sorted(registry().glob("*")) if registry().is_dir() else []:
-        home = Path(f.read_text().strip())
-        meta = campaigns_in(home).get(f.name)
+    for name, there in registered().items():
         try:
-            state = read_json_shared(home / meta / "state.json") if meta else None
+            state = read_json_shared(there / "state.json")
         except CampaignError:
             continue
-        if state and state.get("campaign") == f.name:
-            out[f.name] = {"home": home, "state": state}
+        if state and state.get("campaign") == name:
+            out[name] = {"home": there.parents[1], "state": state}
     return out
 
 

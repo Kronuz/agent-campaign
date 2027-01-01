@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import os
 import select as os_select
 import signal
@@ -24,7 +23,7 @@ from .jobs import all_jobs, attempt_dir, job_summary, load_job, resolve_job
 from .journals import journal_state
 from .leads import watch_leads
 from .mail import fetch_peers, inbox, mailbox, peers, push_outbox
-from .repo import common_dir, frozen, has_ref, rev
+from .repo import common_dir, frozen, has_ref, locked, rev
 from .runner import ensure_worker, reap, worker_log
 from .state import branches
 from .title import keep_title
@@ -158,8 +157,7 @@ def wait_events(c: Campaign, timeout: float, start: float = 0.0) -> int:
         nonlocal c
         last = made[0]
         if fresh:  # as the writer leaves it: a command writes mail before the state
-            with open(Path(common_dir(c.home)) / "campaign.lock", "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_SH)
+            with locked(c.home, shared=True):
                 loaded[0] = state_stamp(c)
                 c = Campaign(c.home, c.name)
         elif state_stamp(c) != loaded[0]:  # the lead landed, started or set something

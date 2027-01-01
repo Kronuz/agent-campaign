@@ -73,6 +73,7 @@ from .state import (
     off_release,
     overlap,
     parse_check,
+    pin,
     placed,
     record_scopes,
     refuse_dead,
@@ -83,7 +84,6 @@ from .state import (
     starved,
     weakening,
     worktree_path,
-    write_pointer,
     writes,
 )
 
@@ -610,8 +610,7 @@ def cmd_start(a: argparse.Namespace) -> int:
             base = merge_base(repo, base, branch)
         else:
             git(repo, "worktree", "add", "-q", "-b", branch, str(wt), base)
-        gitdir = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir"))
-        write_pointer(gitdir, c.name, c.home)
+        pin(wt, c.name, c.home)
         jwt = journal_worktree(c, name, branch) if apart else wt
         work = Path(c.meta) / "journal" / f"{name}.md"
         if not (jwt / work).exists():
