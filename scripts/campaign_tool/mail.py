@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -183,25 +185,53 @@ def mailbox(c: Campaign, pid: str) -> Path:
     return Path(common) / "campaign-mail" / c.state["campaign"] / (pid or "@")
 
 
-def put(c: Campaign, pid: str, text: str, by: str, origin: str = "", **extra: Any) -> tuple[Path, Json]:
-    """Writes a message for a quest ("" for the lead) under a fresh id: its file and the message. The caller
-    holds C's gate (`sending`, or the move itself), and `deliver`s it once it let go. EXTRA holds what closes
-    a message the tool leaves by itself (`settled`)."""
+IDS = "ids.json"  # beside a campaign's mailboxes: the highest id `fresh_id` gave in each, by its folder name
+
+
+def number(mid: object) -> int:
+    """N of a message id msg-N; 0 for anything else."""
+    n = str(mid).partition("-")[2]
+    return int(n) if n.isdigit() else 0
+
+
+def fresh_id(c: Campaign, pid: str) -> str:
+    """The one allocator of message ids, for a quest's ("" the lead's) mailbox: above every id it gave there,
+    every message open in it, and every one closed in C's record as C holds it and as written now, taken under
+    the lock of the campaign's mail. The files are listed before the state is read, since a close writes the
+    state before it removes the file: no id names two messages, even when the caller loaded C before a close."""
     folder = mailbox(c, pid)
     folder.mkdir(parents=True, exist_ok=True)
-    record = c.quests[pid] if pid else c.state
-    taken = [m["id"] for m in [*inbox(c, pid, settled_too=True), *record.get("messages", [])]]
-    n = 1 + max([int(str(x).partition("-")[2] or 0) for x in taken] or [0])
+    lock = os.open(folder.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        held = [number(f.stem) for f in folder.glob("*-*.json")]
+        written = read_json(c.path) or {}
+        records = [c.state, written] if not pid else [c.quests.get(pid) or {}, written.get("quests", {}).get(pid) or {}]
+        closed = [number(m.get("id")) for r in records for m in r.get("messages", [])]
+        given = read_json(folder.parent / IDS) or {}
+        n = 1 + max([int(given.get(folder.name, 0)), *held, *closed])
+        write_json(folder.parent / IDS, {**given, folder.name: n})
+        return f"msg-{n}"
+    finally:
+        os.close(lock)
+
+
+def put(c: Campaign, pid: str, text: str, by: str, origin: str = "", **extra: Any) -> tuple[Path, Json]:
+    """Writes a message for a quest ("" for the lead) under a fresh id (`fresh_id`): its file and the message.
+    The caller holds C's gate (`sending`, or the move itself), and `deliver`s it once it let go. EXTRA holds
+    what closes a message the tool leaves by itself (`settled`)."""
+    folder = mailbox(c, pid)
     tmp = folder / f".message.{os.getpid()}.tmp"
-    while True:  # a fresh id even when two agents write at once
-        message = {"id": f"msg-{n}", "at": stamp(), "by": by, "text": text, **({"origin": origin} if origin else {})}
+    while True:  # a file no allocation gave, an older tool's, sends this one to the next id
+        mid = fresh_id(c, pid)
+        message = {"id": mid, "at": stamp(), "by": by, "text": text, **({"origin": origin} if origin else {})}
         message.update(extra)
         tmp.write_text(json.dumps(message, indent=2) + "\n")
         try:
-            os.link(tmp, folder / f"msg-{n}.json")
-            return folder / f"msg-{n}.json", message
+            os.link(tmp, folder / f"{mid}.json")
+            return folder / f"{mid}.json", message
         except FileExistsError:
-            n += 1
+            continue
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -242,12 +272,13 @@ def inbox(c: Campaign, pid: str, settled_too: bool = False) -> list[Json]:
             message = read_json(f)
             if message and (settled_too or pid or not settled(c, message)):
                 found.append(message)
-    return sorted(found, key=lambda n: int(str(n["id"]).partition("-")[2] or 0))
+    return sorted(found, key=lambda n: number(n["id"]))
 
 
 def settle_mail(c: Campaign) -> list[Path]:
-    """Records the lead's messages that closed themselves (`settled`) in the state; returns their files,
-    to remove once the state is written."""
+    """Records the lead's messages that closed themselves (`settled`) in the state, and moves each id that
+    names two messages (`renumber`), saying what moved; returns the files to remove once the state is
+    written."""
     gone = c.closing
     c.closing = []
     for m in inbox(c, "", settled_too=True):
@@ -255,7 +286,69 @@ def settle_mail(c: Campaign) -> list[Path]:
             kept = {k: m[k] for k in ("id", "at", "by")} if "todo" in (m.get("settles") or {}) else m
             c.state.setdefault("messages", []).append({**kept, "closed": why})  # a to-do's id, not its text
             gone.append(f)
+    for line in renumber(c):
+        print(f"campaign: {line}", file=sys.stderr)
     return gone
+
+
+def renumber(c: Campaign) -> list[str]:
+    """Moves the later of each set of messages one id names in a record, closed in C's state or open in its
+    mailbox, to a fresh id (`fresh_id`), keeping the id it had as `was`: the earlier keeps the id its reader
+    saw first. An open file is the closed one of its id when both have its time and sender (a close under
+    way). What moved, as "WHOM: msg-N (AT, BY) is now msg-M"; nothing once no id repeats."""
+    moved: list[str] = []
+    root = mailbox(c, "").parent
+    boxes = {d.name for d in root.iterdir() if d.is_dir()} if root.is_dir() else set()
+    for pid, record in [("", c.state), *c.quests.items()]:
+        entries: list[Json] = record.get("messages") or []
+        if not entries:  # open files alone never repeat an id: one file per id
+            continue
+        closed = collections.Counter(str(m.get("id")) for m in entries)
+        folder = root / (pid or "@")
+        opened = [f for f in folder.glob("*-*.json") if f.stem in closed] if (pid or "@") in boxes and closed else []
+        named: dict[str, list[tuple[str, int, Json, Path | None]]] = {}
+        for i, m in enumerate(entries):
+            if closed[str(m.get("id"))] > 1:
+                named.setdefault(str(m.get("id")), []).append((str(m.get("at", "")), i, m, None))
+        for f in sorted(opened):
+            m = read_json(f)
+            held = [(e.get("at"), e.get("by")) for e in entries if e.get("id") == f.stem]
+            if m and (m.get("at"), m.get("by")) not in held:
+                twins: list[tuple[str, int, Json, Path | None]] = [
+                    (str(e.get("at", "")), i, e, None) for i, e in enumerate(entries) if e.get("id") == f.stem
+                ]
+                named.setdefault(f.stem, twins)
+                named[f.stem].append((str(m.get("at", "")), len(entries), m, f))
+        for old, members in named.items():
+            for at, _, m, f in sorted(members, key=lambda x: x[:2])[1:]:
+                new = fresh_id(c, pid)
+                m.update(id=new, was=old)
+                if f is not None:  # an open message: its file goes under the new id
+                    atomic_write(f.with_name(f"{new}.json"), json.dumps(m, indent=2) + "\n")
+                    f.unlink()
+                moved.append(f"{pid or 'the lead'}: {old} ({at}, {m.get('by', '')}) is now {new}")
+    return moved
+
+
+def open_message(c: Campaign, pid: str, mid: str) -> Json:
+    """The open message MID of a quest ("" the lead), for the lead to close. An id a closed message holds too
+    is refused, naming both, since a close would have to guess which the lead meant: the state is saved first,
+    which moves the open one to a fresh id (`renumber`), and the refusal names it."""
+    whom = pid or "the lead"
+    record = c.quest(pid) if pid else c.state
+    message = next((m for m in inbox(c, pid) if m["id"] == mid), None)
+    if message is None:
+        die(f"{whom} has no open message {mid}")
+    twins = [m for m in record.get("messages", []) if m.get("id") == mid]
+    if twins:
+        c.save(f"campaign: renumber the messages whose ids repeat for {whom}")
+        now = next((m["id"] for m in inbox(c, pid) if m.get("was") == mid), "")
+        both = "; ".join(
+            f"{m.get('at', '')} by {m.get('by', '')}: {str(m.get('text', ''))[:60]}" for m in [*twins, message]
+        )
+        then = f"the open one is now {now}" if now else "the open one is the closed one's file, left behind"
+        die(f"{mid} names {len(twins) + 1} messages for {whom} ({both}); nothing closed: {then}")
+    return message
 
 
 def answered(message: Json, journals: Collection[str]) -> bool:
