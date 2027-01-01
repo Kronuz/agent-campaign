@@ -54,15 +54,20 @@ case "$line" in
 esac
 """
 # QUIET_PMSET_TIMEOUT, the bound on one read in seconds: far above what a stub takes on a starved
-# host (the product's own is 2 s). The failed-read tests use the smaller one, which only "hang" meets.
-PMSET_BOUND, READ_BOUND = "10", "30"
+# host (the product's own is 2 s). Only the "hang" read, which meets it on purpose, runs at the smaller.
+HANG_BOUND, READ_BOUND = "10", "30"
 FAILED_READS = {  # each way a read fails, and the cause quiet names
     "fail": "pmset exited 1",
-    "hang": f"pmset took over {PMSET_BOUND} s",
+    "hang": f"pmset took over {HANG_BOUND} s",
     "bad": "pmset printed undecodable output",
     "garbled": "pmset printed a CPU_Speed_Limit that does not parse",
     "empty": "pmset printed nothing",
 }
+
+
+def bound(kind: str) -> str:
+    """The QUIET_PMSET_TIMEOUT for a failed-read case: the small bound for "hang" only."""
+    return HANG_BOUND if kind == "hang" else READ_BOUND
 
 
 def affinity(pid: int) -> list[int]:
@@ -508,9 +513,9 @@ class Quiet(unittest.TestCase):
                     self.assertRegex(err, r"G met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
 
     def test_a_failed_read_is_never_a_host_without_a_limit(self) -> None:
-        self.env["QUIET_PMSET_TIMEOUT"] = PMSET_BOUND
         for kind, cause in FAILED_READS.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits(kind)
                 p = self.quiet("strict", "F", "10", "measure", "--", "bash", "-c", "exit 0", QUIET_THERMAL_WAIT="0")
                 _, err = p.communicate(timeout=HANG)
@@ -525,9 +530,9 @@ class Quiet(unittest.TestCase):
                 )
 
     def test_a_failed_read_never_ends_a_wait(self) -> None:
-        self.env["QUIET_PMSET_TIMEOUT"] = PMSET_BOUND
         for kind, cause in FAILED_READS.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits("60", "60", kind, "100")
                 started = self.dir / "started"
                 started.unlink(missing_ok=True)
@@ -540,11 +545,11 @@ class Quiet(unittest.TestCase):
                 self.assertNotIn("Traceback", err)
 
     def test_a_failed_read_during_the_run_keeps_the_hold_and_invalidates_it(self) -> None:
-        self.env["QUIET_PMSET_TIMEOUT"] = PMSET_BOUND
         held = self.dir / "held"
         listing = f"sleep 1; {sys.executable} {QUIET} list > {held}"  # the hold is still there at the end
         for kind, cause in {**FAILED_READS, "none": "pmset stopped printing CPU_Speed_Limit"}.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits("100", kind, "100")
                 held.unlink(missing_ok=True)
                 p = self.quiet(
@@ -558,19 +563,19 @@ class Quiet(unittest.TestCase):
                 self.assertRegex(err, rf"R could not read the CPU speed limit 1 time from \d\d:\d\d:\d\d \({cause}\)")
 
     def test_check_names_a_failed_read_and_keeps_its_exit(self) -> None:
-        self.env["QUIET_PMSET_TIMEOUT"] = PMSET_BOUND
         for kind, cause in FAILED_READS.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits(kind)
                 p = self.quiet("check", QUIET_DISK_WARN_GB="0")
                 out, err = p.communicate(timeout=HANG)
                 self.assertEqual((p.returncode, out, err), (0, f"cpu: speed limit unread: {cause}\nfree\n", ""))
 
     def test_quiet_pmset_timeout_sets_the_bound_on_a_read(self) -> None:
-        for bound, said in (("1", "speed limit unread: pmset took over 1 s"), (READ_BOUND, "speed limit 100%")):
-            with self.subTest(bound):
+        for secs, said in (("1", "speed limit unread: pmset took over 1 s"), (READ_BOUND, "speed limit 100%")):
+            with self.subTest(secs):
                 self.limits("slow")  # a read takes 1.5 s
-                p = self.quiet("check", QUIET_DISK_WARN_GB="0", QUIET_PMSET_TIMEOUT=bound)
+                p = self.quiet("check", QUIET_DISK_WARN_GB="0", QUIET_PMSET_TIMEOUT=secs)
                 out, err = p.communicate(timeout=HANG)
                 self.assertEqual((p.returncode, out.splitlines()[:1]), (0, [f"cpu: {said}"]), err)
         for bad in ("0", "-1", "nan", "inf", "soon"):
