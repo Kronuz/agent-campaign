@@ -158,7 +158,7 @@ def tested_docs(spec: Json) -> list[str]:
     """The `tested_docs` globs of the campaign that submitted SPEC (its "campaign" folder): the
     documentation its tests execute."""
     folder = spec.get("campaign")
-    state = read_json_shared(campaign_dir(folder) / "state.json") if folder else None
+    state = read_json_shared(Path(folder) / "state.json") if folder else None
     return list(state.get("tested_docs", [])) if isinstance(state, dict) else []
 
 
