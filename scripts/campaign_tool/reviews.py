@@ -223,7 +223,8 @@ def drift(
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
     rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
-    return out + [x for x in rest if not merged_off(repo, target, x, accepted[x])]
+    at_main = blobs(repo, main_head, rest)
+    return out + [x for x in rest if at_main[x] != accepted[x]]
 
 
 def merged_off(repo: Path, target: str, path: str, blob: str) -> bool:
