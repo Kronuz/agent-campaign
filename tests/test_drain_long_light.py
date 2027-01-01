@@ -1,7 +1,8 @@
 """A due drain waits at most until the light work it waits on reaches its deadline (T, where that work is
 killed): before that work's expected end, backfill whose own deadline is past T plus DRAIN_SLACK (600 s) is
 held, since an overrun of its own could lengthen the drain more than the slack allows; backfill whose
-deadline is by then starts, as it did. T is never a backfill's deadline, so the bound can't chain."""
+deadline is by then starts, as it did. T is never a backfill's deadline, so the bound can't chain. The bound
+holds where a strict hold gets no cores of its own (macOS); where cores split, backfill can't lengthen it."""
 
 from __future__ import annotations
 
@@ -118,6 +119,16 @@ class DrainLongLight(unittest.TestCase):
         self.assertIn(bf["id"], self.tick([bf], AT - 60, history)[0])
         bf["state"].update(state="running", claimed=AT - 60, started=AT - 60)
         self.assertNotIn("270101-025727-1e6943", self.tick([gate()], AT, (*history, bf))[0])
+
+    def test_a_core_splitting_host_admits_the_gate(self) -> None:
+        """A1: the same 02:57 shape where strict holds get cores of their own (the drains exclusive, so they
+        still wait on the suites): the gate, expected to end by E, starts as backfill; the drains wait."""
+        drains = [{**d, "spec": {**d["spec"], "level": "exclusive"}} for d in DRAINS]
+        with mock.patch.object(quiet, "splits_cores", lambda environ=None: True):
+            jobs = [*HISTORY, *SUITES, *drains, gate()]
+            got = {j["id"] for j in self.module.plan(jobs, AT, {}, None, lambda: [])[0]}
+        self.assertIn("270101-025727-1e6943", got)
+        self.assertFalse({d["id"] for d in drains} & got)
 
     def test_the_held_gate_names_the_drain_it_waits_for(self) -> None:
         """A2: the tick's idle cause names the first due drain, the suite it waits on and its expected end."""
