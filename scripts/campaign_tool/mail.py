@@ -171,7 +171,6 @@ def sending(c: Campaign) -> Generator[Campaign, None, None]:
         while True:
             if not common_dir(c.home):
                 die(f"{c.home} is not a git checkout")
-            held.enter_context(locked(c.home, shared=True, wait=wait))
             moved = records_home(c.home, Path(common_dir(c.home)), c.name)
             if not moved or moved[0] == c.home:
                 break
