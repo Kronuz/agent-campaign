@@ -25,6 +25,7 @@ from .core import (
     CampaignError,
     Json,
     atomic_write,
+    campaign_dir,
     die,
     fingerprint,
     git,
@@ -386,7 +387,7 @@ def read_job(d: Path) -> Json:
 
 def campaign_env(spec: Json) -> dict[str, str]:
     """The submitting campaign's `config env=` settings, read when the job runs, so queued jobs follow them."""
-    state = read_json(Path(spec["campaign"]) / "state.json") if spec.get("campaign") else None
+    state = read_json(campaign_dir(spec["campaign"]) / "state.json") if spec.get("campaign") else None
     return {k: v for k, _, v in (x.partition("=") for x in (state or {}).get("env", []))}
 
 

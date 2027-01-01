@@ -83,9 +83,9 @@ class Evidence(CampaignCase):
 
     def test_brief_warns_of_a_criterion_row_outside_the_evidence_section(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 [manual] reads well\n- A5 [manual] ok"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         journal = "## Evidence\n\n| A1 | the lead read it |\n\n## Result\n\n| Row | Value |\n|---|---|\n| A5 | ok |\n"
         self.commit(wt, {".campaign/demo/journal/fix.md": journal})
         out = self.ok(wt, "brief").out
@@ -94,13 +94,13 @@ class Evidence(CampaignCase):
 
     def test_each_criterion_needs_the_kind_of_evidence_it_names(self) -> None:
         wt = self.started("fix", files="app.py,docs/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         criteria = (
             "- A1 prints two: the unit check\n- A2 [artifact] the results note: docs/perf/fix.md\n"
             "- A3 [decision] the owner approves the name\n- A4 [manual] the output reads well: the lead reads it"
         )
         brief.write_text(brief.read_text().replace("None in this test.", criteria))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n", "docs/perf/fix.md": "2x\n"})
         jid = self.ok(self.home, "verify", "fix").out.split()[1]
         self.ok(self.home, "wait", jid)
@@ -115,9 +115,9 @@ class Evidence(CampaignCase):
         rows = f"| A1 | {jid} |\n| A2 | `docs/perf/fix.md` |\n| A3 | D1 |\n| A4 | the lead read the output |\n"
         self.commit(wt, {journal: f"## Evidence\n\n{rows}"})
         self.fails(self.home, "land", "fix", match=": A3 (")
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         plan.write_text(plan.read_text() + "| D1 | 2026-11-08 | name it fix | owner | short |\n")
-        self.git(self.home, "commit", "-qam", "decision D1")
+        self.git(self.records, "commit", "-qam", "decision D1")
         out = self.ok(self.home, "status", "fix").out
         self.assertIn("A4  met      [manual] the output reads well", out)
         self.ok(self.home, "land", "fix")
@@ -127,13 +127,13 @@ class Evidence(CampaignCase):
         self.ok(self.home, "new", "fix", "--title", "fix", "--risk", "low", "--files", "app.py,docs/**", *checks)
         self.ok(self.home, "start", "fix")
         wt = self.wt("fix")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         criteria = (
             "- A1 prints two: the `unit`\n  check\n- A2 [artifact] the results note\n"
             "- A3 both pass: the `unit` check and the `lint` check\n- A4 holds: a regression test"
         )
         brief.write_text(brief.read_text().replace("None in this test.", criteria))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n", "docs/perf/fix.md": "2x\n"})
         self.verified("fix")
         self.commit(wt, {".campaign/demo/journal/fix.md": "## Evidence\n\n| A2 | docs/perf/fix.md. |\n"})
@@ -144,10 +144,10 @@ class Evidence(CampaignCase):
         refused = self.fails(self.home, "land", "fix", match="criteria without evidence at")
         self.assertIn(": A3-A4 (", refused.text)  # two checks named, and no evidence at all
         brief.write_text(brief.read_text().replace("the `unit` check and the `lint` check", "the `lint` check"))
-        self.git(self.home, "commit", "-qam", "one check")
+        self.git(self.records, "commit", "-qam", "one check")
         self.submit(wt, "--quest", "fix", "--for", "A4", "--fails-without", "--", "true")  # passes: no failing test
         brief.write_text(brief.read_text().replace("a regression test", "the `unit` check"))
-        self.git(self.home, "commit", "-qam", "named")
+        self.git(self.records, "commit", "-qam", "named")
         self.run_cli(self.home, "wait", "--quest", "fix", "--timeout", "60")
         self.fails(self.home, "land", "fix", match=": A4 (")  # a passing check, but no failing job without the fix
         mutant = self.submit(wt, "--quest", "fix", "--for", "A4", "--fails-without", "--", FAILS)
@@ -156,9 +156,9 @@ class Evidence(CampaignCase):
 
     def test_cited_jobs_count_only_when_they_passed_at_the_code_being_landed(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         probe = self.submit(wt, "--quest", "fix", "--", "python3 app.py | grep -q 2")
         broken = self.submit(wt, "--quest", "fix", "--", "exit 3")
@@ -184,9 +184,9 @@ class Evidence(CampaignCase):
 
     def test_brief_names_the_newer_job_that_replaces_a_cited_one(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         probe = self.submit(wt, "--quest", "fix", "--sync", "--", "python3 app.py | grep -q 2")
         journal = ".campaign/demo/journal/fix.md"
@@ -204,9 +204,9 @@ class Evidence(CampaignCase):
 
     def test_a_cited_job_that_ran_after_another_counts(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         build = self.submit(wt, "--quest", "fix", "--", "true")
         probe = self.submit(wt, "--quest", "fix", "--after", build, "--", "python3 app.py | grep -q 2")
@@ -225,9 +225,9 @@ class Evidence(CampaignCase):
         self.fails(self.home, "set", "fast", "--inputs", "bench=lib/**", match="inputs narrowed to lib/**")
         self.ok(self.home, "set", "fast", "--inputs", "bench=lib/**", "--weaken", "bench reads only lib/")
         self.assertEqual(self.ok(self.home, "get", "fast", "inputs").out, "bench=lib/**\n")
-        brief = self.home / ".campaign/demo/quests/fast.md"
+        brief = self.records / ".campaign/demo/quests/fast.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the bench holds: the bench check"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         return wt
 
     def test_input_scoped_evidence_outlives_commits_outside_its_inputs(self) -> None:
@@ -359,11 +359,11 @@ class Evidence(CampaignCase):
 
     def test_status_shows_progress_from_the_criteria_and_the_journal(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(
             "# fix\n\n## Acceptance criteria\n\n- A1 [manual] one: a test\n- A2 [manual] two: a test\n- A3 three: a test\n"
         )
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         out = self.ok(self.home, "status").out  # the template's placeholder row lists nothing
         self.assertIn("0% 0 of 3 criteria with evidence\n", out)
         self.assertIn("no evidence yet: A1-A3", out)
@@ -419,7 +419,7 @@ class Evidence(CampaignCase):
         self.commit(wt, {"app.py": "print(2)\n"})
         self.verified("fix")
         work = ".campaign/demo/journal/fix.md"
-        self.commit(wt, {work: (wt / work).read_text() + "\nEvidence: the unit check.\n"})
+        self.commit(wt, {work: self.record_path(wt, work).read_text() + "\nEvidence: the unit check.\n"})
         self.assertIn("reused", self.ok(self.home, "verify", "fix").out)
         landed = self.ok(self.home, "land", "fix").out  # main moved only in campaign files: a merge
         self.assertIn(f"(merge {self.quest('fix')['landed'][0]['commit'][:12]})", landed)
@@ -464,8 +464,8 @@ class Evidence(CampaignCase):
     def test_evidence_survives_merges_from_main_that_ci_tests(self) -> None:
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)
@@ -474,9 +474,9 @@ class Evidence(CampaignCase):
         self.commit(a, {"tool.py": "print('a')\n"})
         self.verified("a")
         b = self.started("b", files="lib/**,notes/**")
-        brief = self.home / ".campaign/demo/quests/b.md"
+        brief = self.records / ".campaign/demo/quests/b.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the probe passes: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(b, {"lib/util.py": "X = 2\n", "notes/n.txt": "1\n2\n3\n4\n5\n6 b\n"})
         check = "grep -q 2 lib/util.py && grep -q 6 notes/n.txt"  # also reads the file main changes below
         probe = self.submit(b, "--quest", "b", "--", check)
@@ -510,9 +510,9 @@ class Evidence(CampaignCase):
         self.commit(a, {"app.py": "print('a')\n"})
         self.verified("a")
         b = self.started("b", files="lib/**")
-        brief = self.home / ".campaign/demo/quests/b.md"
+        brief = self.records / ".campaign/demo/quests/b.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the probe passes: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(b, {"lib/util.py": "X = 2\n"})
         probe = self.submit(b, "--quest", "b", "--", "grep -q 2 lib/util.py")
         self.verified("b")
@@ -531,9 +531,9 @@ class Evidence(CampaignCase):
         moved past its code; a running job finishes."""
         wt = self.started("fix", files="app.py")
         self.commit(wt, {"app.py": "print(0)\n"})  # the quest's own code: its jobs are not at main's
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         go = self.root / "go"
         hold = f"while [ ! -e {go} ]; do sleep 0.1; done"
         gate = self.submit(wt, "--", hold)
@@ -558,10 +558,10 @@ class Evidence(CampaignCase):
 
     def test_tagged_jobs_prove_their_criteria_without_a_table(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         criteria = "- A1 prints two: a probe\n- A2 the suite passes\n- A3 [manual] reads well: the lead"
         brief.write_text(brief.read_text().replace("None in this test.", criteria))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.fails(wt, "job", "submit", "--quest", "fix", "--for", "A3", "--", "true", match="[manual] criterion")
         self.fails(wt, "job", "submit", "--quest", "fix", "--for", "A9", "--", "true", match="no criterion A9")
@@ -599,9 +599,9 @@ class Evidence(CampaignCase):
         fake.chmod(0o755)
         self.env.update(CMUX_WORKSPACE_ID="ws-test", QUIET_NOTIFY_AFTER="0")
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         mutant = self.submit(wt, "--quest", "fix", "--for", "A1", "--fails-without", "--", FAILS)
         self.run_cli(wt, "wait", mutant, "--timeout", "60")  # one at a time: the fake cmux's writes interleave
         plain = self.submit(wt, "--quest", "fix", "--", "exit 2")
@@ -613,9 +613,9 @@ class Evidence(CampaignCase):
 
     def test_a_fails_without_job_must_fail_where_the_fix_is_missing(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.fails(wt, "job", "submit", "--quest", "fix", "--fails-without", "--", "true", match="needs --for")
         test = failing("python3 app.py | grep -q 2")
@@ -627,9 +627,9 @@ class Evidence(CampaignCase):
         self.assertIn("A1  met", self.ok(self.home, "status", "fix").out)  # one fails-without job failed
         self.ok(self.home, "land", "fix")
         bad_only = self.started("other", files="lib/**")
-        brief = self.home / ".campaign/demo/quests/other.md"
+        brief = self.records / ".campaign/demo/quests/other.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 holds: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(bad_only, {"lib/util.py": "X = 2\n"})
         test = failing("grep -q 2 lib/util.py")
         plain = self.submit(bad_only, "--quest", "other", "--for", "A1", "--", test)
@@ -663,9 +663,9 @@ class Evidence(CampaignCase):
 
     def test_a_fails_without_job_never_counts_a_command_that_did_not_run(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 holds: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         args = ("--quest", "fix", "--for", "A1", "--fails-without", "--commit", "main")
         missing = self.submit(wt, *args, "--", "no-such-command-here")  # exit 127
@@ -735,9 +735,9 @@ class Evidence(CampaignCase):
         fake.chmod(0o755)
         wt = self.started("san", check="asan=ci:AddressSanitizer")
         tested.write_text(self.git(wt, "rev-parse", "HEAD"))
-        journal = next((wt / ".campaign").rglob("san.md"))
+        journal = next((self.record_path(wt, ".campaign")).rglob("san.md"))
         journal.write_text(journal.read_text() + "\nA note.\n")
-        self.git(wt, "commit", "-qam", "journal")
+        self.git(self.records_of(wt, ".campaign"), "commit", "-qam", "journal")
         self.assertNotIn("check asan", self.run_cli(self.home, "brief", "san").out)
         self.commit(wt, {"docs/note.md": "CI skips documentation-only pushes\n"})
         self.assertNotIn("check asan", self.run_cli(self.home, "brief", "san").out)
@@ -778,9 +778,9 @@ class MutantLines(CampaignCase):
         """A faithful revert whose parent is off the quest's line, at a head that still has the lines it
         reverts to; the branch merges, which leaves those lines as at its parent, so it still holds."""
         wt = self.started("fix", files="app.py,check.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.git(wt, "checkout", "-q", "-b", "side")
         self.commit(wt, {"app.py": "print(2)\n", "check.py": CHECK})
         cut = self.commit(wt, {"app.py": "print(1)\n"}, "mutant: revert the fix")
@@ -820,8 +820,8 @@ class GuardRounds(CampaignCase):
 def journal_state(case: CampaignCase, wt: Path, pid: str, state: str, campaign: str = "demo") -> None:
     """Commits State STATE in quest PID's journal (in CAMPAIGN), unless it already says so."""
     rel = f".campaign/{campaign}/journal/{pid}.md"
-    text = re.sub(r"^State:.*$", f"State: {state}", (wt / rel).read_text(), count=1, flags=re.M)
-    if text != (wt / rel).read_text():
+    text = re.sub(r"^State:.*$", f"State: {state}", case.record_path(wt, rel).read_text(), count=1, flags=re.M)
+    if text != case.record_path(wt, rel).read_text():
         case.commit(wt, {rel: text})
 
 
@@ -851,9 +851,9 @@ class Askers(CampaignCase):
         return f"the journal State is {state!r}: set State evidence round at {self.code(wt)}"
 
     def criterion(self, pid: str, campaign: str = "demo") -> None:
-        brief = self.home / f".campaign/{campaign}/quests/{pid}.md"
+        brief = self.records / f".campaign/{campaign}/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", f"{pid}'s criteria")
+        self.git(self.records, "commit", "-qam", f"{pid}'s criteria")
 
     def shown(self, pid: str = "fix") -> str:
         """What `status PID` and `land PID` say."""
@@ -1144,20 +1144,20 @@ class Askers(CampaignCase):
         rev = self.git(self.home, "rev-parse", "quest/demo/fix")
 
         def look() -> str:
-            c = tool.campaign.Campaign(self.home, "demo")
+            c = tool.campaign.Campaign(self.records, "demo")
             gaps = tool.reviews.landing_gap_kinds(c, "fix", rev, final=True, ci=False)
             return next((g.text for g in gaps if g.kind == "stale"), "")
 
         with mock.patch.dict(os.environ, {**self.env, "CAMPAIGN": "demo"}, clear=True):
             self.assertIn(f"reruns of {shared} held: perf/q2's round: ", look())
-            state = self.home / ".campaign/perf/state.json"  # q2 lands, as `land` records it
+            state = self.records / ".campaign/perf/state.json"  # q2 lands, as `land` records it
             data = json.loads(state.read_text())
             main = self.git(self.home, "rev-parse", "main")
             data["quests"]["q2"].update(
                 status="landed", landed=[{"final": True, "commit": main, "at": "2026-12-01T00:00:00"}]
             )
             state.write_text(json.dumps(data, indent=2) + "\n")
-            self.git(self.home, "commit", "-qam", "perf: q2 landed")
+            self.git(self.records, "commit", "-qam", "perf: q2 landed")
             after = look()
         self.assertIn(f"`campaign job rerun {shared}`", after)
         self.env["CAMPAIGN"] = "demo"

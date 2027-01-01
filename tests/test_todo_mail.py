@@ -4,6 +4,7 @@ given; cmux is a stub that lists the lead's surface and records every call."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -62,7 +63,7 @@ class TodoMail(CampaignCase):
 
     def journal(self, pid: str, state: str, blocked: str = "", ago: float = 0) -> None:
         """Sets PID's journal State (and Blocked on), as written AGO seconds before now."""
-        path = self.wt(pid) / f".campaign/demo/journal/{pid}.md"
+        path = self.record_path(self.wt(pid), f".campaign/demo/journal/{pid}.md")
         text = re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M)
         if blocked:
             text = re.sub(r"(## Blocked on\n\n)<[^\n]*>", rf"\g<1>{blocked}", text, count=1)
@@ -80,6 +81,40 @@ class TodoMail(CampaignCase):
         self.assertIn("`campaign start top`", m["text"])
         (woke,) = self.cmux("agent message surface-lead")
         self.assertIn("`campaign start top`", woke[-1])
+
+    def test_a_look_during_a_move_is_left_to_the_next_scan(self) -> None:
+        """Re-review D2: the worker's tick neither waits on `campaign migrate` nor counts the look as failed."""
+        self.new("top")
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # the campaign's records are moving
+            began = time.time()
+            self.look(0)
+            self.assertLess(time.time() - began, 10, "the tick waited on the move")
+            self.assertEqual(self.todo_mail(), [])
+        self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
+        self.assertEqual(["`campaign start top`" in m["text"] for m in self.todo_mail()], [True])
+
+    def test_a_campaign_whose_records_are_moving_holds_up_no_other_campaign_s_to_do(self) -> None:
+        """Re-review R5: the scan passes over a campaign whose records are moving, for the next in the same tick."""
+        other = self.repo("other", {"x.py": "1\n"})
+        self.ok(other, "init", "--name", "other")
+        self.ok(other, "new", "side", "--title", "side", "--risk", "low", "--files", "side.py", "--check", "unit=true")
+        (self.root / "leads" / "other").write_text(json.dumps({"surface": "surface-lead"}) + "\n")
+        self.new("top")
+
+        def mailed() -> dict[str, list[bool]]:
+            sent = {}
+            for name, home, quest in (("demo", self.home, "top"), ("other", other, "side")):
+                mail = (self.records_git(home) / "campaign-mail" / name / "@").glob("msg-*.json")
+                sent[name] = [f"`campaign start {quest}`" in json.loads(f.read_text())["text"] for f in mail]
+            return sent
+
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # demo, the first the scan looks at, is moving
+            self.look(0)
+            self.assertEqual(mailed(), {"demo": [], "other": [True]})
+        self.look(31)
+        self.assertEqual(mailed(), {"demo": [True], "other": [True]})
 
     def test_the_worker_mails_the_lead_with_no_job_queued(self) -> None:
         self.new("top")
@@ -185,11 +220,13 @@ class TodoMail(CampaignCase):
     def test_a_changed_gap_replaces_the_mail_at_the_next_look(self) -> None:
         self.env["CAMPAIGN_IDLE"] = "0"  # no contributor at work: its finish is the lead's
         self.started("fin", files="fin.py", check="unit=true")
-        brief = self.home / ".campaign/demo/quests/fin.md"
+        brief = self.records / ".campaign/demo/quests/fin.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 one: a test\n- A2 two: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.journal("fin", "ready for review")
-        self.git(self.wt("fin"), "commit", "-qam", "State: ready for review")  # the to-do reads it committed
+        self.git(
+            self.records_of(self.wt("fin"), ".campaign"), "commit", "-qam", "State: ready for review"
+        )  # the to-do reads it committed
         self.look(0)
         (first,) = self.todo_mail()
         self.assertRegex(first["text"], r"todo: finish fin .*A1", first["text"])
@@ -203,14 +240,16 @@ class TodoMail(CampaignCase):
     def round_state(self, pid: str, state: str) -> None:
         """Commits PID's journal State: the branch move that wakes the lead."""
         rel = f".campaign/demo/journal/{pid}.md"
-        text = re.sub(r"^State:.*$", f"State: {state}", (self.wt(pid) / rel).read_text(), count=1, flags=re.M)
+        text = re.sub(
+            r"^State:.*$", f"State: {state}", self.record_path(self.wt(pid), rel).read_text(), count=1, flags=re.M
+        )
         self.commit(self.wt(pid), {rel: text})
 
     def two_criteria(self) -> None:
         self.started("deep", files="deep.py,other.py", risk="high")
-        brief = self.home / ".campaign/demo/quests/deep.md"
+        brief = self.records / ".campaign/demo/quests/deep.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 deep: a test\n- A2 other: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(self.wt("deep"), {"deep.py": "x = 2\nassert x == 2\n", "other.py": "y = 2\nassert y == 2\n"})
 
     def test_a_review_is_proposed_once_the_round_s_jobs_exist_at_the_head(self) -> None:
@@ -255,7 +294,7 @@ class TodoMail(CampaignCase):
 
     def test_an_items_age_alone_never_resends(self) -> None:
         self.started("slow", files="slow.py")
-        journal = self.wt("slow") / ".campaign/demo/journal/slow.md"
+        journal = self.record_path(self.wt("slow"), ".campaign/demo/journal/slow.md")
         os.utime(journal, (time.time() - 7200,) * 2)
         self.look(0)
         (first,) = self.todo_mail()

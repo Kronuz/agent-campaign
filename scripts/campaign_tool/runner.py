@@ -40,6 +40,7 @@ from .core import (
     alive,
     atomic_write,
     boot_id,
+    campaign_dir,
     die,
     git,
     git_env,
@@ -129,7 +130,7 @@ def drop_quest_slot(spec: Json) -> None:
     """After a job in its quest's build slot ends: removes the slot once that quest has landed or was
     dropped and no pending job names it (landing kept it for them)."""
     name, campaign, quest = slot_of(spec), str(spec.get("campaign") or ""), str(spec.get("quest") or "")
-    state = read_json_shared(Path(campaign) / "state.json") if campaign and quest and name else None
+    state = read_json_shared(campaign_dir(campaign) / "state.json") if campaign and quest and name else None
     if state is None:
         return
     q = state.get("quests", {}).get(quest, {})

@@ -43,9 +43,9 @@ class Superseded(CampaignCase):
         super().setUp()
         self.base = self.git(self.home, "rev-parse", "HEAD")
         self.fix = self.started("fix", files="app.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.c1 = self.commit(self.fix, {"app.py": "print(2)\n"}, "the fix")
         self.go = self.root / "go"
         self.gate = self.submit(self.fix, "--", f"while [ ! -e {self.go} ]; do sleep 0.1; done")
@@ -158,7 +158,10 @@ class Superseded(CampaignCase):
         other = self.queued("--for", "A1", "--", "python3 app.py --again")
         rel = ".campaign/demo/journal/fix.md"
         journal = re.sub(
-            r"^## Evidence\n", f"## Evidence\n\n| A1 | {cited} |\n", (self.fix / rel).read_text(), flags=re.M
+            r"^## Evidence\n",
+            f"## Evidence\n\n| A1 | {cited} |\n",
+            self.record_path(self.fix, rel).read_text(),
+            flags=re.M,
         )
         c2 = self.commit(self.fix, {"app.py": "print(22)\n", rel: journal})
         self.assert_cancelled(other, f"fix's head moved to {c2[:12]}")
@@ -231,7 +234,7 @@ class Superseded(CampaignCase):
         head; the next round drops the row, and the ask still keeps it."""
         x = self.side()
         rel = ".campaign/demo/journal/fix.md"
-        plain = (self.fix / rel).read_text()
+        plain = self.record_path(self.fix, rel).read_text()
         cited = re.sub(r"^## Evidence\n", f"## Evidence\n\n| A1 | {x} |\n", plain, flags=re.M)
         self.commit(self.fix, {"app.py": "print(22)\n", rel: cited}, "round 2")
         self.worker_ticked()
@@ -286,7 +289,7 @@ class Superseded(CampaignCase):
             (d / "spec.json").write_text(json.dumps({**spec, **own}))
             (d / "state.json").write_text(json.dumps({"state": "queued", "attempt": 1}))
         c2 = self.commit(self.fix, {"app.py": "print(22)\n"})
-        journal = self.fix / ".campaign/demo/journal/fix.md"
+        journal = self.record_path(self.fix, ".campaign/demo/journal/fix.md")
         judged: list[str] = []
         with self.tool() as (tool, _c):
             real = tool.worker.superseded
@@ -596,7 +599,7 @@ class Superseded(CampaignCase):
         mine = self.queued("--commit", self.c1, "--", "true cited")
         self.stop_worker()
         c2 = self.commit(self.fix, {"app.py": "print(22)\n"})
-        journal = self.fix / ".campaign/demo/journal/fix.md"
+        journal = self.record_path(self.fix, ".campaign/demo/journal/fix.md")
         verdicts: list[str] = []
         with self.tool() as (tool, _c):
             w, real = tool.worker, tool.worker.superseded
@@ -758,7 +761,7 @@ class Landing(CampaignCase):
         return jid
 
     def landed(self) -> bool:
-        state = json.loads((self.home / ".campaign/demo/state.json").read_text())
+        state = json.loads((self.records / ".campaign/demo/state.json").read_text())
         return bool(state["quests"]["ship"]["status"] == "landed")
 
     def assert_cancelled(self, jid: str, reason: str) -> None:

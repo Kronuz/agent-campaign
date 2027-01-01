@@ -49,7 +49,6 @@ from .repo import (
     on_commits,
     parent_of,
     rev,
-    same_repo,
     warm_repos,
 )
 from .reuse import docs_note, job_for_check
@@ -238,7 +237,7 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
             wt = (c.home / rel).resolve() if rel else None
             if wt is None or not wt.exists():
                 out.append(("warning", f"{name}: worktree {rel or '(none)'} is missing"))
-            if not same_repo(repo, c.home):
+            if not c.in_home(repo):
                 if not has_ref(c.home, branch):
                     out.append(("error", f"{name}: its journal branch {branch} is missing in the home"))
                 jp = journal_place(c, name)
@@ -254,9 +253,7 @@ def problems(c: Campaign) -> list[tuple[str, str]]:
                 )
             against = rev(repo, main) if name == pid else rev(repo, p["branch"])
             paths = changed(repo, merge_base(repo, against, head), head)
-            journal: list[str] = (
-                [] if same_repo(repo, c.home) or not has_ref(c.home, branch) else home_changes(c, branch)
-            )
+            journal: list[str] = [] if c.in_home(repo) or not has_ref(c.home, branch) else home_changes(c, branch)
             owned = [x for x in paths + journal if lead_file(x)]
             if owned:
                 out.append(("warning", f"{name}: edits the lead's files {', '.join(owned[:5])}"))

@@ -127,7 +127,7 @@ class CiWaiter(CampaignCase):
         self.ok(self.home, "start", "heal", "--task", "witness", "--files", "heal/**")
         blocker = self.submit(self.home, "--", "sleep", "30")
         jid = self.submit(self.wt("heal"), "--quest", "heal", "--after", blocker, "--", "true")  # no --task
-        path = self.wt("heal--witness") / ".campaign/demo/journal/heal--witness.md"
+        path = self.record_path(self.wt("heal--witness"), ".campaign/demo/journal/heal--witness.md")
         path.write_text(re.sub(r"^State:.*$", f"State: waiting on jobs {jid}", path.read_text(), count=1, flags=re.M))
         items = [x for x in self.todo(self.ok(self.home, "status").out) if "witness" in x]
         self.assertEqual(items, [], "a queued job its State names is a live waiter")
@@ -170,9 +170,9 @@ class CiWaiter(CampaignCase):
         self.origin()
         wt = self.started("fix", files="fix.py")
         code = self.commit(wt, {"fix.py": "done\n"})
-        path = wt / ".campaign/demo/journal/fix.md"
+        path = self.record_path(wt, ".campaign/demo/journal/fix.md")
         path.write_text(re.sub(r"^State:.*$", "State: waiting on CI", path.read_text(), count=1, flags=re.M))
-        self.git(wt, "commit", "-q", "-am", "journal")  # CI skips it (paths-ignore)
+        self.git(self.records_of(wt, ".campaign"), "commit", "-q", "-am", "journal")  # CI skips it (paths-ignore)
         self.git(wt, "push", "-q", "origin", "HEAD:refs/heads/quest/demo/fix")
         (self.root / f"suites-{code}").write_text(QUEUED_SUITE + "\n")
         out = self.ok(self.home, "status").out
@@ -273,14 +273,16 @@ class OneRule(CampaignCase):
     def state_line(self, pid: str, state: str) -> None:
         """Commits PID's journal State."""
         rel = f".campaign/demo/journal/{pid}.md"
-        text = re.sub(r"^State:.*$", f"State: {state}", (self.wt(pid) / rel).read_text(), count=1, flags=re.M)
+        text = re.sub(
+            r"^State:.*$", f"State: {state}", self.record_path(self.wt(pid), rel).read_text(), count=1, flags=re.M
+        )
         self.commit(self.wt(pid), {rel: text}, f"State: {state}")
 
     def one_criterion(self, pid: str, risk: str) -> None:
         self.started(pid, files=f"{pid}.py", risk=risk, check="unit=true")
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", f"- A1 {pid}: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(self.wt(pid), {f"{pid}.py": "x = 1\n"})
 
     def gated(self) -> tuple[str, Path]:
@@ -321,7 +323,7 @@ class OneRule(CampaignCase):
         with mock.patch.dict(os.environ, self.env, clear=True):
             if self.tool is None:
                 self.tool = campaign_module()
-            c = self.tool.Campaign(self.home, "demo")
+            c = self.tool.Campaign(self.records, "demo")
             with self.tool.repo.frozen():
                 items = self.tool.todo.todo(c, self.tool.all_jobs())["items"]
         return [f"todo: {x['text']}: `{x['cmd']}`" for x in items if x["quest"] == pid]
@@ -516,7 +518,7 @@ class CloseLifetime(CampaignCase):
         self.env["CAMPAIGN_IDLE"] = "3600"
         self.head("completed", "success")
         self.started("idle", files="idle.py")
-        journal = self.wt("idle") / ".campaign/demo/journal/idle.md"
+        journal = self.record_path(self.wt("idle"), ".campaign/demo/journal/idle.md")
         then = time.time() - 7200
         os.utime(journal, (then, then))
         self.assertTrue(self.items("idle"))
@@ -605,7 +607,7 @@ class CloseLifetime(CampaignCase):
     def test_a_closed_record_outlives_a_look_where_its_item_is_absent(self) -> None:
         self.env["CAMPAIGN_IDLE"] = "3600"
         self.started("idle", files="idle.py")
-        journal = self.wt("idle") / ".campaign/demo/journal/idle.md"
+        journal = self.record_path(self.wt("idle"), ".campaign/demo/journal/idle.md")
         then = time.time() - 7200
         os.utime(journal, (then, then))  # untouched for 2 h: nothing moves it
         self.assertTrue(self.items("idle"))
@@ -756,7 +758,7 @@ class CloseLifetime(CampaignCase):
         self.blip(True)  # the head's CI never answered
         wt = self.started("busy", files="busy.py")
         self.set_state("busy", "ready for review (evidence passed; CI next)")  # mentions CI, waits on nothing
-        os.utime(wt / ".campaign/demo/journal/busy.md")  # at work: the journal changed just now
+        os.utime(self.record_path(wt, ".campaign/demo/journal/busy.md"))  # at work: the journal changed just now
         self.assertEqual(self.items("busy"), [], "a 502 made a quest at work the lead's")
         self.unanswered_for(7300)
         self.assertEqual(self.items("busy"), [], "an unanswered head made a quest at work the lead's")
@@ -766,7 +768,7 @@ class CloseLifetime(CampaignCase):
         self.head("completed", "success")
         wt = self.started("busy", files="busy.py")
         self.set_state("busy", "fixing what CI run 46862980891 found")
-        os.utime(wt / ".campaign/demo/journal/busy.md")
+        os.utime(self.record_path(wt, ".campaign/demo/journal/busy.md"))
         self.blip(True, "46862980891")  # never answered
         self.assertEqual(self.items("busy"), [], "a 502 made a quest at work the lead's")
         self.unanswered_for(7300)
@@ -781,9 +783,9 @@ class CloseLifetime(CampaignCase):
         self.head("completed", "success")
         self.view("44989408833", "completed", "success")
         self.started(pid, files=f"{pid}.py", risk="high", check="unit=true")
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.", f"- A1 {pid}: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(self.wt(pid), {f"{pid}.py": "x = 1\n"})
         self.set_state(pid, state)
         self.ok(self.home, "verify", pid)

@@ -28,9 +28,9 @@ FLAKY = (  # fails on its first run and passes on every later one, at the same c
 class FailedRuns(CampaignCase):
     def opened(self, criteria: str = "- A1 prints two: a regression test", **started: str) -> Path:
         wt = self.started("fix", files="app.py,flaky.py,README.md", **started)
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", criteria))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n", "flaky.py": FLAKY})
         return wt
 
@@ -250,9 +250,9 @@ class FailedRuns(CampaignCase):
 
     def test_c1_a_task_tip_s_failure_survives_its_merge_at_the_same_code(self) -> None:
         wt = self.started("fix", files="app.py,flaky.py,README.md")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.ok(self.home, "start", "fix", "--task", "t", "--files", "app.py,flaky.py")
         task = self.wt("fix--t")
         self.commit(task, {"app.py": "print(2)\n", "flaky.py": FLAKY})
@@ -271,9 +271,9 @@ class FailedRuns(CampaignCase):
     def test_c2_a_merge_from_main_that_changes_the_failing_code_clears_a_build_test_failure(self) -> None:
         self.commit(self.home, {"lib/util.py": "raise SystemExit(1)\n"})
         wt = self.started("fix", files="app.py", check="unit=python3 lib/util.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the lib runs: the `unit` check"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.settled()
         (failed,) = [j for j in self.quest_jobs() if self.job(j)["state"] == "failed"]
@@ -293,7 +293,7 @@ class FailedRuns(CampaignCase):
         mine = {k: v for k, v in self.env.items() if k.startswith(("CAMPAIGN_", "QUIET_"))}
         with mock.patch.dict(os.environ, mine):
             m = campaign_module()
-            c = m.Campaign(self.home)
+            c = m.Campaign(self.records)
             journals = m.journals_at(c, self.home, head, "fix")
             once = m.criteria_evidence(c, "fix", [head], journals)["A1"]
             twice = m.criteria_evidence(c, "fix", [head, head], journals)["A1"]
