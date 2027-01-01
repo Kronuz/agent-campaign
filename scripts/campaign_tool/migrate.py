@@ -161,12 +161,12 @@ def switch(code: Path, c: Campaign, main: str) -> bool:
         c.save(f"campaign: {c.name}'s records are written here from now on")
     flown, live = mark.get("flying", {}), flying(c)
     left: list[str] = [*mark.get("moving", [])]
-    for jname in left:  # before the mail moves: a message from a quest's worktree finds the home
-        if jname in live:
-            pin((c.home / record(c.state, jname)["worktree"]).resolve(), c.name, c.home)
     sweep(code, c)
     if fresh and stop == "sweep":
         return False
+    for jname in left:
+        if jname in live:
+            pin((c.home / record(c.state, jname)["worktree"]).resolve(), c.name, c.home)
     for jname in left:  # a quest cleaned up since the copy is never recreated
         move_journal(code, c, jname, flown[jname], jname in live)
     if fresh and stop == "switch":
