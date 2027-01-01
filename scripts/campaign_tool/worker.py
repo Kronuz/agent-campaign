@@ -960,7 +960,7 @@ def plan(
         return now + expect(j) > by
 
     # light work that could start before a drain's due: none, and it is a lull (the docstring's rule)
-    before_due = any(waits_for_host(j) and not past_due(j) and j.get("job", j)["id"] not in after_drain for j in queued)
+    before_due = any(waits_for_host(j) and not past_due(j) for j in queued)
 
     def fair(j: Json) -> tuple[Any, ...]:
         """Drain view J's place among drains: by priority, then the campaign with fewer drains admitted (`taken`),
