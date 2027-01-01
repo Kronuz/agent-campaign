@@ -729,7 +729,7 @@ def parser() -> argparse.ArgumentParser:
         "and the build directories (build, build-*, .deps, _deps, ignored by git) of worktrees "
         "of the campaigns' repositories that no unfinished quest owns, once nothing in them changed for "
         "--build-days. Each deletion is logged in the job store's prune.log. The worker runs this with its "
-        "defaults once a day when its queue empties (CAMPAIGN_AUTO_PRUNE=0 turns that off).",
+        "defaults on a daily clock, whatever its queue holds (CAMPAIGN_AUTO_PRUNE=0 turns that off).",
     )
     p.add_argument(
         "--days", type=float, default=14, metavar="N", help="keep jobs that ended within N days (default 14)"

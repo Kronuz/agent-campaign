@@ -664,11 +664,14 @@ def plan(
     filled with what the tick left idle and what kept it (`idle_cause` reads it). A heavy job with a
     build starts it as light work (state phase "build"); once built, it waits in the heavy queue's order
     for its hold (phase "run": the worker admits it). One drain is claimed at a time until drains are due, then
-    every due one; a drain takes its hold once it is due (or in a lull) and no light job runs
-    (a drain claimed earlier waits in phase "built"), after which no light job starts until it ends. A deferred
-    drain (priority below 0) is due a DRAIN_WAIT after work of higher priority last waited, or once it has
-    been ready longer than DEFER_MAX (2 h) whatever work waits (`capped`): then it is claimed and served as
-    any due drain of its priority, after the due drains of higher priority.
+    every due one, in one fair order (`fair`: priority, then the campaign with fewer drains admitted since the
+    first waiting drain became ready, then submit order); a drain takes its hold once it is due (or in a lull:
+    no light work waits for the machine but work that would run past a drain's due, or that runs after a drain,
+    which goes after it either way) and no light job runs (a drain claimed earlier waits in phase "built"), after which no light job
+    starts until it ends. A deferred drain (priority below 0) is due a DRAIN_WAIT after work of higher
+    priority last waited, or once it has been ready longer than DEFER_MAX (2 h) whatever work waits
+    (`capped`): then it is claimed and served as any due drain of its priority, after the due drains of
+    higher priority.
 
     One order by readiness until a drain is due: a drain ready at R (its submit, or its `--after` jobs'
     end) is due at D = R + DRAIN_WAIT, whatever drain ran since. Before D, light work ready before R
@@ -707,6 +710,10 @@ def plan(
             or (j["state"].get("state") == "running" and j["state"].get("phase") in ("build", "built"))
         )
     ]
+    # the work behind a drain not ended, directly or through its afters: none of it starts before that drain ends
+    after_drain = {j["id"] for j in (*pending, *claimed)}
+    while more := {j["id"] for j in jobs if after_drain & set(j["spec"].get("after", []))} - after_drain:
+        after_drain |= more
     first = slot_dependents(jobs)
     # a slot is one build directory: one job at a time, a built one keeping it while it waits for its hold
     busy = held_slots(jobs)
@@ -870,7 +877,8 @@ def plan(
     overdue = {j["id"] for j in ready_drains if window or now >= due_at(j) or capped(j)}
     if overdue and not window:
         # an overdue drain opens a turn: the queued drains run back to back for DRAIN_TURN
-        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": now}
+        # its count starts when its first drain became ready: a lull's drain admitted since got in ahead of it
+        turn = {"until": now + drain_turn, "for": "drain turn", "opened": now, "since": min(now, first_ready)}
         window = True
 
     # the work a due drain waits on is the light work running since before it fell due: at its due, or when
@@ -937,29 +945,48 @@ def plan(
     if batch:
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY) != room)
     full = bool(batch) and not room and not heavy and not lights  # its drain holds: nothing of ours runs
-    # drains admitted by campaign in the turn
-    since = float(turn.get("since") or turn.get("opened") or now)
+    # drains admitted by campaign in the turn; outside one, since the first ready drain became ready
+    since = float(turn.get("since") or turn.get("opened") or (now if turn else first_ready))
     taken = Counter(
         camp(j)
         for j in jobs
         if drains(j) and float(j["state"].get("admitted") or j["state"].get("started") or 0) >= since
     )
 
+    def past_due(j: Json) -> bool:
+        """Whether view J, started now, would end past what `ends_by` allows (a full batch's yield: past
+        YIELD_SECONDS more): a drain goes ahead of it."""
+        by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
+        return now + expect(j) > by
+
+    # light work that could start before a drain's due: none, and it is a lull (the docstring's rule)
+    before_due = any(waits_for_host(j) and not past_due(j) and j.get("job", j)["id"] not in after_drain for j in queued)
+
+    def fair(j: Json) -> tuple[Any, ...]:
+        """Drain view J's place among drains: by priority, then the campaign with fewer drains admitted (`taken`),
+        then submit order."""
+        of = j.get("job", j)
+        return (-prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
+
     def drain_order(j: Json) -> tuple[Any, ...]:
-        """Work ready before every ready drain first, then overdue drains: by priority, then the campaign with
-        fewer drains admitted in the turn, then submit order; the rest keep their order."""
+        """Work ready before every ready drain first, then overdue drains in `fair` order; the rest keep their
+        order."""
         of = j.get("job", j)
         if not mine(j) and not overdue and free_since(j) < first_ready:
             return (-1,)
         if not (mine(j) and of["id"] in overdue):
             return (1,)
-        return (0, -prio(of), taken[camp(of)], float(of["spec"].get("submitted") or 0), of["id"])
+        return (0, *fair(j))
 
     # the overdue drains ready for their hold (built, or with nothing to build) and not admitted, ahead of
     # the job at hand: a later drain's build starts beside them only if it ends before the work they wait for
     ahead: set[str] = set()
     if not full:  # a due drain's turn: its build takes the first free light slot
         queued.sort(key=drain_order)
+        # the drains a lull may claim keep their places, taken in `fair` order as the due ones are
+        places = [i for i, j in enumerate(queued) if mine(j) and j.get("job", j)["id"] not in overdue]
+        for i, j in zip(places, sorted((queued[i] for i in places), key=fair)):
+            queued[i] = j
     else:  # the yield: light work takes the free slots before any drain's build
         queued.sort(key=lambda j: (j["spec"].get("level") in HEAVY, mine(j)))
     yielded = False  # a full batch's light work started this tick
@@ -1002,13 +1029,12 @@ def plan(
             if yielded or (drain_busy and of["state"].get("state") == "queued" and of["id"] not in overdue):
                 continue  # light work goes first after a full batch; one drain is claimed at a time until due
             # it is due, or a lull in light work (a deferred drain has its stretch instead)
-            lull = prio(of) >= 0 and not wanting and (drain_ok or of["state"].get("state") == "running")
+            lull = prio(of) >= 0 and not before_due and (drain_ok or of["state"].get("state") == "running")
             if of["id"] not in overdue and not lull:
                 continue
             if not is_heavy and ahead and now + expect(j) > free_at:
                 continue  # a built drain ahead waits for its hold: this build would hold it back longer
-        by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
-        if (weight or is_heavy) and not mine(j) and now + expect(j) > by:
+        if (weight or is_heavy) and not mine(j) and past_due(j):
             keep(j, weight, "drain")
             continue  # a drain would wait past its due (a full batch's yield: past YIELD_SECONDS more)
         if weight and holding:
@@ -1068,6 +1094,7 @@ def plan(
             due=[d["id"] for d in due],
             since=min(map(fall_due, due), default=0.0),
             ready={d["id"]: due_by(d) for d in ready_drains if d["id"] not in overdue},
+            lull=[d["id"] for d in ready_drains if d in claimed and d["id"] not in overdue],
             behind=[
                 {
                     "job": r.get("job", r)["id"],
@@ -1106,7 +1133,8 @@ def idle_cause(why: Json, quiet_why: Callable[[str], str] | None = None) -> Json
     (quiet keeps that one's request waiting: QUIET_WHY, `quiet_wait`, says why), "build" (a due drain's
     own build), "light" (light work running since before it fell due), "backfill" (light work started
     beside it since), "outside" (a quiet hold the worker did not start), "due" (a drain not yet due,
-    which work started now would run past). ON names the job, the hold or quiet's reason, UNTIL when it
+    which work started now would run past). A drain a lull claimed before its due waits as a due one does,
+    on its build or the light work running. ON names the job, the hold or quiet's reason, UNTIL when it
     is expected to end (a hold: its deadline; "due": the drain's due)."""
     waiting = int(why.get("kept", {}).get("drain", 0))
     if not waiting or not why.get("free"):
@@ -1116,13 +1144,15 @@ def idle_cause(why: Json, quiet_why: Callable[[str], str] | None = None) -> Json
         drain = why["holds"][0]
         held = quiet_why(drain) if quiet_why else ""
         return {**out, "cause": "quiet" if held else "drain", "drain": drain, "on": held or drain, "until": 0.0}
-    if not why["due"]:
+    lull = why.get("lull", [])  # claimed before its due: it takes its hold once built and the light work ends
+    if not why["due"] and not lull:
         drain = min(why["ready"], key=lambda d: why["ready"][d], default="")
         return {**out, "cause": "due", "drain": drain, "on": drain, "until": why["ready"].get(drain, 0.0)}
+    drain = (why["due"] or lull)[0]
     last = max(why["behind"], key=lambda b: float(b["until"]), default=None)
-    out.update(drain=why["due"][0], since=why["since"])
+    out.update(drain=drain, **({"since": why["since"]} if why["due"] else {}))
     if last is None:  # nothing runs: the tick admits it, or starts its build
-        return {**out, "cause": "drain", "on": why["due"][0], "until": 0.0}
+        return {**out, "cause": "drain", "on": drain, "until": 0.0}
     if "hold" in last:
         return {**out, "cause": "outside", "on": last["hold"], "until": last["until"]}
     cause = "build" if last["build"] else "backfill" if last["backfill"] else "light"
