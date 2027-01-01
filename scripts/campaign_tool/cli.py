@@ -12,13 +12,15 @@ import argparse
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from style import add_help, show_help
 
 from .broadcast import announce_skill, cmd_broadcast
 from .checks import cmd_check, cmd_verify
-from .core import LENSES, LEVELS, LIGHT_RUN, RISKS, SHORT_RUN, CampaignError
+from .core import LENSES, LEVELS, LIGHT_RUN, RISKS, SHORT_RUN, CampaignError, csv
 from .disk import BUILD_DAYS, cmd_job_prune, cmd_sweep
 from .jobcmds import cmd_job_cancel, cmd_job_list, cmd_job_log, cmd_job_rerun, cmd_job_show, cmd_job_submit, cmd_message
 from .jobs import INPUTS_HELP
@@ -51,20 +53,61 @@ EXAMPLES = """examples:
   campaign message shop:cart "totals round half-even" --from explorer   # from anywhere on the machine"""
 
 
+class Once(argparse._StoreAction):
+    """The default action: an option that takes a value refuses a second one rather than keeping the last."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        given: set[str] = namespace.__dict__.setdefault("_given", set())
+        if self.option_strings and self.dest in given:
+            raise argparse.ArgumentError(self, "given twice: it takes one value")
+        given.add(self.dest)
+        super().__call__(parser, namespace, values, option_string)
+
+
+class Files(argparse.Action):
+    """--files repeated: each value a comma list, the set their union in order, as one comma list."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        union = dict.fromkeys([*csv(getattr(namespace, self.dest, None)), *csv(str(values))])
+        setattr(namespace, self.dest, ",".join(union))
+
+
+class Parser(argparse.ArgumentParser):
+    """An argument parser whose options store with Once; its subcommands' parsers are Parsers too."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.register("action", None, Once)
+
+
 def message_or_all(a: argparse.Namespace) -> int:
     return cmd_broadcast(a) if a.all else cmd_message(a)
 
 
 def parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = Parser(
         prog="campaign", description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("-C", dest="chdir", metavar="DIR", help="run as if started in DIR, like git -C")
     ap.add_argument(
         "--campaign", metavar="NAME", help="which campaign: one its home holds, or any on this machine ($CAMPAIGN)"
     )
-    sub = ap.add_subparsers(dest="command", metavar="COMMAND", title="commands", required=True)
-    common = argparse.ArgumentParser(add_help=False)  # --campaign after the command too
+    sub: argparse._SubParsersAction[argparse.ArgumentParser] = ap.add_subparsers(
+        dest="command", metavar="COMMAND", title="commands", required=True
+    )
+    common = Parser(add_help=False)  # --campaign after the command too
     common.add_argument("--campaign", metavar="NAME", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     check = "NAME[:LEVEL[:MIN]]=CMD"
 
@@ -132,7 +175,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--after", metavar="IDS", help="quests that must land before it lands (NAME:ID for another campaign's)"
     )
-    p.add_argument("--files", metavar="GLOBS", help="the files it may change")
+    p.add_argument("--files", action=Files, metavar="GLOBS", help="the files it may change (repeatable)")
     p.add_argument("--provides", metavar="CONTRACTS", help="APIs, formats or protocols it defines or changes")
     p.add_argument("--consumes", metavar="CONTRACTS", help="APIs, formats or protocols it builds against")
     p.add_argument("--lenses", metavar="LENSES", help="the reviews it needs (default: by risk)")
@@ -217,7 +260,7 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("id", metavar="ID", help="the quest")
     p.add_argument("--task", metavar="TASK", help="a parallel writer inside the quest, branched from it")
-    p.add_argument("--files", metavar="GLOBS", help="the task's files (default: the quest's)")
+    p.add_argument("--files", action=Files, metavar="GLOBS", help="the task's files (default: the quest's; repeatable)")
     p.add_argument("--force", metavar="REASON", help="start before its needs landed, or over an overlapping file set")
     p.add_argument(
         "--off-release",
