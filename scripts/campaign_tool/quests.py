@@ -11,7 +11,9 @@ import time
 from pathlib import Path
 
 from .campaign import Campaign, blockers, find_campaign, hunt_row, is_question_id, park_met, park_target, writing
+from .ci import unknown_ci_names
 from .core import (
+    CI_CHECK,
     DEFAULT_LENSES,
     LENSES,
     META,
@@ -250,7 +252,17 @@ def cmd_new(a: argparse.Namespace) -> int:
     print(f"{a.id}: planned; write its outcome and criteria in {brief}")
     for name in moved:
         print(f"{name}: a milestone check (a sanitizer, crash, fuzz or mutant run)")
+    warn_ci_names(repo, checks)
     return 0
+
+
+def warn_ci_names(repo: Path, checks: list[Json]) -> None:
+    """Warns, never refuses (gh may be offline), of each `ci:NAME` of CHECKS that names nothing in
+    the default branch's latest CI runs."""
+    if warning := unknown_ci_names(
+        repo, [x["cmd"][len(CI_CHECK) :].strip() for x in checks if x["cmd"].startswith(CI_CHECK)]
+    ):
+        print(warning)
 
 
 QUEST_KEYS = (
@@ -449,6 +461,7 @@ def cmd_set(a: argparse.Namespace) -> int:
                 f"{a.id}: this weakens what it must pass ({'; '.join(weakened)}): --weaken REASON records why "
                 "and voids its review acceptances"
             )
+        added = [x for x in p["checks"] if x not in before["checks"]]
         local = ci_owned([x for x in gates(p) if x not in before["checks"]], c.repo(p))
         if local and not a.weaken:
             die(f"{a.id}: {'; '.join(local)}; --weaken REASON keeps it local")
@@ -526,6 +539,7 @@ def cmd_set(a: argparse.Namespace) -> int:
     print(f"{a.id}: {p['status']}")
     if opened:
         print(opened)
+    warn_ci_names(c.repo(p), added)
     return 0
 
 
