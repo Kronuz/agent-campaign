@@ -45,7 +45,6 @@ from .repo import (
     common_dir,
     frozen,
     has_ref,
-    locked,
     main_branch,
     on_commits,
     rev,
@@ -58,9 +57,9 @@ from .state import (
     cycles,
     follow,
     foreign,
+    housed,
     locate,
     offered,
-    records_home,
     refuse_returned,
     register,
     select,
@@ -687,20 +686,13 @@ def unsidebar(keys: Collection[str], workspace: str | None) -> None:
 
 @contextlib.contextmanager
 def writing() -> Generator[Campaign, None, None]:
-    """The one writer: the home repository's main checkout, on its main branch, under its lock. The home
-    is found again once the lock is held: `campaign migrate` holds it while the records move, and a write
-    that waited on it runs where they are now."""
+    """The one writer: the home repository's main checkout, on its main branch, under its lock, where the
+    records are once it is held (`housed`): a write that waited on `campaign migrate` runs where they went."""
     cwd = Path.cwd()
     home, pinned, named = locate(cwd)
     if not named and (not git_ok(cwd, "rev-parse", "--git-dir") or toplevel(cwd) != home):
         die(f"state is written from the campaign's main checkout ({home}); run this there, or with -C {home}")
-    name = os.environ.get("CAMPAIGN") or pinned
-    with contextlib.ExitStack() as held:
-        held.enter_context(locked(home))
-        while (moved := records_home(home, Path(common_dir(home)), name)) and moved[0] != home:
-            held.close()
-            home, name = moved
-            held.enter_context(locked(home))
+    with housed(home, os.environ.get("CAMPAIGN") or pinned) as (home, name):
         branch = git(home, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
         if branch != main_branch(home):
             die(f"{home} is on {branch or 'a detached HEAD'}, not {main_branch(home)}")

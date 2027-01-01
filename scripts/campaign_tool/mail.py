@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 import report
 
 from .core import CampaignError, Json, atomic_write, die, git, git_ok, jobs_dir, read_json, stamp, write_json
-from .repo import common_dir, locked
-from .state import foreign, records_home, refuse_returned
+from .repo import common_dir
+from .state import foreign, housed, refuse_returned
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -162,23 +162,15 @@ def todo_mail(c: Campaign) -> Json:
 
 
 @contextlib.contextmanager
-def sending(c: Campaign) -> Generator[Campaign, None, None]:
-    """C where its records are now, under its home's lock, shared with every other send. `campaign migrate`
-    holds that lock alone while the records and the mail move, so a send that found the place they leave
-    waits for the move and writes where they went; it gives up on a busy lock as a landing does."""
-    wait = float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))
-    with contextlib.ExitStack() as held:
-        while True:
-            if not common_dir(c.home):
-                die(f"{c.home} is not a git checkout")
-            held.enter_context(locked(c.home, shared=True, wait=wait))
-            moved = records_home(c.home, Path(common_dir(c.home)), c.name)
-            if not moved or moved[0] == c.home:
-                break
-            held.close()
-            c = type(c)(*moved)
-        refuse_returned(read_json(c.path) or {}, c.name, c.home)
-        yield c
+def sending(c: Campaign, wait: float | None = None) -> Generator[Campaign, None, None]:
+    """C where its records are now, under that place's move gate, shared with every other send
+    (`state.housed`). Only `campaign migrate` and its undo hold the gate alone, while the records and the mail
+    move: a send waits for no writer, and for a move as long as it lasts, since a move waits on nothing. A
+    loop asks with WAIT 0 instead: `Busy` during a move, before it recorded anything, and its next tick sends."""
+    with housed(c.home, c.name, send=True, wait=wait) as (home, name):
+        here = c if home == c.home else type(c)(home, name)
+        refuse_returned(read_json(here.path) or {}, name, home)
+        yield here
 
 
 def mailbox(c: Campaign, pid: str) -> Path:
@@ -188,6 +180,38 @@ def mailbox(c: Campaign, pid: str) -> Path:
     if not common:
         die(f"{c.home} is not a git checkout")
     return Path(common) / "campaign-mail" / c.state["campaign"] / (pid or "@")
+
+
+def put(c: Campaign, pid: str, text: str, by: str, origin: str = "", **extra: Any) -> tuple[Path, Json]:
+    """Writes a message for a quest ("" for the lead) under a fresh id: its file and the message. The caller
+    holds C's gate (`sending`, or the move itself). EXTRA holds what closes a message the tool leaves by
+    itself (`settled`)."""
+    folder = mailbox(c, pid)
+    folder.mkdir(parents=True, exist_ok=True)
+    record = c.quests[pid] if pid else c.state
+    taken = [m["id"] for m in [*inbox(c, pid, settled_too=True), *record.get("messages", [])]]
+    n = 1 + max([int(str(x).partition("-")[2] or 0) for x in taken] or [0])
+    tmp = folder / f".message.{os.getpid()}.tmp"
+    while True:  # a fresh id even when two agents write at once
+        message = {"id": f"msg-{n}", "at": stamp(), "by": by, "text": text, **({"origin": origin} if origin else {})}
+        message.update(extra)
+        tmp.write_text(json.dumps(message, indent=2) + "\n")
+        try:
+            os.link(tmp, folder / f"msg-{n}.json")
+            return folder / f"msg-{n}.json", message
+        except FileExistsError:
+            n += 1
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def post(
+    c: Campaign, pid: str, text: str, by: str, origin: str = "", *, wait: float | None = None, **extra: Any
+) -> tuple[Campaign, Path, Json]:
+    """One send: `put` under the gate (`sending`, WAIT as there). The campaign where its records are now,
+    the message's file there, and the message."""
+    with sending(c, wait) as here:
+        return (here, *put(here, pid, text, by, origin, **extra))
 
 
 def leave_message(
@@ -200,41 +224,17 @@ def leave_message(
     wake: bool = True,
     shown: bool = False,
     quietly: bool = False,
+    wait: float | None = None,
     **extra: Any,
 ) -> str:
-    """Leaves a message for a quest ("" for the lead) under a fresh id, and notifies the owner (but
-    QUIETLY). SHOWN as in `wake_lead`; EXTRA holds what closes a message the tool leaves by itself
-    (`settled`)."""
-    with sending(c) as here:
-        c = here
-        folder = mailbox(c, pid)
-        folder.mkdir(parents=True, exist_ok=True)
-        record = c.quests[pid] if pid else c.state
-        taken = [m["id"] for m in [*inbox(c, pid, settled_too=True), *record.get("messages", [])]]
-        n = 1 + max([int(str(x).partition("-")[2] or 0) for x in taken] or [0])
-        tmp = folder / f".message.{os.getpid()}.tmp"
-        while True:  # a fresh id even when two agents write at once
-            message = {
-                "id": f"msg-{n}",
-                "at": stamp(),
-                "by": by,
-                "text": text,
-                **({"origin": origin} if origin else {}),
-            }
-            message.update(extra)
-            tmp.write_text(json.dumps(message, indent=2) + "\n")
-            try:
-                os.link(tmp, folder / f"msg-{n}.json")
-                break
-            except FileExistsError:
-                n += 1
-            finally:
-                tmp.unlink(missing_ok=True)
+    """Leaves a message for a quest ("" for the lead) under a fresh id (`post`), and notifies the owner
+    (but QUIETLY). SHOWN as in `wake_lead`."""
+    c, path, message = post(c, pid, text, by, origin, wait=wait, **extra)
     if not quietly:
         notify(f"Message for {pid or c.name}", f"{by}: {text}"[:200])
     if wake:
-        announce(c, folder / f"msg-{n}.json", message, pid or "the lead", shown=shown)
-    return f"msg-{n}"
+        announce(c, path, message, pid or "the lead", shown=shown)
+    return str(message["id"])
 
 
 def inbox(c: Campaign, pid: str, settled_too: bool = False) -> list[Json]:
@@ -278,13 +278,15 @@ def peers(c: Campaign) -> dict[str, str]:
     return dict(x.split("=", 1) for x in c.state.get("peers", []) if "=" in x)
 
 
-def send_message(c: Campaign, peer: str, pid: str, text: str, by: str, *, uid: str = "") -> str:
+def send_message(
+    c: Campaign, peer: str, pid: str, text: str, by: str, *, uid: str = "", wait: float | None = None
+) -> str:
     """Adds a message for a campaign on another machine to this campaign's outbox (a ref of its own,
     never main) and pushes it; one that can't be pushed now goes with the next push. A message under
-    a UID the outbox already holds is not added again."""
+    a UID the outbox already holds is not added again. WAIT as in `sending`."""
     uid = uid or f"{c.name}-{secrets.token_hex(4)}"
     message = {"uid": uid, "from": c.name, "quest": pid, "at": stamp(), "by": by, "text": text}
-    with sending(c) as here:
+    with sending(c, wait) as here:
         queue_message(here, peer, uid, message)
     push_outbox(here)
     return uid
@@ -335,17 +337,18 @@ def push_outbox(c: Campaign) -> bool:
     return ok
 
 
-def fetch_peers(c: Campaign) -> list[str]:
+def fetch_peers(c: Campaign, wait: float | None = None) -> list[str]:
     """Fetches each peer's outbox and leaves the messages it holds for this campaign; their ids. The
-    ledger of what was imported is read and written with the messages, in one send (`sending`)."""
+    ledger of what was imported is read and written with the messages, in one send (`sending`, WAIT as
+    there); the owner and the lead hear of them once it is done."""
     cache = c.home  # where the fetch keeps the peers' refs: any repository does
     fetched = [
         name
         for name, where in peers(c).items()
         if git_ok(cache, "fetch", "--quiet", "--no-tags", where, f"+{outbox_ref(name)}:refs/campaign/peer/{name}")
     ]
-    left: list[str] = []
-    with sending(c) as here:
+    left: list[tuple[str, Path, Json]] = []
+    with sending(c, wait) as here:
         c = here
         imported = mailbox(c, "").parent / "imported.json"
         seen: set[str] = set(((read_json(imported) if imported.exists() else None) or {}).get("uids", []))
@@ -359,12 +362,12 @@ def fetch_peers(c: Campaign) -> list[str]:
                     pid = message.get("quest", "")
                     open_quest = pid in c.quests and c.quests[pid]["status"] not in ("landed", "dropped")
                     text = message["text"] if open_quest or not pid else f"for {pid}: {message['text']}"
-                    left.append(
-                        leave_message(
-                            c, pid if open_quest else "", text, f"{message['from']}: {message['by']}", message["uid"]
-                        )
-                    )
+                    to = pid if open_quest else ""
+                    left.append((to, *put(c, to, text, f"{message['from']}: {message['by']}", message["uid"])))
                     seen.add(message["uid"])
         if left:
             write_json(imported, {"uids": sorted(seen)})
-    return left
+    for to, path, message in left:
+        notify(f"Message for {to or c.name}", f"{message['by']}: {message['text']}"[:200])
+        announce(c, path, message, to or "the lead")
+    return [str(message["id"]) for _, _, message in left]

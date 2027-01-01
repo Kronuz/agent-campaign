@@ -74,6 +74,10 @@ class CampaignError(Exception):
     pass
 
 
+class Busy(CampaignError):
+    """A lock another command holds past the wait it was asked with (`repo.locked`): retry."""
+
+
 def die(message: str) -> NoReturn:
     raise CampaignError(message)
 

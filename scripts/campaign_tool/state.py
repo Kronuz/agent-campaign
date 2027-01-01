@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import os
 import re
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,11 +29,12 @@ from .core import (
     die,
     git,
     git_ok,
+    read_json,
     read_json_shared,
     registered,
     registry,
 )
-from .repo import has_ref, is_meta, locked, main_branch, main_checkout, rev
+from .repo import GATE, LOCK, common_dir, has_ref, is_meta, locked, main_branch, main_checkout, rev
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -90,6 +93,40 @@ def refuse_returned(data: Json, name: str, home: Path) -> None:
     if gone.get("step") in UNDOING:
         how = "are back in" if gone["step"] == "undone" else "are on their way back to"
         die(f"{name}'s records {how} {gone.get('from')} (`campaign migrate --undo` there); {home} keeps a copy")
+
+
+def went_back(home: Path, name: str) -> tuple[Path, str] | None:
+    """Where `campaign migrate --undo` put campaign NAME's records back from HOME, once its flip is done."""
+    gone = (read_json(home / META / name / "state.json") or {}).get("migrated") if name else None
+    if isinstance(gone, dict) and gone.get("step") in UNDOING[1:] and gone.get("from"):
+        return Path(gone["from"]), name
+    return None
+
+
+@contextlib.contextmanager
+def housed(
+    home: Path, name: str, *, send: bool = False, wait: float | None = None
+) -> Generator[tuple[Path, str], None, None]:
+    """Campaign NAME's records home and name as they are now, found from HOME, under that place's lock: its
+    one writer's, or for a SEND its move gate, shared with every other send and given up as `Busy` after WAIT
+    seconds. `campaign migrate` and its undo hold both locks of both places while the records move: a command
+    that found the place they leave waits there, reads the pointer once it is let in, and goes where they
+    went. A send follows an undo back too; a write there is refused (`refuse_returned`)."""
+    been: set[Path] = set()
+    with contextlib.ExitStack() as held:
+        while True:
+            if not common_dir(home):
+                die(f"{home} is not a git checkout")
+            held.enter_context(locked(home, shared=send, wait=wait, name=GATE if send else LOCK))
+            moved = records_home(home, Path(common_dir(home)), name) or (went_back(home, name) if send else None)
+            if not moved or moved[0] == home:
+                break
+            if moved[0] in been:  # an undo that died between its marker and its flip
+                die(f"{name}'s records are between {home} and {moved[0]}: `campaign migrate --undo` finishes it")
+            been.add(home)
+            held.close()
+            home, name = moved
+        yield home, name
 
 
 POINTER = "campaign-home"  # in a git directory: a home line, then its campaign's name, per campaign

@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import threading
 import time
 from collections.abc import Callable, Collection, Generator
 from pathlib import Path
@@ -18,6 +17,7 @@ from .core import (
     FIXED_REV,
     LEAD_FILES,
     META,
+    Busy,
     CampaignError,
     Json,
     die,
@@ -249,40 +249,43 @@ def common_dir(p: Path) -> str:
     return _common[str(p)]
 
 
-LOCK = "campaign.lock"  # in a repository's common git directory
-_holds = threading.local()  # this thread's locks: file -> held shared
+LOCK = "campaign.lock"  # in a repository's common git directory: one writer of its records and of its main
+GATE = "campaign-move.lock"  # beside it: `campaign migrate` alone, or the sends to the campaigns there together
+HOLDER = {LOCK: "another campaign is writing to it", GATE: "`campaign migrate` is moving its records"}
 
 
 @contextlib.contextmanager
 def locked(
     repo: Path, *, shared: bool = False, wait: float | None = None, name: str = LOCK
 ) -> Generator[None, None, None]:
-    """Holds the lock NAME of REPO's repository: one writer of the records in it and of its main at a time
-    (SHARED: with other readers), given up as busy after WAIT seconds. A command that takes two takes its
-    records home's, then the code repository's. A thread that holds it takes it again at no cost."""
+    """Holds the lock NAME of REPO's repository (SHARED: with the others that share it), raising `Busy`
+    after WAIT seconds (None: it waits). LOCK is its one writer's; GATE is the move's (`state.housed`). A
+    command takes its records home's LOCK, then the code repository's, then a GATE. The lock held is the
+    file at its path: when the repository was made again while this waited, it takes the new one's."""
     path = Path(common_dir(repo)) / name
-    mine: dict[Path, bool] = _holds.__dict__.setdefault("held", {})
-    if path in mine:  # a second `flock` of its own would wait on the first
-        if mine[path] and not shared:
-            die(f"{repo}: a write inside a read of its lock")
-        yield
-        return
     mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait is None else fcntl.LOCK_NB)
     deadline = time.time() + (wait or 0)
-    with open(path, "a") as fh:
-        while True:
-            try:
-                fcntl.flock(fh, mode)
-                break
-            except BlockingIOError:
-                if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
-                    die(f"{repo} is busy: another campaign is writing to it; retry")
-                time.sleep(0.2)
-        mine[path] = shared
+    while True:
         try:
-            yield
-        finally:
-            del mine[path]
+            fh = open(path, "a")  # noqa: SIM115  # closed below, by the `with` that holds its lock
+        except FileNotFoundError:
+            die(f"{repo} was removed while a command waited for its lock")
+        with fh:
+            while True:
+                try:
+                    fcntl.flock(fh, mode)
+                    break
+                except BlockingIOError:
+                    if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
+                        raise Busy(f"{repo} is busy: {HOLDER.get(name, HOLDER[LOCK])}; retry") from None
+                    time.sleep(0.2)
+            try:
+                mine = os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
+            except OSError:
+                mine = False
+            if mine:
+                yield
+                return
 
 
 def same_repo(a: Path, b: Path) -> bool:

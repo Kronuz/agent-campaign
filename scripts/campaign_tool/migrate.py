@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING
 
 from .core import META, Json, die, git, git_ok, read_json, read_object, registered, write_json
 from .journals import journal_worktree
-from .mail import leave_message, outbox_ref
-from .repo import common_dir, file_at, has_ref, locked, main_branch, main_checkout, toplevel
+from .mail import outbox_ref, put
+from .repo import GATE, LOCK, common_dir, file_at, has_ref, locked, main_branch, main_checkout, toplevel
 from .state import campaigns_in, pin, read_pointer, register, worktree_path, write_pointer, writes
 
 if TYPE_CHECKING:
@@ -65,10 +65,16 @@ def cmd_migrate(a: argparse.Namespace) -> int:
     home = Path(os.path.abspath(a.to)) if a.to else pointed.get(name) or code.parent / f"{code.name}-campaign"
     if home.parent != code.parent or home == code:
         die(f"{home} is not a sibling of {code}: the records' relative paths hold only beside the code")
-    with contextlib.ExitStack() as held:  # the records home's lock, then the code's; a copy's own once it is made
-        if (home / ".git").is_dir():
-            held.enter_context(locked(home))
-        held.enter_context(locked(code))
+    with contextlib.ExitStack() as held:
+        while True:  # each place's writer lock, the records home's first; then each one's move gate
+            places = [home, code] if (home / ".git").is_dir() else [code]
+            for repo in places:
+                held.enter_context(locked(repo))
+            if (home in places) == (home / ".git").is_dir():
+                break
+            held.close()  # another run made or removed the home while this one waited: in order again
+        for repo in places:
+            held.enter_context(locked(repo, name=GATE))
         return undo(code, home, name) if a.undo else migrate(code, home, name, a.dry_run, held)
 
 
@@ -99,8 +105,7 @@ def migrate(code: Path, home: Path, name: str, dry: bool, held: contextlib.ExitS
                 f"in-flight journals to {home.name}-wt, and commit the removal of {meta} on {main}"
             )
             return 0
-        mark = copy(c, home, main)
-        held.enter_context(locked(home))
+        mark = copy(c, home, main, held)
         if os.environ.get(STOP) == "copy":
             return 0
     elif mark["step"] not in ("copied", "switched"):
@@ -205,9 +210,7 @@ def move_machine(src: Path, c: Campaign) -> None:
                 if f.parent.parent != mail or "text" not in ours or (pid and pid not in c.quests):
                     continue  # no message of a mailbox the home has: it stays
                 rest = {k: v for k, v in ours.items() if k not in ("id", "by", "text", "origin")}
-                leave_message(
-                    c, pid, str(ours["text"]), str(ours["by"]), ours.get("origin", ""), wake=False, quietly=True, **rest
-                )
+                put(c, pid, str(ours["text"]), str(ours["by"]), ours.get("origin", ""), **rest)  # under its gate
         f.unlink()
     for d in sorted((x for x in [*mail.rglob("*"), mail] if x.is_dir()), reverse=True):
         with contextlib.suppress(OSError):  # one that still holds a file stays
@@ -360,9 +363,10 @@ def changed_since(code: Path, main: str, meta: str, mark: Json) -> bool:
     return any(tree(code, ref, meta) != want for ref, want in heads.items() if has_ref(code, ref))
 
 
-def copy(c: Campaign, home: Path, main: str) -> Json:
+def copy(c: Campaign, home: Path, main: str, held: contextlib.ExitStack) -> Json:
     """Copies the history of C's records on MAIN and on each in-flight branch into a new repository, verifies
-    it, commits the marker, and only then puts it at HOME: a HOME without the marker is never this command's."""
+    it, commits the marker, and only then puts it at HOME: a HOME without the marker is never this command's.
+    HELD takes the copy's lock and gate before it is there: no command finds a HOME this run does not hold."""
     code, name, meta = c.home, c.name, c.meta
     work = home.with_name(f"{home.name}.migrating")
     if work.exists():
@@ -422,6 +426,8 @@ def copy(c: Campaign, home: Path, main: str) -> Json:
     (work / meta / "migrated-commits.txt").write_text("".join(f"{x} {y}\n" for x, y in sorted(mapped.items())))
     git(work, "add", "--", meta)
     git(work, "commit", "-q", "-m", f"campaign: {name}'s records move here from {code.name} at {head[:12]}")
+    for lock in (LOCK, GATE):
+        held.enter_context(locked(work, name=lock))
     os.rename(work, home)
     return mark
 
