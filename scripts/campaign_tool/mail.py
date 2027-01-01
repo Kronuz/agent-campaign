@@ -284,8 +284,8 @@ def send_message(c: Campaign, peer: str, pid: str, text: str, by: str, *, uid: s
     a UID the outbox already holds is not added again."""
     uid = uid or f"{c.name}-{secrets.token_hex(4)}"
     message = {"uid": uid, "from": c.name, "quest": pid, "at": stamp(), "by": by, "text": text}
-    with sending(c) as here:
-        queue_message(here, peer, uid, message)
+    here = c
+    queue_message(here, peer, uid, message)
     push_outbox(here)
     return uid
 
