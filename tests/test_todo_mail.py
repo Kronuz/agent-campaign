@@ -92,8 +92,7 @@ class TodoMail(CampaignCase):
             self.assertLess(time.time() - began, 10, "the tick waited on the move")
             self.assertEqual(self.todo_mail(), [])
         self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
-        (m,) = self.todo_mail()
-        self.assertIn("`campaign start top`", m["text"])
+        self.assertEqual(["`campaign start top`" in m["text"] for m in self.todo_mail()], [True])
 
     def test_the_worker_mails_the_lead_with_no_job_queued(self) -> None:
         self.new("top")

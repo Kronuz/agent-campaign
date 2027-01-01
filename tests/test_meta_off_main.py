@@ -824,12 +824,12 @@ class Migrate(CampaignCase):
         self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
         self.ok(self.home, "migrate")
         del self.env["CAMPAIGN_MIGRATE_STOP"]
-        first = (self.records / ".git" / WRITER).stat().st_ino
+        first = (self.records / ".git").stat().st_ino
         self.ok(self.home, "config", "ci_later=weekly")  # a record on the code's main since the copy
         seen = self.locks_during(self.SWITCHED)
         self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
         self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
-        self.assertNotEqual((self.records / ".git" / WRITER).stat().st_ino, first)  # the copy was made again
+        self.assertNotEqual((self.records / ".git").stat().st_ino, first)  # the copy was made again
         self.assertEqual(seen.read_text().split(), ["held", "held"])
 
     def test_a_run_that_waited_while_another_made_the_home_holds_it_too(self) -> None:
