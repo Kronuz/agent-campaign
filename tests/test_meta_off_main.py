@@ -466,6 +466,46 @@ class RecordsApart(CampaignCase):
         self.ok(self.home, "wait", jid, "--timeout", "60", timeout=90)
         self.assertEqual((self.root / "jobs" / jid / "a1" / "out" / "env").read_text().strip(), "1")
 
+    def moved_job(self) -> dict[str, Any]:
+        """Moves the records, then the spec of a job of quest fix: it names the campaign by the directory
+        the records left."""
+        self.ok(self.home, "config", "tested_docs=docs/site/**")
+        self.ok(self.home, "migrate")
+        self.records = self.root / "app-campaign"
+        wt = self.started("fix", files="app.py")
+        jid = self.submit(wt, "--quest", "fix", "--", "true")
+        self.ok(self.home, "wait", jid, "--timeout", "60", timeout=90)
+        spec: dict[str, Any] = json.loads((self.root / "jobs" / jid / "spec.json").read_text())
+        self.assertEqual(Path(spec["campaign"]), (self.home / META).resolve())
+        self.assertFalse(Path(spec["campaign"]).exists())
+        return spec
+
+    def test_a_moved_campaigns_job_reads_its_tested_docs(self) -> None:
+        spec = self.moved_job()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(campaign_module().reuse.tested_docs(spec), ["docs/site/**"])
+
+    def test_a_moved_campaigns_job_reads_its_quests_file_set(self) -> None:
+        spec = self.moved_job()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(campaign_module().reuse.quest_globs(spec), ["app.py"])
+
+    def test_a_moved_campaigns_landed_quest_gives_up_its_build_slot(self) -> None:
+        self.ok(self.home, "migrate")
+        self.records = self.root / "app-campaign"
+        wt = self.started("fix", files="app.py")
+        self.commit(wt, {"app.py": "print(2)\n"})
+        self.verified("fix")
+        go = self.root / "go"
+        probe = self.submit(wt, "--quest", "fix", "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
+        self.wait_until(lambda: self.job(probe)["state"] == "running")
+        slot = self.root / "jobs" / "slots" / "demo-fix"
+        self.assertIn(f"kept its build slot demo-fix: job {probe} uses it", self.ok(self.home, "land", "fix").out)
+        self.assertTrue(slot.exists())
+        go.touch()
+        self.ok(self.home, "wait", probe)
+        self.wait_until(lambda: not slot.exists() and "slots" not in self.git(self.home, "worktree", "list"))
+
 
 class BornApart(CampaignCase):
     """D1: a campaign begun in its own records repository is apart as a moved one is: its `code` names the
