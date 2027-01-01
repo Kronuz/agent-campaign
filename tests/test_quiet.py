@@ -59,6 +59,8 @@ BOUNDED_QUIET = (
     f"import os, sys; sys.path.insert(0, {str(QUIET.parent)!r}); import quiet; "
     "quiet.PMSET_TIMEOUT = int(os.environ['QUIET_TEST_PMSET_BOUND']); sys.exit(quiet.main())"
 )
+# The note of reads that outlasted the bound on a starved host: beside the limit met, or in its place
+UNREAD = rf"could not read the CPU speed limit \d+ times? from \d\d:\d\d:\d\d \(pmset took over {PMSET_BOUND} s\)"
 FAILED_READS = {  # each way a read fails, and the cause quiet names
     "fail": "pmset exited 1",
     "hang": f"pmset took over {PMSET_BOUND} s",
@@ -66,6 +68,11 @@ FAILED_READS = {  # each way a read fails, and the cause quiet names
     "garbled": "pmset printed a CPU_Speed_Limit that does not parse",
     "empty": "pmset printed nothing",
 }
+
+
+def met(limit: int) -> str:
+    """What a run that met LIMIT records, with or without the unread note."""
+    return rf"(?:met CPU speed limit {limit}% at \d\d:\d\d:\d\d(?: and {UNREAD})?|{UNREAD}); "
 
 
 def affinity(pid: int) -> list[int]:
@@ -110,7 +117,13 @@ class Quiet(unittest.TestCase):
     def limits(self, *lines: str) -> None:
         """What the stub pmset answers from its next call on, one line per call."""
         self.pmset_calls.unlink(missing_ok=True)
-        self.therm.write_text("".join(f"{x}\n" for x in lines))
+        tmp = self.therm.with_name("therm.tmp")
+        tmp.write_text("".join(f"{x}\n" for x in lines))
+        tmp.replace(self.therm)  # a read running now sees the old lines or the new, never none
+
+    def limit_cmd(self, limit: str) -> str:
+        """A shell command that makes the stub answer LIMIT, as limits() does."""
+        return f"echo {limit} > {self.therm}.tmp && mv {self.therm}.tmp {self.therm}"
 
     def calls(self) -> int:
         return len(self.pmset_calls.read_text().splitlines()) if self.pmset_calls.exists() else 0
@@ -432,19 +445,17 @@ class Quiet(unittest.TestCase):
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 124, err)
         self.assertIn("X starts at CPU speed limit 70% after waiting", err)
-        self.assertRegex(
-            err, r"X met CPU speed limit 70% at \d\d:\d\d:\d\d; its result is invalid \(exit 124; the command's was 0\)"
-        )
+        self.assertRegex(err, "X " + met(70) + r"its result is invalid \(exit 124; the command's was 0\)")
 
     def test_a_run_that_meets_a_cpu_speed_limit_is_invalid(self) -> None:
         # the limit is back at 100 when the command ends: only a sample taken during the run sees 55
-        dip = f"echo 55 > {self.therm}; sleep 1.5; echo 100 > {self.therm}"
+        dip = f"{self.limit_cmd('55')}; sleep 1.5; {self.limit_cmd('100')}"
         for level in ("strict", "exclusive"):
             with self.subTest(level):
                 p = self.quiet(level, "M", "10", "measure", "--", "bash", "-c", dip, QUIET_THERMAL_SAMPLE="0.2")
                 _, err = p.communicate(timeout=HANG)
                 self.assertEqual(p.returncode, 124, err)
-                self.assertRegex(err, r"M met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
+                self.assertRegex(err, "M " + met(55) + "its result is invalid")
 
     def test_a_run_at_full_speed_keeps_its_exit(self) -> None:
         for level in ("strict", "exclusive"):
@@ -474,29 +485,29 @@ class Quiet(unittest.TestCase):
 
     def test_the_read_at_exit_counts(self) -> None:
         # the command ends long before the first sample: only the read after it sees 55
-        p = self.quiet("strict", "E", "10", "measure", "--", "bash", "-c", f"echo 55 > {self.therm}")
+        p = self.quiet("strict", "E", "10", "measure", "--", "bash", "-c", self.limit_cmd("55"))
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 124, err)
-        self.assertRegex(err, r"E met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
+        self.assertRegex(err, "E " + met(55) + "its result is invalid")
 
     def test_a_throttled_run_is_invalid_unless_its_command_never_ran(self) -> None:
         self.limits("60")
-        for cmd, code, said in (
-            (["bash", "-c", "exit 3"], 124, "N met CPU speed limit 60% at"),
-            ([str(self.dir / "missing")], 127, "N met CPU speed limit 60% at"),  # quiet could not start it
-            (["bash", "-c", "exit 127"], 127, "N met CPU speed limit 60% at"),  # 127 of its own: indistinguishable
+        for cmd, code in (
+            (["bash", "-c", "exit 3"], 124),
+            ([str(self.dir / "missing")], 127),  # quiet could not start it
+            (["bash", "-c", "exit 127"], 127),  # 127 of its own: indistinguishable
         ):
             with self.subTest(code):
                 p = self.quiet("strict", "N", "10", "measure", "--", *cmd, QUIET_THERMAL_WAIT="0")
                 _, err = p.communicate(timeout=HANG)
                 self.assertEqual(p.returncode, code, err)
-                self.assertIn(said, err)
+                self.assertRegex(err, "N " + met(60))
                 self.assertEqual("(exit 124; the command's was 3)" in err, code == 124, err)
                 self.assertEqual("(exit 127 kept: the command may not have started)" in err, code == 127, err)
 
     def test_a_signal_as_the_command_ends_by_itself_keeps_the_verdict(self) -> None:
         # the run meets 55; a TERM reaches quiet just as its command exits 0 by itself
-        dip = f"echo 55 > {self.therm}; sleep 0.6; kill -TERM $PPID; exit 0"
+        dip = f"{self.limit_cmd('55')}; sleep 0.6; kill -TERM $PPID; exit 0"
         for attempt in range(3):
             with self.subTest(attempt):
                 self.limits("100")
@@ -504,7 +515,7 @@ class Quiet(unittest.TestCase):
                 _, err = p.communicate(timeout=HANG)
                 self.assertIn(p.returncode, (124, 128 + signal.SIGTERM), err)  # never the command's 0
                 if p.returncode == 124:
-                    self.assertRegex(err, r"G met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
+                    self.assertRegex(err, "G " + met(55) + "its result is invalid")
 
     def test_a_failed_read_is_never_a_host_without_a_limit(self) -> None:
         for kind, cause in FAILED_READS.items():

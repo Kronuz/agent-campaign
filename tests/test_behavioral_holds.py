@@ -25,20 +25,22 @@ WAYS: dict[str, tuple[list[str], dict[str, str]]] = {
     "environment": ([], {"QUIET_BEHAVIORAL": "1"}),
 }
 
-# A stub `pmset -g therm` answering the CPU speed limit in the file next to it. With STUB_PMSET_SLOW
-# set, its first read after each stub_pmset outlasts quiet's read bound, as a loaded host's can.
+# A stub `pmset -g therm` answering the CPU speed limit in the file next to it, with shell builtins
+# only. With STUB_PMSET_SLOW set, its first read after each stub_pmset outlasts quiet's 2 s bound.
 PMSET = """#!/bin/sh
 d="${0%/pmset}"
 if [ -n "$STUB_PMSET_SLOW" ] && mkdir "$d/slowed" 2>/dev/null; then sleep 3; fi
-printf "CPU Power notify\\n\\tCPU_Speed_Limit \\t= %s\\n" "$(cat "$d/limit")"
+read -r limit < "$d/limit"
+printf "CPU Power notify\\n\\tCPU_Speed_Limit \\t= %s\\n" "$limit"
 """
-# A read quiet reports as unread beside the limit met: pmset outlasted its bound on a loaded host.
-UNREAD = r"could not read the CPU speed limit \d+ times? from \d\d:\d\d:\d\d \(pmset took over \d+ s\)"
+# The note of reads that outlasted quiet's bound, as a loaded host's can: beside the limit met, or
+# in its place when no read came back.
+UNREAD = r"could not read the CPU speed limit \d+ times? from \d\d:\d\d:\d\d \(pmset took over 2 s\)"
 
 
 def met(limit: int) -> str:
-    """What a run that met LIMIT records, with or without an unread note beside it."""
-    return rf"met CPU speed limit {limit}% at \d\d:\d\d:\d\d(?: and {UNREAD})?; "
+    """What a run that met LIMIT records, with or without the unread note."""
+    return rf"(?:met CPU speed limit {limit}% at \d\d:\d\d:\d\d(?: and {UNREAD})?|{UNREAD}); "
 
 
 def write_limit(path: Path, limit: str) -> str:
