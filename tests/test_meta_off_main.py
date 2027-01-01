@@ -486,6 +486,21 @@ class Migrate(CampaignCase):
         self.assertIn("removed the copy", self.ok(self.home, "migrate", "--undo").out)  # the copy and nothing more
         self.assertFalse(self.records.exists())
 
+    def test_a_copy_that_holds_records_is_never_copied_over(self) -> None:
+        """Finding 1's class, at the copy made again: main changed the records, and the home holds some too."""
+        self.history()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.commit(self.records, {f"{META}/PLAN.md": "# plan\n\nWritten in the copy.\n"}, "campaign: plan in HOME")
+        self.ok(self.home, "config", "ci_later=weekly")  # and a record on the code's main since the copy
+        heads = (self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main"))
+        self.fails(self.home, "migrate", match="both hold records written since the copy")
+        self.assertEqual((self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main")), heads)
+        self.assertIn("Written in the copy.", (self.records / META / "PLAN.md").read_text())
+        self.fails(self.home, "migrate", "--undo", match="both hold records written since the copy")
+        self.assertEqual((self.git(self.home, "rev-parse", "main"), self.git(self.records, "rev-parse", "main")), heads)
+
     def test_a_write_that_waited_on_the_move_runs_in_the_records_home(self) -> None:
         """Finding 2: a write finds the code checkout during the copy and waits on its lock; once the switch
         is done it writes where the records are, and a rerun still finds the home with all it holds."""
@@ -521,7 +536,7 @@ class Migrate(CampaignCase):
         )
         out = moving.communicate(timeout=120)[0]
         self.assertEqual((moving.returncode, write.returncode), (0, 0), out + write.stdout + write.stderr)
-        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text()).get("ci_later"), ["weekly"])
         self.assertEqual(self.git(self.home, "rev-parse", "main"), code_main)  # nothing written in the code
         self.assertEqual((self.marker()["step"], self.registered()), ("switched", str(self.records)))
         jwt = self.root / "app-campaign-wt" / "demo" / "fix"
@@ -539,20 +554,23 @@ class Migrate(CampaignCase):
         wt = self.started("fix")
         self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
         self.ok(self.home, "migrate")
-        journal = self.root / "app-campaign-wt" / "demo" / "fix" / META / "journal" / "fix.md"
-        journal.write_text("State: not committed yet\n")
+        jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        (jwt / META / "journal" / "fix.md").write_text("State: not committed yet\n")
         before = (self.shape(), self.registered(), self.marker(), self.pointer(wt))
-        self.fails(
-            self.home, "migrate", "--undo", match=f"fix's journal has uncommitted changes in {journal.parents[3]}"
-        )
+        self.fails(self.home, "migrate", "--undo", match=f"fix's journal has uncommitted changes in {jwt}")
         self.assertEqual((self.shape(), self.registered(), self.marker(), self.pointer(wt)), before)
-        self.assertEqual(journal.read_text(), "State: not committed yet\n")
-        self.git(journal.parents[3], "checkout", "--", META)
-        (wt / META / "PLAN.md").write_text(
-            "# plan\n\nEdited in the quest's worktree.\n"
-        )  # undo checks main's out there
+        self.assertEqual((jwt / META / "journal" / "fix.md").read_text(), "State: not committed yet\n")
+
+    def test_undo_refuses_an_uncommitted_record_in_a_quests_worktree(self) -> None:
+        """Finding 3's other site: undo checks main's records out in each quest's worktree, over nothing."""
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.ok(self.home, "migrate")
+        (wt / META / "PLAN.md").write_text("# plan\n\nEdited in the quest's worktree.\n")
+        before = (self.shape(), self.registered(), self.marker(), self.pointer(wt))
         self.fails(self.home, "migrate", "--undo", match=f"fix's records have uncommitted changes in {wt}")
         self.assertEqual((self.shape(), self.registered(), self.marker(), self.pointer(wt)), before)
+        self.assertEqual((wt / META / "PLAN.md").read_text(), "# plan\n\nEdited in the quest's worktree.\n")
 
     def test_a_journal_committed_in_the_code_during_the_move_reaches_the_home(self) -> None:
         """Finding 4: what a quest's branch holds since the copy is carried before `keep_base` resets it."""
@@ -563,6 +581,10 @@ class Migrate(CampaignCase):
         del self.env["CAMPAIGN_MIGRATE_STOP"]
         self.commit(wt, {f"{META}/journal/fix.md": "State: committed at M2, at the path it was given\n"}, "journal")
         jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        (jwt / META / "journal" / "fix.md").write_text("State: and one not committed, in HOME\n")
+        self.fails(self.home, "migrate", match=f"fix's journal has uncommitted changes in {jwt}, and one committed in")
+        self.assertEqual((jwt / META / "journal" / "fix.md").read_text(), "State: and one not committed, in HOME\n")
+        self.git(jwt, "checkout", "--", META)
         out = self.ok(self.home, "migrate").out
         self.assertIn(f"fix: the journal committed in {wt} since the copy is now in {jwt}", out)
         text = "State: committed at M2, at the path it was given"
@@ -570,6 +592,20 @@ class Migrate(CampaignCase):
         self.assertEqual((jwt / META / "journal" / "fix.md").read_text(), text + "\n")
         forked = self.git(self.home, "merge-base", "main~1", "quest/demo/fix")  # the branch keeps its base's records
         self.assertEqual(self.git(self.home, "diff", "--name-only", forked, "quest/demo/fix", "--", ".campaign"), "")
+
+    def test_undo_of_a_stopped_move_keeps_a_journal_committed_in_the_code(self) -> None:
+        """Finding 4's site in undo: a journal still moving goes back as the newest of the two places holds it."""
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.commit(wt, {f"{META}/journal/fix.md": "State: committed at M2, at the path it was given\n"}, "journal")
+        self.assertIn("records back on main", self.ok(self.home, "migrate", "--undo").out)
+        text = "State: committed at M2, at the path it was given"
+        self.assertEqual(self.git(self.home, "show", f"quest/demo/fix:{META}/journal/fix.md"), text)
+        self.assertEqual(self.git(self.records, "show", f"quest/demo/fix:{META}/journal/fix.md"), text)
+        self.assertEqual(self.git(wt, "status", "--porcelain"), "")
 
     def test_a_library_quests_journal_committed_during_the_move_reaches_the_home(self) -> None:
         """Finding 4's other site: a journal's worktree in the code repository goes only once it is carried."""
@@ -625,6 +661,7 @@ class Migrate(CampaignCase):
         (self.home / ".git" / "campaign-home").unlink()  # as a crash between the two leaves them,
         (self.root / "campaigns" / "demo").write_text(f"{self.home}\n")  # or a write that still named the code
         self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertTrue((self.home / ".git" / "campaign-home").exists())
         self.assertEqual((self.home / ".git" / "campaign-home").read_text().split(), [str(self.records), "demo"])
         self.assertEqual(self.registered(), str(self.records))
         self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])

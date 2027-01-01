@@ -86,7 +86,9 @@ class Campaign:
         gone = data.get("migrated") if isinstance(data.get("migrated"), dict) else {}
         if gone.get("step") in UNDOING:  # `campaign migrate --undo` gave the records back: no command works on its copy
             how = "are back in" if gone["step"] == "undone" else "are on their way back to"
-            die(f"{self.name}'s records {how} {gone['from']} (`campaign migrate --undo` there); {home} keeps a copy")
+            die(
+                f"{self.name}'s records {how} {gone.get('from')} (`campaign migrate --undo` there); {home} keeps a copy"
+            )
         self.migrated = migrate_parks(data)
         self.closing: list[Path] = []  # message files the next save removes, once the state records them
         errors = validate(data)

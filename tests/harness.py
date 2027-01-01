@@ -303,9 +303,11 @@ class CampaignCase(unittest.TestCase):
         return self.git(repo, "log", "-1", "--first-parent", "--format=%H", ref, "--", ".", ":(exclude).campaign")
 
     def journal_of(self, pid: str, campaign: str = "demo") -> Path:
-        """Quest PID's journal in its journal's worktree: the home's (on main), the records' (apart)."""
-        wt = self.root / "app-campaign-wt" / campaign / pid if APART else self.wt(pid)
-        return wt / ".campaign" / campaign / "journal" / f"{pid}.md"
+        """Quest PID's journal in the worktree its state records for it (its own on main, its journal's apart
+        and for a library quest); before its start, where that worktree will be."""
+        record = json.loads((self.records / ".campaign" / campaign / "state.json").read_text())["quests"].get(pid, {})
+        at = record.get("journal") or record.get("worktree") or f"../{self.records.name}-wt/{campaign}/{pid}"
+        return Path(os.path.normpath(self.records / at)) / ".campaign" / campaign / "journal" / f"{pid}.md"
 
     def records_of(self, repo: Path, rel: str) -> Path:
         """The checkout that holds the record REL of REPO, the code's main checkout or a quest's worktree: apart,
