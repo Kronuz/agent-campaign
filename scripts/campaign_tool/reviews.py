@@ -238,7 +238,7 @@ def merged_off(repo: Path, since: str, target: str, path: str) -> bool:
             return False
         blob = blobs(repo, commit, [path])[path]
         brought = [p for p in others if blobs(repo, p, [path])[path] == blob]
-        if not any(blob != blobs(repo, merge_base(repo, first, p), [path])[path] for p in brought):
+        if not brought:
             return False
     return True
 
