@@ -83,7 +83,6 @@ class Campaign:
         data = read_json(self.path)
         if data is None:
             die(f"{self.path} does not exist")
-        refuse_returned(data, self.name, home)
         self.migrated = migrate_parks(data)
         self.closing: list[Path] = []  # message files the next save removes, once the state records them
         errors = validate(data)
