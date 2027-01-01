@@ -74,6 +74,37 @@ class DrainLull(unittest.TestCase):
         started, _ = self.tick(jobs)
         self.assertIn("000003", started, "the held job does not run after the drain")
 
+    def test_a1_a_job_after_the_drain_does_not_defer_it(self) -> None:
+        """A 5-minute job that runs after the drain, directly or through another job, cannot start before the
+        drain ends: it is no reason to wait for a lull."""
+        for chain in (1, 2):
+            with self.subTest(chain=chain):
+                jobs = self.queue()
+                for n in range(chain):
+                    after = self.job(4 + n, "light", 5, NOW - 3)
+                    after["spec"]["after"] = [f"{3 + n:06d}" if n else "000001"]
+                    jobs.append(after)
+                started, why = self.tick(jobs)
+                self.assertIn("000001", started, f"a job after the drain keeps it from a lull: {why}")
+                self.assertEqual(set(started), {"000001"}, started)
+
+    def test_a1_a_lull_drains_build_is_the_idle_cause_not_its_due(self) -> None:
+        """A drain the lull claimed waits on its build, then on the light work running: idle.log names
+        that, not the due 20 minutes away."""
+        jobs = self.queue(build=True)
+        started, _ = self.tick(jobs)
+        jobs[0]["state"] = {**started["000001"], "state": "running", "claimed": NOW - 2, "build": {"started": NOW - 2}}
+        _, why = self.tick(jobs)
+        cause = self.module.idle_cause(why)
+        self.assertEqual((cause.get("cause"), cause.get("drain"), cause.get("on")), ("build", "000001", "000001"), why)
+        run = self.job(4, "light", 10, NOW - 3000, state="running", claimed=NOW - 60, started=NOW - 60)
+        built: dict[str, Any] = {"state": "running", "phase": "built", "claimed": NOW - 120}
+        jobs[0]["state"] = {**built, "build": {"started": NOW - 120, "ended": NOW - 10}}
+        started, why = self.tick([*jobs, run])
+        self.assertNotIn("000001", started, "the built drain took its hold beside light work")
+        cause = self.module.idle_cause(why)
+        self.assertEqual((cause.get("cause"), cause.get("drain"), cause.get("on")), ("light", "000001", "000004"), why)
+
     def test_a2_a_job_without_a_free_slot_still_defers_the_drain(self) -> None:
         """Every light slot taken by work ending in 5 minutes: a 5-minute job that waits only for a slot
         wants the machine before the drain's due, so the drain waits, as before."""

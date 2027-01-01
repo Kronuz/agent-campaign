@@ -362,7 +362,8 @@ class Fairness(unittest.TestCase):
         what it knew that morning: xapiand's drain 1ce080, due at 08:52:35 (its submit plus DRAIN_WAIT),
         takes its hold within 40 minutes of its due, second in its turn: the turn's first drain, one of
         detent's, is held and ends inside that bound, and no drain is held between its end and 1ce080
-        (whose build, light work, waits for that hold to end).
+        (whose build, light work, waits for that hold to end); every other hold granted between is a
+        drain's build or ends by 1ce080's build end.
         The code before this quest held six of detent's drains ahead of it, 132 minutes past its due."""
         queue = queue_sim.incident_queue()
         run = queue_sim.simulate(self.module, queue, tick=queue_sim.WORKER_TICK, known=True)
@@ -379,6 +380,16 @@ class Fairness(unittest.TestCase):
         self.assertEqual(len(first), 1, "the turn's first drain")
         between = [k for k, (a, _) in held.items() if first[0][1] <= a < admitted]
         self.assertEqual(between, [], f"drains held between the first drain's end and {queue_sim.XAPIAND_DRAIN}")
+        x, drained = ids[queue_sim.XAPIAND_DRAIN], {ids[r] for r, q in rows.items() if q["level"] == "exclusive"}
+        built = next(b for k, _, _, b in run["holds"] if k == f"{x}:build") - queue_sim.BASE
+        late = [
+            k
+            for k, _, a, b in run["holds"]
+            if first[0][1] <= a - queue_sim.BASE < admitted
+            and not (k.endswith(":build") and k.partition(":")[0] in drained)
+            and b - queue_sim.BASE > built
+        ]
+        self.assertEqual(late, [], f"holds granted before {queue_sim.XAPIAND_DRAIN} that held it past its build")
 
 
 def light_stream(first: int, campaign: str, span: tuple[float, float], every: float, **kw: Any) -> list[dict[str, Any]]:
