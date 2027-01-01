@@ -462,7 +462,7 @@ def undo(code: Path, home: Path, name: str) -> int:
     if mark is None:
         print(f"{name}: nothing to undo: {home} holds no migration of {code}'s records")
         return 0
-    if mark["step"] == "copied" and only_copy(home, meta):  # M1: only the copy exists
+    if registered().get(name) != home / meta:  # M1: only the copy exists
         shutil.rmtree(home)
         print(f"{name}: removed the copy in {home}; the records stayed on {main}")
         return 0
