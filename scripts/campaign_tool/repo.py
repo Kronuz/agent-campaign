@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from collections.abc import Callable, Collection, Generator
 from pathlib import Path
@@ -252,6 +253,7 @@ def common_dir(p: Path) -> str:
 LOCK = "campaign.lock"  # in a repository's common git directory: one writer of its records and of its main
 GATE = "campaign-move.lock"  # beside it: `campaign migrate` alone, or the sends to the campaigns there together
 HOLDER = {LOCK: "another campaign is writing to it", GATE: "`campaign migrate` is moving its records"}
+NOTICE = 5.0  # seconds a command shares a lock's wait before it says what it waits for
 
 
 @contextlib.contextmanager
@@ -261,10 +263,11 @@ def locked(
     """Holds the lock NAME of REPO's repository (SHARED: with the others that share it), raising `Busy`
     after WAIT seconds (None: it waits). LOCK is its one writer's; GATE is the move's (`state.housed`). A
     command takes its records home's LOCK, then the code repository's, then a GATE. The lock held is the
-    file at its path: when the repository was made again while this waited, it takes the new one's."""
+    file at its path: when the repository was made again while this waited, it takes the new one's. The
+    file names the process that holds it alone, which a SHARED wait says once, after NOTICE seconds."""
     path = Path(common_dir(repo)) / name
-    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait is None else fcntl.LOCK_NB)
-    deadline = time.time() + (wait or 0)
+    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (fcntl.LOCK_NB if shared or wait is not None else 0)
+    began = time.time()
     while True:
         try:
             fh = open(path, "a")  # noqa: SIM115  # closed below, by the `with` that holds its lock
@@ -276,16 +279,33 @@ def locked(
                     fcntl.flock(fh, mode)
                     break
                 except BlockingIOError:
-                    if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
-                        raise Busy(f"{repo} is busy: {HOLDER.get(name, HOLDER[LOCK])}; retry") from None
+                    why, waited = HOLDER.get(name, HOLDER[LOCK]), time.time() - began
+                    if wait is not None and waited >= wait:  # bounded: two landings into each other never deadlock
+                        raise Busy(f"{repo} is busy: {why}; retry") from None
+                    if wait is None and waited >= NOTICE:  # said once: from here it waits without asking again
+                        print(f"campaign: waiting for {repo}: {why}{holder(path)}", file=sys.stderr)
+                        mode &= ~fcntl.LOCK_NB
                     time.sleep(0.2)
             try:
                 mine = os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
             except OSError:
                 mine = False
             if mine:
+                if not shared:  # who holds it alone, for a waiter to say
+                    with contextlib.suppress(OSError):
+                        os.ftruncate(fh.fileno(), 0)
+                        fh.write(str(os.getpid()))
+                        fh.flush()
                 yield
                 return
+
+
+def holder(lock: Path) -> str:
+    """The process the lock file LOCK names as holding it alone, as " (pid N)"; "" when it names none."""
+    try:
+        return f" (pid {int(lock.read_text())})"
+    except (OSError, ValueError):
+        return ""
 
 
 def same_repo(a: Path, b: Path) -> bool:
