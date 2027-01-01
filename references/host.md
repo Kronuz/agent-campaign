@@ -573,10 +573,15 @@ the code repository's, then a gate, and a send holds one gate and nothing else.
 
 Every caller of the gate keeps three rules. It takes the gate before it records its effect: a
 `start` tells the overlapping campaigns before it makes anything, and a loop loads the campaign it
-sends to under that campaign's gate. A send waits only on a move, as long as the move lasts: after
-5 seconds it says once, on stderr, what it waits for. A loop that finds a campaign moving passes
-over it for its next one in the same pass: the worker's scan looks at the next campaign due, and
-the skill's news goes to the next lead and the next sender's peers.
+sends to under that campaign's gate. A send waits only on a move, as long as the move lasts. A loop
+that finds a campaign moving passes over it for its next one in the same pass: the worker's scan
+looks at the next campaign due, and the skill's news goes to the next lead and the next sender's
+peers.
+Until quest gate-callers-rest lands, `leads.py`'s two notices and `campaign message` break rule 2.
+
+A wait for either lock that lasts 5 seconds says once, on stderr, what is held: "a command is
+writing its records or its main" for `campaign.lock`, "`campaign migrate` is moving its records"
+for the gate.
 
 A copy's locks are taken while it is still `DIR.migrating`, and a lock waited for is the file at
 its path when it is given: a home removed and made again is held by the run that made it.
