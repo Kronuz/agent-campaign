@@ -697,7 +697,7 @@ def writing() -> Generator[Campaign, None, None]:
     name = os.environ.get("CAMPAIGN") or pinned
     with contextlib.ExitStack() as held:
         held.enter_context(locked(home))
-        while (moved := records_home(home, Path(common_dir(home)), name)) and moved[0] != home:
+        while (moved := None) and moved[0] != home:
             held.close()
             home, name = moved
             held.enter_context(locked(home))
