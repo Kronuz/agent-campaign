@@ -3,12 +3,15 @@ repository with their history, and every command works with the records there.""
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -19,6 +22,49 @@ META = ".campaign/demo"
 MAIL = "campaign-mail/demo"  # in a home's `.git`: its messages and peer-import ledger
 OUTBOX = "refs/campaign/outbox/demo"  # the messages it sent to campaigns on other machines
 LEDGERS = ("campaign-todo-mail.json", "campaign-seen.json")  # and each campaign's entry, by ident
+WRITER, GATE = "campaign.lock", "campaign-move.lock"  # in a repository's `.git`: its one writer's lock, its move gate
+TAKEN = """
+import fcntl, sys
+for path in sys.argv[1:]:  # "held" or "free" per lock file, as another command finds it now
+    with open(path, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print("free")
+        except BlockingIOError:
+            print("held")
+"""
+WAITER = """
+import fcntl, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from campaign_tool import repo
+real = fcntl.flock
+def asked(fh, mode):  # says so once its lock file is open, before it waits on it
+    print("asked", flush=True)
+    real(fh, mode)
+fcntl.flock = asked
+with repo.locked(Path(sys.argv[2])):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+ASKING = """
+import fcntl, os, runpy, sys
+real = fcntl.flock
+def asked(fh, mode):  # names each lock file the command asks for, before it waits on it
+    print("asked", fh.name, flush=True)
+    real(fh, mode)
+fcntl.flock = asked
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+HOLD = """
+import fcntl, sys, time
+with open(sys.argv[1], "a") as lock:  # another command holds this lock for a while
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print("held", flush=True)
+    time.sleep(float(sys.argv[2]))
+"""
 
 
 class Migrate(CampaignCase):
@@ -685,16 +731,33 @@ class Migrate(CampaignCase):
         self.assertFalse((self.home / ".git" / MAIL).exists())
         self.assertIn("across the move", self.ok(self.records, "brief").out)
 
-    def test_a_message_sent_across_the_undo_is_refused_and_none_stays_in_the_copy(self) -> None:
-        """Finding 5's class, at undo: a send that found the records home before they went back is refused
-        once the undo is done, naming where they are; the copy's `.git` takes no message no command reads."""
+    def test_a_message_sent_across_the_undo_follows_the_records_back(self) -> None:
+        """Finding 5's class, at undo: a send that found the records home before they went back waits for
+        the undo and writes where they are; the copy's `.git` takes no message no command reads."""
         self.started("fix")
         self.ok(self.home, "migrate")
         self.ok(self.records, "message", "demo:", "before the undo", "--from", "owner")
         code, said = self.sent_across("demo:", "across the undo", "--from", "owner", move="migrate --undo", at="status")
-        self.assertEqual(code, 2, said)
-        self.assertIn(f"demo's records are back in {self.home}", said)
-        self.assertEqual((self.mail(self.home), self.mail(self.records)), (["before the undo"], []))
+        self.assertEqual(code, 0, said)
+        self.assertEqual((self.mail(self.home), self.mail(self.records)), (["across the undo", "before the undo"], []))
+        self.assertIn("across the undo", self.ok(self.home, "brief").out)
+
+    def test_a_send_into_a_home_whose_undo_died_is_refused(self) -> None:
+        """Finding 5's class, at an undo that died before its flip: the home is a copy from `undoing` on, and
+        a send from a command that found it earlier is refused as every command there, naming the undo."""
+        self.history()
+        self.ok(self.home, "migrate")
+        tool = campaign_module()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            c = tool.find_campaign(self.records)
+        path = self.records / META / "state.json"
+        state = json.loads(path.read_text())
+        state["migrated"].update(step="undoing", back=[])  # as the undo's first commit leaves it
+        path.write_text(json.dumps(state))
+        with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaises(tool.mail.CampaignError) as refused:
+            tool.mail.leave_message(c, "", "into the copy", "owner")
+        self.assertIn(f"demo's records are on their way back to {self.home}", str(refused.exception))
+        self.assertEqual(self.mail(self.records), [])
 
     def test_a_message_for_a_peer_sent_across_the_move_is_queued_in_the_home(self) -> None:
         """Finding 5's class, at the outbox: the ref a send adds to is the records home's once they moved."""
@@ -734,6 +797,92 @@ class Migrate(CampaignCase):
         self.assertFalse((self.home / ".git" / MAIL).exists())
         self.run_cli(self.records, "wait", "--commits", "--timeout", "5")
         self.assertEqual(self.mail(self.records), text)
+
+    def locks_during(self, step: str) -> Path:
+        """Arms `campaign migrate` to ask, at its git step STEP, whether another command could take the records
+        home's lock and gate: the file that takes its answers, "held" or "free" each."""
+        seen, probe = self.root / "seen", self.root / "taken.py"
+        probe.write_text(TAKEN)
+        locks = " ".join(str(self.records / ".git" / x) for x in (WRITER, GATE))
+        self.env.update(PATH=self.git_at(), GIT_AT=step, GIT_AT_DO=f"{sys.executable} {probe} {locks} >> {seen}")
+        return seen
+
+    SWITCHED = "campaign: demo's records are written here from now on"  # the switch's commit in the records home
+
+    def test_a_copy_is_held_from_before_it_is_at_its_path(self) -> None:
+        """Re-review N7, D1's class at the first copy: the run takes the copy's lock and gate while it is
+        still `DIR.migrating`, so no command finds a home this run does not hold."""
+        self.history()
+        seen = self.locks_during(self.SWITCHED)
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(seen.read_text().split(), ["held", "held"])
+
+    def test_a_copy_made_again_is_held_while_the_run_switches_to_it(self) -> None:
+        """Re-review D1: at M1 main changed the records, so the run removes the copy and makes it again. The
+        lock it held is the removed copy's: it takes the new copy's, and no writer or send joins its switch."""
+        self.history()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        first = (self.records / ".git" / WRITER).stat().st_ino
+        self.ok(self.home, "config", "ci_later=weekly")  # a record on the code's main since the copy
+        seen = self.locks_during(self.SWITCHED)
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
+        self.assertNotEqual((self.records / ".git" / WRITER).stat().st_ino, first)  # the copy was made again
+        self.assertEqual(seen.read_text().split(), ["held", "held"])
+
+    def test_a_run_that_waited_while_another_made_the_home_holds_it_too(self) -> None:
+        """D1's class, at a second run: it found no records home, waited on the code's lock while the first
+        run made one, and takes that home's lock and gate before it goes on."""
+        self.history()
+        path, found, go = self.git_at(), self.root / "found", self.root / "go"
+        first = subprocess.Popen(
+            [sys.executable, str(CAMPAIGN), "migrate"],
+            cwd=self.home,
+            env={
+                **self.env,
+                "PATH": path,
+                "GIT_AT": "fast-import",
+                "GIT_AT_DO": f"touch {found}; while [ ! -f {go} ]; do sleep 0.05; done",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.addCleanup(first.kill)
+        self.wait_until(found.exists)  # it holds the code's lock, and the home is not there yet
+        seen, probe = self.root / "seen", self.root / "taken.py"
+        probe.write_text(TAKEN)
+        locks = " ".join(str(self.records / ".git" / x) for x in (WRITER, GATE))
+        second = subprocess.Popen(
+            [sys.executable, "-c", ASKING, str(CAMPAIGN), "migrate"],
+            cwd=self.home,
+            env={
+                **self.env,
+                "PATH": path,
+                "GIT_AT": OUTBOX,  # the sweep asks for the outbox: the second run is at work in the home
+                "GIT_AT_DO": f"{sys.executable} {probe} {locks} >> {seen}",
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.addCleanup(second.kill)
+        assert second.stdout is not None
+        said = ""
+        for line in second.stdout:  # it found no home, and waits on the code's lock
+            said += line
+            if line.startswith("asked") and line.strip().endswith(f"/{self.home.name}/.git/{WRITER}"):
+                break
+        else:
+            self.fail(f"the second run asked for no lock of the code:\n{said}")
+        self.assertFalse(self.records.exists())
+        go.touch()
+        out = first.communicate(timeout=120)[0] + second.communicate(timeout=120)[0]
+        self.assertEqual((first.returncode, second.returncode), (0, 0), out)
+        answers = seen.read_text().split()
+        self.assertEqual((bool(answers), set(answers)), (True, {"held"}), answers)
 
     def test_the_runs_last_step_takes_a_message_left_during_it(self) -> None:
         """Finding 5: a message a command in flight leaves in the code's `.git` after the switch moves too."""
@@ -895,6 +1044,171 @@ class RecordsApart(CampaignCase):
         go.touch()
         self.ok(self.home, "wait", probe)
         self.wait_until(lambda: not slot.exists() and "slots" not in self.git(self.home, "worktree", "list"))
+
+
+class MoveGate(CampaignCase):
+    """The re-review's R1 and D2: a send shares its home's move gate, which only `campaign migrate` and its
+    undo hold alone. It waits for no writer of that home; it waits a move out, so it never fails after its
+    caller recorded it; a loop asks without waiting and does its work at its next tick."""
+
+    @contextlib.contextmanager
+    def held(self, home: Path, lock: str) -> Iterator[None]:
+        """Another command holds LOCK of HOME's campaign: its one writer (a landing that pushes), or a move."""
+        with open(self.records_git(home) / lock, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            yield
+
+    def lead_mail(self, home: Path, name: str) -> list[dict[str, Any]]:
+        folder = self.records_git(home) / "campaign-mail" / name / "@"
+        return [json.loads(f.read_text()) for f in sorted(folder.glob("msg-*.json"))] if folder.is_dir() else []
+
+    def overlap(self) -> Path:
+        """Campaign other, whose started quest consumes the contract demo's planned quest api changes: its home."""
+        other = self.repo("other", {"o.py": "1\n"})
+        self.ok(other, "init", "--name", "other")
+        quest = ("--risk", "low", "--check", "unit=true")
+        self.ok(other, "new", "use", "--title", "use", *quest, "--files", "use.py", "--consumes", "proto")
+        self.ok(other, "start", "use")
+        self.ok(self.home, "new", "api", "--title", "api", *quest, "--files", "api.py", "--provides", "proto")
+        self.env["CAMPAIGN_LOCK_WAIT"] = "1"
+        return other
+
+    def told(self, other: Path) -> list[str]:
+        return [m["text"] for m in self.lead_mail(other, "other") if m["text"].startswith("demo:api started")]
+
+    def test_a_message_waits_for_no_writer_of_its_home(self) -> None:
+        """R1's cause: a send took the home's writer lock, shared, and gave up when a writer outlasted it."""
+        self.ok(self.home, "config", "peers=far=/nowhere")
+        self.env["CAMPAIGN_LOCK_WAIT"] = "1"
+        with self.held(self.home, WRITER):
+            sent = self.run_cli(self.root, "message", "demo:", "while the lead lands", "--from", "owner", timeout=60)
+            far = self.run_cli(self.home, "message", "far:", "for a peer, meanwhile", "--from", "lead", timeout=60)
+        self.assertEqual((sent.code, far.code), (0, 0), sent.text + far.text)
+        self.assertEqual([m["text"] for m in self.lead_mail(self.home, "demo")], ["while the lead lands"])
+        queued = self.git(self.records, "ls-tree", "-r", "--name-only", OUTBOX).splitlines()
+        texts = [json.loads(self.git(self.records, "show", f"{OUTBOX}:{f}"))["text"] for f in queued]
+        self.assertEqual(texts, ["for a peer, meanwhile"])
+
+    def test_a_start_tells_an_overlapping_campaign_whose_home_a_writer_holds(self) -> None:
+        """R1 (a): `start` saves, then tells the other campaign's lead; that send waits for no writer there."""
+        other = self.overlap()
+        with self.held(other, WRITER):
+            started = self.run_cli(self.home, "start", "api", timeout=60)
+        self.assertEqual(started.code, 0, started.text)
+        self.assertIn("told campaign other's lead that api overlaps its work", started.out)
+        self.assertEqual(len(self.told(other)), 1, self.lead_mail(other, "other"))
+
+    def test_a_drop_tells_a_waiting_campaign_whose_home_a_writer_holds(self) -> None:
+        """R1 (c): a drop tells the leads whose quests wait on it from inside its own write; that send takes
+        no writer's lock, its own home's or theirs."""
+        other = self.repo("other", {"o.py": "1\n"})
+        self.ok(other, "init", "--name", "other")
+        quest = ("--risk", "low", "--check", "unit=true")
+        self.ok(self.home, "new", "hello", "--title", "hello", *quest, "--files", "hello.py")
+        self.ok(other, "new", "transport", "--title", "t", *quest, "--files", "o.py", "--needs", "demo:hello")
+        self.env["CAMPAIGN_LOCK_WAIT"] = "1"
+        with self.held(other, WRITER):
+            dropped = self.run_cli(self.home, "set", "hello", "status=dropped", "reason=gone", "into=none", timeout=60)
+        self.assertEqual(dropped.code, 0, dropped.text)
+        self.assertEqual(self.quest("hello")["status"], "dropped")
+        (told,) = [m["text"] for m in self.lead_mail(other, "other")]
+        self.assertIn("demo:hello was dropped (gone): your transport wait on it", told)
+
+    def test_a_start_waits_out_a_move_of_the_campaign_it_tells(self) -> None:
+        """R1's class: a send waits for a move as long as it lasts, past the wait a lock is given up after,
+        so a `start` that saved still tells the other lead."""
+        other = self.overlap()
+        with self.held(other, GATE):
+            starting = subprocess.Popen(
+                [sys.executable, str(CAMPAIGN), "start", "api"],
+                cwd=self.home,
+                env=self.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            self.addCleanup(starting.kill)
+            self.wait_until(lambda: self.quest("api").get("status") == "active", timeout=60)  # saved
+            time.sleep(5)  # the move lasts past $CAMPAIGN_LOCK_WAIT
+            self.assertEqual((starting.poll(), self.told(other)), (None, []))
+        said = starting.communicate(timeout=120)[0]
+        self.assertEqual(starting.returncode, 0, said)
+        self.assertEqual(len(self.told(other)), 1, said)
+
+    def test_a_to_do_look_mails_under_a_writer_and_records_nothing_during_a_move(self) -> None:
+        """R1 (b), D2: the worker's look took no gate before its record, and its message waited on every
+        writer. During a move it ends at once with nothing recorded; under a writer it mails."""
+        self.ok(self.home, "new", "top", "--title", "top", "--risk", "low", "--files", "top.py")
+        tool = campaign_module()
+        ledger = self.records_git(self.home) / "campaign-todo-mail.json"
+
+        def look(now: float) -> bool:
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                return bool(tool.todo.mail_todo(tool.find_campaign(self.home), tool.all_jobs(), now, "w"))
+
+        def mailed() -> list[dict[str, Any]]:
+            return [m for m in self.lead_mail(self.home, "demo") if "todo" in (m.get("settles") or {})]
+
+        with self.held(self.home, GATE):
+            began = time.time()
+            with self.assertRaises(tool.todo.Busy):
+                look(0.0)
+            self.assertLess(time.time() - began, 10, "the look waited on the move")
+        self.assertEqual((ledger.exists(), mailed()), (False, []))
+        with self.held(self.home, WRITER):
+            self.assertTrue(look(1.0))
+        (message,) = mailed()
+        (record,) = json.loads(ledger.read_text()).values()
+        self.assertEqual(
+            (record["token"], "`campaign start top`" in message["text"]), (message["settles"]["todo"], True)
+        )
+
+    def test_a_wait_with_a_peer_outlives_a_writer_and_a_move(self) -> None:
+        """D2, R3: a wait's exchange with its peers went through the send gate and died of a busy one."""
+        self.started("fix", files="app.py")
+        bare = self.root / "far.git"
+        self.git(self.root, "init", "-q", "--bare", str(bare))
+        self.ok(self.home, "config", f"peers=far={bare}")
+        self.env.update(CAMPAIGN_PEER_SECONDS="0", CAMPAIGN_LOCK_WAIT="1")
+        with self.held(self.home, GATE):  # a move, for as long as the wait lasts: it exchanges at no tick
+            waited = self.run_cli(self.home, "wait", "--commits", "--timeout", "3", timeout=60)
+        self.assertEqual((waited.code, "busy" in waited.text), (3, False), waited.text)
+        writer = subprocess.Popen(  # a writer, past the lock wait: the look a wait ends with reads after it
+            [sys.executable, "-c", HOLD, str(self.records_git(self.home) / WRITER), "6"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(writer.kill)
+        assert writer.stdout is not None
+        self.assertEqual(writer.stdout.readline().strip(), "held")
+        waited = self.run_cli(self.home, "wait", "--commits", "--timeout", "3", timeout=60)
+        self.assertEqual((waited.code, "busy" in waited.text), (3, False), waited.text)
+
+    def test_a_lock_waited_for_is_the_file_at_its_path(self) -> None:
+        """D1's class, at the lock: a command waits on a home's lock while a move removes that home and makes
+        it again. The lock it is given is the removed file's: it takes the one at the path instead."""
+        repo = self.repo("made-again", {"a.py": "1\n"})
+        lock = repo / ".git" / WRITER
+        with open(lock, "a") as first:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            waiter = subprocess.Popen(
+                [sys.executable, "-c", WAITER, str(CAMPAIGN.parent), str(repo)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            self.addCleanup(waiter.kill)
+            assert waiter.stdout is not None
+            self.assertEqual(waiter.stdout.readline().strip(), "asked")  # it has the file open, and waits
+            lock.unlink()
+            lock.touch()  # the repository made again at its path
+        for line in waiter.stdout:
+            if line.strip() == "held":
+                break
+        with open(lock, "a") as again, self.assertRaises(BlockingIOError, msg="it holds a file no longer there"):
+            fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        waiter.communicate("\n", timeout=30)
+        self.assertEqual(waiter.returncode, 0)
 
 
 class BornApart(CampaignCase):

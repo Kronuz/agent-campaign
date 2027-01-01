@@ -4,6 +4,7 @@ given; cmux is a stub that lists the lead's surface and records every call."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -80,6 +81,19 @@ class TodoMail(CampaignCase):
         self.assertIn("`campaign start top`", m["text"])
         (woke,) = self.cmux("agent message surface-lead")
         self.assertIn("`campaign start top`", woke[-1])
+
+    def test_a_look_during_a_move_is_left_to_the_next_scan(self) -> None:
+        """Re-review D2: the worker's tick neither waits on `campaign migrate` nor counts the look as failed."""
+        self.new("top")
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # the campaign's records are moving
+            began = time.time()
+            self.look(0)
+            self.assertLess(time.time() - began, 10, "the tick waited on the move")
+            self.assertEqual(self.todo_mail(), [])
+        self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
+        (m,) = self.todo_mail()
+        self.assertIn("`campaign start top`", m["text"])
 
     def test_the_worker_mails_the_lead_with_no_job_queued(self) -> None:
         self.new("top")

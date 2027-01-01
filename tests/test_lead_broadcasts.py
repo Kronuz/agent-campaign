@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import signal
 import subprocess
@@ -68,6 +69,19 @@ class LeadBroadcasts(CampaignCase):
 
     def install(self) -> None:
         self.git(self.skill, "pull", "-q", "--ff-only")
+
+    def test_a_lead_whose_records_are_moving_is_told_by_the_next_command(self) -> None:
+        """Re-review R4: the announcement before every command waits on no `campaign migrate`: the other
+        leads are told now, that one by the next command."""
+        self.ok(self.home, "status")
+        self.land("Teach leads the gate", "Leads: a send waits only on a move")
+        with open(self.records_git(self.others["one"]) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # one's records are moving
+            said = self.ok(self.others["two"], "status", timeout=60)
+            self.assertNotIn("not announced", said.text)
+            self.assertEqual({n: len(m) for n, m in self.all_mail().items()}, {"demo": 0, "one": 0, "two": 1})
+        self.ok(self.others["two"], "status")
+        self.assertEqual({n: len(m) for n, m in self.all_mail().items()}, {"demo": 0, "one": 1, "two": 1})
 
     def test_a_landed_commit_then_its_install_reach_each_other_lead_once(self) -> None:
         self.ok(self.home, "status")  # the first look records a baseline and tells nobody
