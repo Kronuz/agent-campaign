@@ -48,24 +48,26 @@ case "$line" in
   bad) printf '\\377\\n' ;;
   garbled) printf 'CPU Power notify\\n\\tCPU_Speed_Limit \\t= ?\\n' ;;
   empty) ;;
+  slow) sleep 1.5; printf 'CPU Power notify\\n\\tCPU_Speed_Limit \\t= 100\\n' ;;
   none) echo 'Note: No CPU power status has been recorded' ;;
   *) printf 'CPU Power notify\\n\\tCPU_Scheduler_Limit \\t= 100\\n\\tCPU_Speed_Limit \\t= %s\\n' "$line" ;;
 esac
 """
-# quiet's bound on one read, in seconds: far above what a stub takes on a starved host, so only the
-# "hang" stub meets it (the product's own is 2 s); the tests run quiet with it set in place of that
-PMSET_BOUND = 10
-BOUNDED_QUIET = (
-    f"import os, sys; sys.path.insert(0, {str(QUIET.parent)!r}); import quiet; "
-    "quiet.PMSET_TIMEOUT = int(os.environ['QUIET_TEST_PMSET_BOUND']); sys.exit(quiet.main())"
-)
+# QUIET_PMSET_TIMEOUT, the bound on one read in seconds: far above what a stub takes on a starved
+# host (the product's own is 2 s). Only the "hang" read, which meets it on purpose, runs at the smaller.
+HANG_BOUND, READ_BOUND = "10", "30"
 FAILED_READS = {  # each way a read fails, and the cause quiet names
     "fail": "pmset exited 1",
-    "hang": f"pmset took over {PMSET_BOUND} s",
+    "hang": f"pmset took over {HANG_BOUND} s",
     "bad": "pmset printed undecodable output",
     "garbled": "pmset printed a CPU_Speed_Limit that does not parse",
     "empty": "pmset printed nothing",
 }
+
+
+def bound(kind: str) -> str:
+    """The QUIET_PMSET_TIMEOUT for a failed-read case: the small bound for "hang" only."""
+    return HANG_BOUND if kind == "hang" else READ_BOUND
 
 
 def affinity(pid: int) -> list[int]:
@@ -93,7 +95,7 @@ class Quiet(unittest.TestCase):
             QUIET_DISK_MIN_GB="0",
             QUIET_MIN_MEM_GB="0",  # a CI runner has less free memory than the default floor
             QUIET_STARVE_MIN="2",
-            QUIET_TEST_PMSET_BOUND=str(PMSET_BOUND),
+            QUIET_PMSET_TIMEOUT=READ_BOUND,
         )
         # every test reads the CPU speed limit from this stub, never the host's own temperature
         self.therm, self.pmset_calls = self.dir / "therm", self.dir / "pmset-calls"
@@ -110,14 +112,20 @@ class Quiet(unittest.TestCase):
     def limits(self, *lines: str) -> None:
         """What the stub pmset answers from its next call on, one line per call."""
         self.pmset_calls.unlink(missing_ok=True)
-        self.therm.write_text("".join(f"{x}\n" for x in lines))
+        tmp = self.therm.with_name("therm.tmp")
+        tmp.write_text("".join(f"{x}\n" for x in lines))
+        tmp.replace(self.therm)  # a read running now sees the old lines or the new, never none
+
+    def limit_cmd(self, limit: str) -> str:
+        """A shell command that makes the stub answer LIMIT, as limits() does."""
+        return f"echo {limit} > {self.therm}.tmp && mv {self.therm}.tmp {self.therm}"
 
     def calls(self) -> int:
         return len(self.pmset_calls.read_text().splitlines()) if self.pmset_calls.exists() else 0
 
     def quiet(self, *args: str, **env: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
-            [sys.executable, "-c", BOUNDED_QUIET, *args],
+            [sys.executable, str(QUIET), *args],
             env={**self.env, **env},
             stdin=subprocess.DEVNULL,
             text=True,
@@ -132,9 +140,7 @@ class Quiet(unittest.TestCase):
         return self.log.read_text().split() if self.log.exists() else []  # none written yet
 
     def listed(self) -> str:
-        return subprocess.run(
-            [sys.executable, "-c", BOUNDED_QUIET, "list"], env=self.env, text=True, capture_output=True
-        ).stdout
+        return subprocess.run([sys.executable, str(QUIET), "list"], env=self.env, text=True, capture_output=True).stdout
 
     def until(self, test: Callable[[], object], seconds: float = HANG) -> None:
         end = time.time() + seconds
@@ -438,7 +444,7 @@ class Quiet(unittest.TestCase):
 
     def test_a_run_that_meets_a_cpu_speed_limit_is_invalid(self) -> None:
         # the limit is back at 100 when the command ends: only a sample taken during the run sees 55
-        dip = f"echo 55 > {self.therm}; sleep 1.5; echo 100 > {self.therm}"
+        dip = f"{self.limit_cmd('55')}; sleep 1.5; {self.limit_cmd('100')}"
         for level in ("strict", "exclusive"):
             with self.subTest(level):
                 p = self.quiet(level, "M", "10", "measure", "--", "bash", "-c", dip, QUIET_THERMAL_SAMPLE="0.2")
@@ -474,7 +480,7 @@ class Quiet(unittest.TestCase):
 
     def test_the_read_at_exit_counts(self) -> None:
         # the command ends long before the first sample: only the read after it sees 55
-        p = self.quiet("strict", "E", "10", "measure", "--", "bash", "-c", f"echo 55 > {self.therm}")
+        p = self.quiet("strict", "E", "10", "measure", "--", "bash", "-c", self.limit_cmd("55"))
         _, err = p.communicate(timeout=HANG)
         self.assertEqual(p.returncode, 124, err)
         self.assertRegex(err, r"E met CPU speed limit 55% at \d\d:\d\d:\d\d; its result is invalid")
@@ -496,7 +502,7 @@ class Quiet(unittest.TestCase):
 
     def test_a_signal_as_the_command_ends_by_itself_keeps_the_verdict(self) -> None:
         # the run meets 55; a TERM reaches quiet just as its command exits 0 by itself
-        dip = f"echo 55 > {self.therm}; sleep 0.6; kill -TERM $PPID; exit 0"
+        dip = f"{self.limit_cmd('55')}; sleep 0.6; kill -TERM $PPID; exit 0"
         for attempt in range(3):
             with self.subTest(attempt):
                 self.limits("100")
@@ -509,6 +515,7 @@ class Quiet(unittest.TestCase):
     def test_a_failed_read_is_never_a_host_without_a_limit(self) -> None:
         for kind, cause in FAILED_READS.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits(kind)
                 p = self.quiet("strict", "F", "10", "measure", "--", "bash", "-c", "exit 0", QUIET_THERMAL_WAIT="0")
                 _, err = p.communicate(timeout=HANG)
@@ -525,6 +532,7 @@ class Quiet(unittest.TestCase):
     def test_a_failed_read_never_ends_a_wait(self) -> None:
         for kind, cause in FAILED_READS.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits("60", "60", kind, "100")
                 started = self.dir / "started"
                 started.unlink(missing_ok=True)
@@ -541,6 +549,7 @@ class Quiet(unittest.TestCase):
         listing = f"sleep 1; {sys.executable} {QUIET} list > {held}"  # the hold is still there at the end
         for kind, cause in {**FAILED_READS, "none": "pmset stopped printing CPU_Speed_Limit"}.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits("100", kind, "100")
                 held.unlink(missing_ok=True)
                 p = self.quiet(
@@ -556,10 +565,25 @@ class Quiet(unittest.TestCase):
     def test_check_names_a_failed_read_and_keeps_its_exit(self) -> None:
         for kind, cause in FAILED_READS.items():
             with self.subTest(kind):
+                self.env["QUIET_PMSET_TIMEOUT"] = bound(kind)
                 self.limits(kind)
                 p = self.quiet("check", QUIET_DISK_WARN_GB="0")
                 out, err = p.communicate(timeout=HANG)
                 self.assertEqual((p.returncode, out, err), (0, f"cpu: speed limit unread: {cause}\nfree\n", ""))
+
+    def test_quiet_pmset_timeout_sets_the_bound_on_a_read(self) -> None:
+        for secs, said in (("1", "speed limit unread: pmset took over 1 s"), (READ_BOUND, "speed limit 100%")):
+            with self.subTest(secs):
+                self.limits("slow")  # a read takes 1.5 s
+                p = self.quiet("check", QUIET_DISK_WARN_GB="0", QUIET_PMSET_TIMEOUT=secs)
+                out, err = p.communicate(timeout=HANG)
+                self.assertEqual((p.returncode, out.splitlines()[:1]), (0, [f"cpu: {said}"]), err)
+        for bad in ("0", "-1", "nan", "inf", "soon"):
+            with self.subTest(bad):
+                p = self.quiet("check", QUIET_PMSET_TIMEOUT=bad)
+                _, err = p.communicate(timeout=HANG)
+                self.assertEqual(p.returncode, 2, err)
+                self.assertIn(f"QUIET_PMSET_TIMEOUT must be a positive number of seconds, not '{bad}'", err)
 
     def test_a_light_hold_waits_for_memory(self) -> None:
         p = self.quiet("light", "mem", "1", "build", "--", "true", QUIET_MIN_MEM_GB="100000", QUIET_LIGHT_WAIT="0")

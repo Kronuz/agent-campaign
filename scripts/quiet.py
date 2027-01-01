@@ -105,7 +105,8 @@ exclusive.""",
   QUIET_BEHAVIORAL     1: --behavioral (campaign sets it for a behavioral job)
   QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)
   QUIET_THERMAL_WAIT   minutes to wait for the CPU speed limit to read 100 (default 15)
-  QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)""",
+  QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)
+  QUIET_PMSET_TIMEOUT  seconds one pmset read of the CPU speed limit may take (default 2)""",
     ),
     "exclusive": (
         "a measurement alone: wait until the machine is quiet, then run CMD",
@@ -118,7 +119,8 @@ CPU speed limit to read 100 and ends with exit 124 when CMD met a lower one; it 
   QUIET_LOAD_WAIT      minutes to wait for the load to settle (default 10)
   QUIET_MAX_MIN        longest strict or exclusive hold, in minutes (default 30)
   QUIET_THERMAL_WAIT   minutes to wait for the CPU speed limit to read 100 (default 15)
-  QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)""",
+  QUIET_THERMAL_SAMPLE seconds between CPU speed limit samples during the run (default 10)
+  QUIET_PMSET_TIMEOUT  seconds one pmset read of the CPU speed limit may take (default 2)""",
     ),
     "run": (
         "the same at $QUIET_LEVEL (default strict)",
@@ -486,7 +488,16 @@ def locked() -> Iterator[None]:
 # states and what each does to a run: the thermal-gate journal's lifecycle table.
 
 CPU_SYS = Path("/sys/devices/system/cpu")
-PMSET_TIMEOUT = 2  # seconds; a read takes about 25 ms, and the gate's runs under the directory lock
+
+
+def pmset_timeout() -> float:
+    """Seconds one pmset read may take: QUIET_PMSET_TIMEOUT, default 2 (a read takes about 25 ms)."""
+    text = env("QUIET_PMSET_TIMEOUT", "2")
+    with contextlib.suppress(ValueError):
+        if 0 < float(text) < float("inf"):
+            return float(text)
+    print(f"quiet: QUIET_PMSET_TIMEOUT must be a positive number of seconds, not '{text}'", file=sys.stderr)
+    sys.exit(2)
 
 
 class Read(NamedTuple):
@@ -503,13 +514,13 @@ def stamp(t: float) -> str:
     return time.strftime("%H:%M:%S", time.localtime(t))
 
 
-def pmset_read(seen: bool) -> Read:
-    """macOS's CPU_Speed_Limit from `pmset -g therm`. SEEN: this run read one before, so output
-    without it is a failed read, not a host that reports none."""
+def pmset_read(seen: bool, bound: float) -> Read:
+    """macOS's CPU_Speed_Limit from `pmset -g therm`, read within BOUND seconds. SEEN: this run read
+    one before, so output without it is a failed read, not a host that reports none."""
     try:
-        done = subprocess.run(["pmset", "-g", "therm"], capture_output=True, timeout=PMSET_TIMEOUT)
+        done = subprocess.run(["pmset", "-g", "therm"], capture_output=True, timeout=bound)
     except subprocess.TimeoutExpired:
-        return Read(error=f"pmset took over {PMSET_TIMEOUT} s")
+        return Read(error=f"pmset took over {bound:g} s")
     except OSError as e:
         return Read(error=f"pmset did not start: {e.strerror or e}")
     if done.returncode != 0:
@@ -631,6 +642,7 @@ class Thermal:
         self.behavioral = behavioral  # a correctness run: it never waits for the limit, only records it
         self.counts: dict[str, int] = {}
         self.source = "pmset" if shutil.which("pmset") else ""
+        self.bound = pmset_timeout() if self.source else 0.0
         self.unread: dict[str, str] = {}
         if not self.source:
             self.counts, self.unread = throttle_counts()
@@ -649,7 +661,7 @@ class Thermal:
         self.read_at = time.time()
         try:
             if self.source == "pmset":
-                got = pmset_read(self.seen)
+                got = pmset_read(self.seen, self.bound)
                 self.seen = self.seen or got.limit is not None
                 return got
             if self.source == "counters":
