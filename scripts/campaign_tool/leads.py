@@ -19,13 +19,16 @@ from .mail import (
     REANNOUNCE,
     announce,
     campaigns_led_by,
+    deliver,
     inbox,
     lead_gone,
     leads,
     leave_message,
     mailbox,
     notify,
+    put,
     recorded_lead,
+    sending,
 )
 from .state import campaigns, changes, consumed, cross_overlaps, offered, overlap
 
@@ -249,18 +252,20 @@ def tell_peers(c: Campaign, pid: str) -> list[str]:
         if other is None or not items:
             continue
         text = f"{c.name}:{pid} started and " + "; ".join(dict.fromkeys(items))
-        peer = Campaign(Path(other["home"]), name)
-        if any(m["text"] == text for m in inbox(peer, "")):
-            continue
         settles = {"quest": f"{c.name}:{pid}", "ours": sorted(set(ours.get(name, [])))}
-        leave_message(peer, "", text, f"campaign {c.name}", settles=settles)
+        with sending(Path(other["home"]), name) as peer:
+            if any(m["text"] == text for m in inbox(peer, "")):
+                continue
+            sent = put(peer, "", text, f"campaign {c.name}", settles=settles)
+        deliver(peer, *sent, "")
         told.append(name)
     return told
 
 
 def tell_dependents(c: Campaign, pid: str, p: Json, waiting: dict[str, list[str]]) -> None:
     """A drop reaches every quest that waits on it: other campaigns' leads get a message, ours a line.
-    Their dependencies follow the drop when read; the message only says so."""
+    Their dependencies follow the drop when read; the message only says so. A lead holding the notice
+    open is not told again: a rerun of a drop that was refused after it told them sends none."""
     then = (
         f"it folds into {p['into']}, which they now wait on"
         if p["into"] != "none"
@@ -271,5 +276,10 @@ def tell_dependents(c: Campaign, pid: str, p: Json, waiting: dict[str, list[str]
             print(f"{pid} dropped: {', '.join(ids)} wait on it; {then}")
             continue
         text = f"{c.name}:{pid} was dropped ({p.get('reason', '')}): your {', '.join(ids)} wait on it; {then}"
-        leave_message(Campaign(Path(campaigns()[name]["home"]), name), "", text, f"{c.name} lead", origin=c.name)
+        with sending(Path(campaigns()[name]["home"]), name) as peer:
+            if any(m["text"] == text for m in inbox(peer, "")):
+                print(f"{name}'s lead holds this drop's notice open already")
+                continue
+            sent = put(peer, "", text, f"{c.name} lead", origin=c.name)
+        deliver(peer, *sent, "")
         print(f"told {name}'s lead: {', '.join(ids)} wait on {pid}")

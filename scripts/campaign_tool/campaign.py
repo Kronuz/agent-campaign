@@ -69,16 +69,15 @@ from .state import (
 )
 
 
-def find_campaign(cwd: Path) -> Campaign:
+def placed(cwd: Path) -> tuple[Path, str]:
+    """The records home and name of the campaign CWD belongs to, unloaded: a sender names its own campaign
+    to `mail.sending`, which loads it under its gate."""
     home, pinned, _ = locate(cwd)
-    return Campaign(home, os.environ.get("CAMPAIGN") or pinned)
+    return home, select(home, os.environ.get("CAMPAIGN") or pinned)[0]
 
 
-def reached(home: Path, name: str, wait: float | None = None) -> Campaign:
-    """Campaign NAME, found in HOME, loaded where its records are once no `campaign migrate` of them runs
-    (WAIT as in `mail.sending`): what a sender reads before it writes to another campaign's mailbox."""
-    with housed(home, name, send=True, wait=wait) as place:
-        return Campaign(*place)
+def find_campaign(cwd: Path) -> Campaign:
+    return Campaign(*placed(cwd))
 
 
 class Campaign:

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from style import mark, paint, styled
 
-from .campaign import Campaign, find_campaign, writing
+from .campaign import Campaign, find_campaign, placed, writing
 from .core import (
     HEAVY,
     LIGHT_RUN,
@@ -64,7 +64,7 @@ from .jobs import (
     slot_of,
     tag,
 )
-from .mail import announce, inbox, leave_message, mailbox, peers, send_message
+from .mail import deliver, inbox, mailbox, peers, push_outbox, put, queue_message, sending
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, main_checkout, rev, same_repo, toplevel
 from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
@@ -478,42 +478,47 @@ def cmd_message(a: argparse.Namespace) -> int:
         return 0
     if not a.text:
         die("give the message's text")
-    here: Campaign | None = None
+    here: tuple[Path, str] | None = None  # the sender's campaign, loaded only under a gate
     lost = ""
     try:
-        here = find_campaign(Path.cwd())
+        here = placed(Path.cwd())
     except CampaignError as e:
         lost = str(e)
-    if name and name not in campaigns() and here is not None and name in peers(here):
-        uid = send_message(here, name, pid, a.text, a.by)
-        print(f"{uid} for {name}:{pid or ''} queued in {here.name}'s outbox (`campaign wait` there fetches it)")
-        return 0
-    if name and here is not None and name == here.name:
-        c = here
+    if name and name not in campaigns() and here is not None:
+        with sending(*here) as sender:
+            uid = queue_message(sender, name, pid, a.text, a.by) if name in peers(sender) else ""
+        if uid:
+            push_outbox(sender)
+            print(f"{uid} for {name}:{pid or ''} queued in {sender.name}'s outbox (`campaign wait` there fetches it)")
+            return 0
+    if name and here is not None and name == here[1]:
+        target = here
     elif name:
         other = campaigns().get(name)
         if other is None:
             die(
                 f"no campaign {name} on this machine or among the peers (`campaign status --all`, `campaign config peers`)"
             )
-        c = Campaign(Path(other["home"]), name)
+        target = (Path(other["home"]), name)
     elif here is not None:
-        c = here
+        target = here
     else:
         die(f"{lost}; or address the message as NAME:ID or NAME:")
-    if pid:
-        p = c.quest(pid)
-        if p["status"] in ("landed", "dropped"):
-            die(
-                f"{pid} is {p['status']}: a finding about it is a new quest; tell the lead (`campaign message {c.name}: ...`)"
-            )
-    nid = leave_message(c, pid, a.text, a.by, wake=False)
+    with sending(*target) as c:  # where the records are once no move runs: the reply names that place
+        if pid:
+            p = c.quest(pid)
+            if p["status"] in ("landed", "dropped"):
+                die(
+                    f"{pid} is {p['status']}: a finding about it is a new quest; tell the lead (`campaign message {c.name}: ...`)"
+                )
+        path, message = put(c, pid, a.text, a.by)
     then = "its journal answers it by that id, or the lead closes it" if pid else "the lead closes it"
-    print(f"{nid} for {whom}: {then}")
-    message = read_json(mailbox(c, pid) / f"{nid}.json") or {}
-    why = announce(c, mailbox(c, pid) / f"{nid}.json", message, whom, shown=True) if message else "the message is gone"
-    if why and name and name != (here.name if here else ""):
-        print(f"campaign: {nid} waits in {c.name}'s mailbox unannounced ({why}); it is retried", file=sys.stderr)
+    print(f"{message['id']} for {whom}: {then}")
+    why = deliver(c, path, message, pid, shown=True)
+    if why and name and name != (here[1] if here else ""):
+        print(
+            f"campaign: {message['id']} waits in {c.name}'s mailbox unannounced ({why}); it is retried", file=sys.stderr
+        )
     return 0
 
 
