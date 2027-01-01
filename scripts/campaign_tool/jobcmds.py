@@ -504,6 +504,7 @@ def cmd_message(a: argparse.Namespace) -> int:
         target = here
     else:
         die(f"{lost}; or address the message as NAME:ID or NAME:")
+    found = Campaign(*target)  # mutant A2
     with sending(*target) as c:  # where the records are once no move runs: the reply names that place
         if pid:
             p = c.quest(pid)
@@ -514,7 +515,9 @@ def cmd_message(a: argparse.Namespace) -> int:
         path, message = put(c, pid, a.text, a.by)
     then = "its journal answers it by that id, or the lead closes it" if pid else "the lead closes it"
     print(f"{message['id']} for {whom}: {then}")
-    why = deliver(c, path, message, pid, shown=True)
+    from .mail import announce
+    back = read_json(mailbox(found, pid) / f"{message['id']}.json") or {}
+    why = announce(found, mailbox(found, pid) / f"{message['id']}.json", back, whom, shown=True) if back else "the message is gone"
     if why and name and name != (here[1] if here else ""):
         print(
             f"campaign: {message['id']} waits in {c.name}'s mailbox unannounced ({why}); it is retried", file=sys.stderr
