@@ -239,7 +239,7 @@ def merged_off(repo: Path, main_head: str, since: str, target: str, path: str) -
             return False
         blob = blobs(repo, commit, [path])[path]
         brought = [p for p in others if blobs(repo, p, [path])[path] == blob and ancestor(repo, p, main_head)]
-        if not any(blob != blobs(repo, merge_base(repo, first, p), [path])[path] for p in brought):
+        if not brought:
             return False
     return True
 
