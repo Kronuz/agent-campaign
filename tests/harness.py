@@ -383,6 +383,12 @@ class CampaignCase(unittest.TestCase):
     def wt(self, name: str) -> Path:
         return self.root / "app-wt" / "demo" / name
 
+    def code_wt(self, pid: str) -> Path:
+        """Quest PID's code worktree as its state records it (a library quest's is its own repository's),
+        else where the home's would be."""
+        rel = self.quest(pid).get("worktree")
+        return Path(os.path.normpath(self.records / rel)) if rel else self.wt(pid)
+
     # -- the tool
 
     def run_cli(self, cwd: Path, *args: str, timeout: float = 120) -> Result:
@@ -431,7 +437,7 @@ class CampaignCase(unittest.TestCase):
         """Queues the quest's checks at its head and waits for them to pass. With the hold on, the
         contributor first ends its round: State ready for review set at the head."""
         if "CAMPAIGN_EVIDENCE_HOLD" not in self.env:
-            self.round_ended(self.wt(pid), pid)
+            self.round_ended(self.code_wt(pid), pid)
         self.ok(self.home, "verify", pid)
         self.ok(self.home, "wait", "--quest", pid, "--timeout", "90", timeout=120)
 
@@ -467,18 +473,17 @@ class CampaignCase(unittest.TestCase):
         return self.git(wt, "rev-parse", "HEAD")
 
     def round_ended(self, wt: Path, pid: str) -> None:
-        """Commits State `ready for review at <code head>` in the quest's journal unless it says so."""
+        """Commits State `ready for review at <code head>` in the quest's journal unless it says so: the
+        head of WT, its code worktree, written where the journal is (`journal_of`)."""
         rel = f".campaign/demo/journal/{pid}.md"
-        held = self.records_of(wt, rel)  # apart, the quest's journal worktree: the code head is still WT's
-        if not (held / rel).exists():
-            wt = held = self.journal_of(pid).parents[3]  # a library quest's journal: in the home's worktrees
-        if not (held / rel).exists():
+        journal = self.journal_of(pid)
+        if not journal.exists():
             return
         code = self.git(wt, "log", "-1", "--first-parent", "--format=%h", "--", ".", ":(exclude).campaign")
-        text = (held / rel).read_text()
+        text = journal.read_text()
         if f"State: ready for review at {code}\n" not in text:
             text = re.sub(r"^State:.*\n", "", text, flags=re.M)
-            self.commit(wt, {rel: f"State: ready for review at {code}\n{text}"})
+            self.commit(journal.parents[3], {rel: f"State: ready for review at {code}\n{text}"})
 
     def wait_until(self, predicate: Any, timeout: float = 30) -> None:
         end = time.time() + timeout
