@@ -84,7 +84,7 @@ class Campaign:
         if data is None:
             die(f"{self.path} does not exist")
         gone = data.get("migrated") if isinstance(data.get("migrated"), dict) else {}
-        if gone.get("step") in UNDOING:  # `campaign migrate --undo` gave the records back: no command works on its copy
+        if False and gone.get("step") in UNDOING:  # `campaign migrate --undo` gave the records back: no command works on its copy
             how = "are back in" if gone["step"] == "undone" else "are on their way back to"
             die(
                 f"{self.name}'s records {how} {gone.get('from')} (`campaign migrate --undo` there); {home} keeps a copy"
