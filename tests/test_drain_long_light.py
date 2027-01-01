@@ -1,7 +1,7 @@
 """A due drain waits at most until the light work it waits on reaches its deadline (T, where that work is
 killed): before that work's expected end, backfill whose own deadline is past T plus DRAIN_SLACK (600 s) is
 held, since an overrun of its own could lengthen the drain more than the slack allows; backfill whose
-deadline is by then starts, as it did."""
+deadline is by then starts, as it did. T is never a backfill's deadline, so the bound can't chain."""
 
 from __future__ import annotations
 
@@ -109,6 +109,15 @@ class DrainLongLight(unittest.TestCase):
         start = T + SLACK - 120 * 60
         self.assertIn("270101-025727-1e6943", self.tick([gate()], start)[0])
         self.assertNotIn("270101-025727-1e6943", self.tick([gate()], start + 60)[0])
+
+    def test_a_backfills_deadline_does_not_raise_T(self) -> None:
+        """A1 (review F1): a backfill declared 112 minutes starts at 02:56:29 (deadline T + 502 s, by the
+        slack); at 02:57:29 it runs, and the gate (deadline T + 1042 s) is still held: T is the suites'."""
+        bf = record("270101-025600-bbbbbb", "campaign-v3", "light", 112, submitted=AT - 120, cmd="bf")
+        history = (ran("261231-000030-bf", "campaign-v3", "bf", 300.0),)
+        self.assertIn(bf["id"], self.tick([bf], AT - 60, history)[0])
+        bf["state"].update(state="running", claimed=AT - 60, started=AT - 60)
+        self.assertNotIn("270101-025727-1e6943", self.tick([gate()], AT, (*history, bf))[0])
 
     def test_the_held_gate_names_the_drain_it_waits_for(self) -> None:
         """A2: the tick's idle cause names the first due drain, the suite it waits on and its expected end."""
