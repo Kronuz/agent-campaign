@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable, Collection, Generator
 from pathlib import Path
@@ -254,7 +255,6 @@ LOCK = "campaign.lock"  # in a repository's common git directory: one writer of 
 GATE = "campaign-move.lock"  # beside it: `campaign migrate` alone, or the sends to the campaigns there together
 HOLDER = {LOCK: "a command is writing its records or its main", GATE: "`campaign migrate` is moving its records"}
 NOTICE = 5.0  # seconds a command waits for a lock before it says what it waits for
-PAUSE, POLL = 0.005, 0.1  # seconds between asks for a held lock: the first, doubling up to the last
 
 
 @contextlib.contextmanager
@@ -264,39 +264,39 @@ def locked(
     """Holds the lock NAME of REPO's repository (SHARED: with the others that share it), raising `Busy`
     after WAIT seconds (None: it waits). LOCK is its one writer's; GATE is the move's (`state.housed`). A
     command takes its records home's LOCK, then the code repository's, then a GATE. The lock held is the
-    file at its path: when the repository was made again while this waited, it takes the new one's. A free
-    lock is taken at the first ask; a held one is asked again until it is free, and a wait that lasts
-    NOTICE seconds says once, from that loop, what is held (`HOLDER`), never who holds it."""
+    file at its path: when the repository was made again while this waited, it takes the new one's. A
+    wait that lasts NOTICE seconds says once what is held (`HOLDER`), never who holds it."""
     path = Path(common_dir(repo)) / name
     why = HOLDER.get(name, HOLDER[LOCK])
-    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
-    began, pause, told = time.monotonic(), PAUSE, False
+    mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait is None else fcntl.LOCK_NB)
+    deadline = time.time() + (wait or 0)
+    note = threading.Timer(NOTICE, print, (f"campaign: waiting for {repo}: {why}",), {"file": sys.stderr})
+    note.daemon = True
+    note.start()
     with contextlib.ExitStack() as opened:
-        while True:
-            try:
-                fh = opened.enter_context(open(path, "a"))
-            except FileNotFoundError:
-                die(f"{repo} was removed while a command waited for its lock")
+        try:
             while True:
                 try:
-                    fcntl.flock(fh, mode)
+                    fh = opened.enter_context(open(path, "a"))
+                except FileNotFoundError:
+                    die(f"{repo} was removed while a command waited for its lock")
+                while True:
+                    try:
+                        fcntl.flock(fh, mode)
+                        break
+                    except BlockingIOError:
+                        if time.time() > deadline:  # bounded: two landings into each other never deadlock
+                            raise Busy(f"{repo} is busy: {why}; retry") from None
+                        time.sleep(0.2)
+                try:
+                    mine = os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
+                except OSError:
+                    mine = False
+                if mine:
                     break
-                except BlockingIOError:
-                    waited = time.monotonic() - began
-                    if wait is not None and waited >= wait:  # bounded: two landings into each other never deadlock
-                        raise Busy(f"{repo} is busy: {why}; retry") from None
-                    if not told and waited >= NOTICE:
-                        print(f"campaign: waiting for {repo}: {why}", file=sys.stderr)
-                        told = True
-                    time.sleep(pause)
-                    pause = min(2 * pause, POLL)
-            try:
-                mine = os.path.samestat(os.fstat(fh.fileno()), os.stat(path))
-            except OSError:
-                mine = False
-            if mine:
-                break
-            opened.close()
+                opened.close()
+        finally:
+            note.cancel()  # the notice ends with the wait, however it ends
         yield
 
 
