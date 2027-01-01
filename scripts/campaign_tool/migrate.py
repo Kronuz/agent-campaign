@@ -152,7 +152,6 @@ def switch(code: Path, c: Campaign, main: str, mark: Json, switched: bool) -> bo
         register(c.name, c.home)
         c.point()
     move_machine(code, c)
-    move_outbox(code, c.home, c.name)
     flown, live = mark.get("flying", {}), flying(c)
     left: list[str] = [*mark.get("moving", [])]
     for jname in left:  # a quest cleaned up since the copy is never recreated
