@@ -345,8 +345,7 @@ def fetch_peers(c: Campaign) -> list[str]:
         if git_ok(cache, "fetch", "--quiet", "--no-tags", where, f"+{outbox_ref(name)}:refs/campaign/peer/{name}")
     ]
     left: list[str] = []
-    with sending(c) as here:
-        c = here
+    if True:
         imported = mailbox(c, "").parent / "imported.json"
         seen: set[str] = set(((read_json(imported) if imported.exists() else None) or {}).get("uids", []))
         for name in fetched:
