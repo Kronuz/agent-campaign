@@ -3,7 +3,6 @@ records the CPU speed limit it met and keeps its command's exit, and is never a 
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -25,22 +24,12 @@ WAYS: dict[str, tuple[list[str], dict[str, str]]] = {
     "environment": ([], {"QUIET_BEHAVIORAL": "1"}),
 }
 
-# A stub `pmset -g therm` answering the CPU speed limit in the file next to it, with shell builtins
-# only. With STUB_PMSET_SLOW set, its first read after each stub_pmset outlasts quiet's 2 s bound.
+# A stub `pmset -g therm` answering the CPU speed limit in the file next to it, with shell builtins only.
 PMSET = """#!/bin/sh
-d="${0%/pmset}"
-if [ -n "$STUB_PMSET_SLOW" ] && mkdir "$d/slowed" 2>/dev/null; then sleep 3; fi
-read -r limit < "$d/limit"
+read -r limit < "${0%/pmset}/limit"
 printf "CPU Power notify\\n\\tCPU_Speed_Limit \\t= %s\\n" "$limit"
 """
-# The note of reads that outlasted quiet's bound, as a loaded host's can: beside the limit met, or
-# in its place when no read came back.
-UNREAD = r"could not read the CPU speed limit \d+ times? from \d\d:\d\d:\d\d \(pmset took over 2 s\)"
-
-
-def met(limit: int) -> str:
-    """What a run that met LIMIT records, with or without the unread note."""
-    return rf"(?:met CPU speed limit {limit}% at \d\d:\d\d:\d\d(?: and {UNREAD})?|{UNREAD}); "
+READ_BOUND = "30"  # QUIET_PMSET_TIMEOUT: far above what the stub takes on a starved host
 
 
 def write_limit(path: Path, limit: str) -> str:
@@ -54,8 +43,6 @@ def stub_pmset(bin_dir: Path, limit: str) -> None:
     (bin_dir / "limit.tmp").replace(bin_dir / "limit")
     (bin_dir / "pmset").write_text(PMSET)
     (bin_dir / "pmset").chmod(0o755)
-    with contextlib.suppress(FileNotFoundError):
-        (bin_dir / "slowed").rmdir()
 
 
 class QuietBehavioral(unittest.TestCase):
@@ -72,6 +59,7 @@ class QuietBehavioral(unittest.TestCase):
             "QUIET_DISK_MIN_GB": "0",
             "QUIET_MIN_MEM_GB": "0",
             "QUIET_THERMAL_SAMPLE": "0.2",
+            "QUIET_PMSET_TIMEOUT": READ_BOUND,
             "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}",
         }
         self.env.pop("QUIET_HELD", None)
@@ -96,24 +84,24 @@ class QuietBehavioral(unittest.TestCase):
             with self.subTest(how):
                 p = self.quiet("strict", *args, "B", "10", "stress", "--", "sh", "-c", "exit 3", **env)
                 self.assertEqual(p.returncode, 3, p.stderr)
-                self.assertRegex(p.stderr, "B " + met(60) + "a behavioral run keeps its exit 3")
+                self.assertRegex(
+                    p.stderr, r"B met CPU speed limit 60% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 3"
+                )
                 self.assertNotIn("invalid", p.stderr)
         stub_pmset(self.dir / "bin", "100")
         limit = self.dir / "bin" / "limit"
         dip = f"{write_limit(limit, '55')}; sleep 1; {write_limit(limit, '100')}"
         p = self.quiet("strict", "--behavioral", "D", "10", "stress", "--", "sh", "-c", dip)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(p.stderr, "D " + met(55) + "a behavioral run keeps its exit 0")
+        self.assertRegex(p.stderr, r"D met CPU speed limit 55% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 0")
         p = self.quiet("strict", "--behavioral", "F", "10", "stress", "--", "true")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(
-            p.stderr, rf"F (?:met no CPU speed limit below 100|{UNREAD}); a behavioral run keeps its exit 0"
-        )
+        self.assertIn("F met no CPU speed limit below 100; a behavioral run keeps its exit 0", p.stderr)
 
     def test_a1_without_the_flag_the_same_run_still_ends_124(self) -> None:
         p = self.quiet("strict", "M", "10", "measure", "--", "sh", "-c", "exit 3", QUIET_THERMAL_WAIT="0")
         self.assertEqual(p.returncode, 124, p.stderr)
-        self.assertRegex(p.stderr, "M " + met(60) + "its result is invalid")
+        self.assertRegex(p.stderr, r"M met CPU speed limit 60% at \d\d:\d\d:\d\d; its result is invalid")
 
     def test_a3_exclusive_refuses_behavioral(self) -> None:
         for how, (args, env) in WAYS.items():
@@ -135,6 +123,7 @@ class BehavioralJobs(CampaignCase):
         super().setUp()
         stub_pmset(self.root / "bin", "60")  # on PATH already: every job reads this limit
         self.env["QUIET_THERMAL_WAIT"] = "0"
+        self.env["QUIET_PMSET_TIMEOUT"] = READ_BOUND
 
     def test_a2_a_behavioral_job_is_marked_and_never_a_measurement(self) -> None:
         cmd = "python3 app.py"
@@ -145,7 +134,7 @@ class BehavioralJobs(CampaignCase):
         self.assertEqual((state["state"], state["exit"]), ("done", 0), state)
         self.assertIn("a behavioral run, never a measurement", state["note"])
         log = next((self.root / "jobs" / jid).glob("a*/log")).read_text()
-        self.assertRegex(log, met(60) + "a behavioral run keeps its exit 0")
+        self.assertRegex(log, r"met CPU speed limit 60% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 0")
         listed = self.ok(self.home, "job", "list").out
         self.assertRegex(listed, rf"{jid}\s+\S*done\S*\s+behavioral ")
         # the same command as a measurement is another job: never the behavioral run's result
