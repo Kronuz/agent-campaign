@@ -258,11 +258,11 @@ def read_scope(spec: Json) -> ReadScope:
 
 def job_reads(scope: ReadScope) -> Callable[[str], bool]:
     """The files a job of read SCOPE (`read_scope`) reads, as a test of a root-relative path: what its
-    command or its --build names (`names_path`) and what lies under a path either names; without
-    --inputs, what lies under a folder either enters (`entered_folders`) and beside a path it names or
-    a folder it enters (`script_folders`), a write-up there (`reuse.write_up`) only by name; what its
-    --inputs globs match; and the build files. Declared --inputs replace the entered folders and the
-    siblings: they say what the job reads. A strict or exclusive job with --build and no --inputs
+    command or its --build names (`names_path`); without --inputs, what lies under a path either
+    names or a folder either enters (`entered_folders`) and beside a path it names or a folder it
+    enters (`script_folders`), a write-up there (`reuse.write_up`) only by name; what its --inputs
+    globs match; and the build files. Declared --inputs replace what lies under the named and entered
+    folders and the siblings: they say what the job reads (`cp x harness/` reads no harness file). A strict or exclusive job with --build and no --inputs
     reads every path but documentation (`reuse.doc_path`), as any compiled change can move a
     measurement. The one definition: `input_files` lists them, `reuse.job_code` calls none of them
     documentation, and `docs_apart` and `reuse.carried_ancestors` stop at a change to one."""
@@ -277,7 +277,7 @@ def job_reads(scope: ReadScope) -> Callable[[str], bool]:
         above = [path[:i] for i, c in enumerate(path) if c == "/"]  # its folders, below the root
         return (
             any(names_path(t, cwd, path) for t in texts)
-            or not named.isdisjoint([*above, path])
+            or not named.isdisjoint([path] if globs else [*above, path])
             or (not beside.isdisjoint(above) and not _reuse.write_up(path))
             or any(fnmatch.fnmatchcase(path, g) for g in globs)
             or any(fnmatch.fnmatchcase(name, g) for g in BUILD_FILES)

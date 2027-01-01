@@ -213,8 +213,8 @@ def drift(
 ) -> list[str]:
     """Quest paths whose own changes at target differ from what was accepted: a path's blob, or with
     DIFFS its changed lines, so main's lines merged into a quest file keep it. Only the quest's own
-    diff against its merge base with main counts: a path it no longer changes holds main's code (a
-    merge brought main's copy of the change), and documentation no TESTED glob matches never does."""
+    diff against its merge base with main counts: an accepted path it no longer changes counts unless
+    merges took it off (`merged_off`), and documentation no TESTED glob matches never does."""
     base = merge_base(repo, main_head, target)
     now_paths = [x for x in changed(repo, base, target) if not is_meta(x) and not doc_path(x, tested)]
     at_target = blobs(repo, target, now_paths)
@@ -222,7 +222,16 @@ def drift(
     if diffs is not None and out:
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
-    return out
+    rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
+    return out + [x for x in rest if not merged_off(repo, target, x, accepted[x])]
+
+
+def merged_off(repo: Path, target: str, path: str, blob: str) -> bool:
+    """Whether only merges took PATH off the quest's diff at TARGET: the newest commit of TARGET's
+    first-parent line that is no merge and changes PATH left it at the accepted BLOB, so a quest
+    commit that reverts or edits the reviewed change is what the review never saw."""
+    last = git(repo, "log", "--first-parent", "--no-merges", "-1", "--format=%H", target, "--", path)
+    return bool(last) and blobs(repo, last, [path])[path] == blob
 
 
 # the whole verdict is one word: "APPROVE WITH CONDITIONS" is no APPROVE

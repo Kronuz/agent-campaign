@@ -337,15 +337,23 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     ("cd harness && make && cd .. && sh run.sh", "", SRC, "run.sh", True),
     ("cd harness && make && cd .. && sh run.sh", "", SRC, "harness/other.sh", False),
     ("cd .. && sh run.sh", "", SRC, "run.sh", True),
-    # `.` names the folder entered, whole; at the root it names nothing, with --inputs or without
-    ("cd tests && pytest .", "", SRC, "tests/test_a.py", True),
-    ("pytest .", "tests", SRC, "tests/test_a.py", True),
+    # `.` names the folder entered, whole without --inputs (with them, itself); at the root it names nothing
+    ("cd tests && pytest .", "", [], "tests/test_a.py", True),
+    ("pytest .", "tests", [], "tests/test_a.py", True),
+    ("cd tests && pytest .", "", SRC, "tests/test_a.py", False),
+    ("pytest .", "tests", SRC, "tests/test_a.py", False),
     ("ruff check .", "", SRC, "tests/test_a.py", False),
     ("ruff check .", "", [], "tests/test_a.py", False),
-    # a variable or a glob inside a path: the folder before it is named, whole
-    ("cd harness/$SUB && sh run.sh", "", SRC, "harness/x/run.sh", True),
+    # a variable or a glob inside a path: the folder before it is named, whole without --inputs
+    ("cd harness/$SUB && sh run.sh", "", [], "harness/x/run.sh", True),
+    ("cd harness/$SUB && sh run.sh", "", SRC, "harness/x/run.sh", False),
     ("cd harness/$SUB && sh run.sh", "", SRC, "other/run.sh", False),
-    ("sh harness/*/run.sh", "", SRC, "harness/x/run.sh", True),
+    ("sh harness/*/run.sh", "", [], "harness/x/run.sh", True),
+    ("sh harness/*/run.sh", "", SRC, "harness/x/run.sh", False),
+    # a folder a command names counts as itself with --inputs: `cp` into it reads none of its files
+    ("cp $JOB_REF_GATE/harness/gate.sh harness/ && sh harness/gate.sh", "", SRC, "harness/allow.tsv", False),
+    ("cp $JOB_REF_GATE/harness/gate.sh harness/ && sh harness/gate.sh", "", SRC, "harness/gate.sh", True),
+    ("cp $JOB_REF_GATE/harness/gate.sh harness/ && sh harness/gate.sh", "", [], "harness/allow.tsv", True),
     ("cd harness$S && sh run.sh", "", SRC, "harness/run.sh", False),  # in its first part: it names nothing
     ("sh run.sh *.log", "", SRC, "other/a.log", False),
     # a path from outside the folders (a variable, an absolute path, `~`) names each tail of it
@@ -367,7 +375,7 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     ("gcc -Tscripts/link.ld x.c", "", SRC, "scripts/link.ld", True),
     ('cat "docs/my page.md"', "", SRC, "docs/my page.md", True),
     ('cat "$JOB_SRC/docs/my page.md"', "", SRC, "docs/my page.md", True),
-    ('cd "my dir" && sh run.sh', "", SRC, "my dir/run.sh", True),
+    ('cd "my dir" && sh run.sh', "", [], "my dir/run.sh", True),  # named whole: --inputs say what is read
     ("sh -c 'harness/p.sh --bin $HOME/bin/x'", "", SRC, "harness/other.sh", False),  # a quoted script is no name
     ("node --script=website/lib/b.js", "", [], "website/lib/b.js", True),
     # the floor: a path the command's text holds, whole or as written from a folder it may be in, is
@@ -387,7 +395,8 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     ("python3 tests/x.py", "", SRC, "x.py", True),  # a part of a path's text is a path the text holds
     ("cat a/b.txt.gz", "", SRC, "a/b.txt", True),
     # a `cd` that does not start its command may be an argument: its target is named and entered
-    ("echo cd x", "", SRC, "x/a.txt", True),
+    ("echo cd x", "", [], "x/a.txt", True),
+    ("echo cd x", "", SRC, "x/a.txt", False),
     ("echo cd x && sh run.sh", "", SRC, "x/run.sh", True),
     # after a reserved word or a brace a `cd` starts its command
     ("if true; then cd harness; fi; sh run.sh", "", SRC, "harness/run.sh", True),
@@ -396,7 +405,8 @@ FOLDER_READS: list[tuple[str, str, list[str], str, bool]] = [
     ("{ cd harness && sh run.sh; } | tee log", "", SRC, "harness/other.sh", False),
     # `-C` is a tool's cd: named and entered
     ("make -C harness/sub -f ../rules.txt", "", SRC, "harness/rules.txt", True),
-    ("git -C harness status", "", SRC, "harness/other.sh", True),
+    ("git -C harness status", "", [], "harness/other.sh", True),
+    ("git -C harness status", "", SRC, "harness/other.sh", False),
     # a word resolves against a folder entered after it too: a loop or a function runs it there
     ("for d in 1 2; do sh run.sh; cd harness; done", "", SRC, "harness/run.sh", True),
     # --cwd is a folder entered
