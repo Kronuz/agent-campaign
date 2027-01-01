@@ -25,19 +25,24 @@ up) so leaves other jobs' runners alive at its end. A suite's private store (its
 | Runner dies (stale heartbeat) | `reap` | its session when its leader is gone or still the runner; mark always |
 | Runner stalls (`stalled`) | `reap`, which kills the runner too | the same |
 
-A traced job (Linux: `strace -f` records its reads) has one more follower of its processes: the
-tracer follows every process the command starts, whatever its session or mark, the store's worker
-and other jobs' runners included, and it ends only when they all have. Being traced is no ownership.
-The traced shell writes `ended` (its pid, its tracer's, the command's exit) when the command ends;
-`attend` then kills a tracer still running (`idle_tracer`, seen on two beats in a row), which
-detaches its tracees and leaves them running, and `sweep` stops the job's own as on any platform.
-The job's exit is the command's, read from `ended` by the shell that runs the tracer (`TRACED`).
-Neither that shell nor the traced script's (`traced_script`) writes its notice of a process dead by
-a signal into the log (`unnoticed`), so a traced crash, of the script's shell or of a child it
-runs, gives the note an untraced one does ("the test crashed: SIGSEGV"): `crash` reads the exit,
--N or 128+N alike, not the raw exit. A
-trace cut this way is incomplete (`strace_paths`: "the trace ends before every process exits"), so
-the job keeps whole-tree identity.
+A traced job (Linux: strace records its reads) runs `strace -DD ... -o FILE -- <the untraced
+argv>`: strace's own process becomes the command, so the command is the runner's child, traced or
+not, and ends, exits and writes its log as an untraced one does. The tracer is a grandchild in its
+own process group (`-DD`), in the runner's session and carrying the job's mark. It follows every
+process the command starts, whatever its session or mark, the store's worker and other jobs'
+runners included; being traced is no ownership. Cancel and deadline signal the command's group,
+which the tracer is not in. A command that leaves nothing behind ends its tracer with it: the
+tracer is gone when the runner's wait returns. Otherwise `sweep` finds the tracer as one of the
+job's own: its SIGTERM ends the job's leftovers, and a tracer with nothing left to follow then ends
+by itself; one still following a process that is not the job's (no mark, another session) ignores
+SIGTERM and is SIGKILLed in the second round, which detaches its tracees and leaves them running.
+The runner reads the trace after `sweep` (`record_reads`). A process the trace shows killed (`+++
+killed by`) has ended and its reads are whole, a leftover `sweep` ended included, unless it is the
+command itself. A trace in which the command is killed, or a process never ends, is incomplete
+(`strace_paths`: "the trace ends before every process exits"), so a job killed, or one that leaves a
+process behind that is not its own, keeps whole-tree identity. `tracer()` uses a strace only when its
+probe exits 0 and writes a trace; the second test is defence, since a refused attach that exits 0
+was never observed.
 
 `marked` reads only this user's processes: `/proc/PID/environ` on Linux, and on macOS each
 process's KERN_PROCARGS2 block in-process (`darwin_environ`: libproc lists the pids, sysctl copies

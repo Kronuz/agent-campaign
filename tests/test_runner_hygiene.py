@@ -24,6 +24,7 @@ from typing import Any
 from unittest import mock
 
 from harness import CAMPAIGN, CampaignCase, alive, campaign_module
+from test_traced_parity import STANDIN
 
 # forks twice and leaves the session, so neither its group nor its session is the job's; then it
 # names itself in $JOB_OUT/daemon and sleeps
@@ -112,57 +113,49 @@ class Daemons(CampaignCase):
         self.ok(self.home, "job", "cancel", b)
 
     def test_a1_a_tracer_following_what_its_command_left_is_stopped_and_the_job_keeps_its_exit(self) -> None:
-        """Linux CI at 9d3ffea: strace follows every process a job's command starts, the store's worker
-        and another job's runner included, and waits for them all. The runner kills the tracer once the
-        command ended, never its tracees: the job ends with its command's exit, and `sweep` stops what
-        is its own (here the stand-in tracer's sleep, in its session)."""
-        fake = self.root / "bin" / "fake-strace"
-        fake.parent.mkdir(exist_ok=True)
-        left = self.root / "left"
-        fake.write_text(
-            '#!/bin/sh\nwhile [ "$1" != "--" ]; do [ "$1" = "-o" ] && out=$2; shift; done\nshift\n"$@"\n'
-            '[ "$out" = /dev/null ] && exit\n'  # the tool's probe of its tracer
-            f"sleep 300 &\necho $! > {shlex.quote(str(left))}\nwait\n"
-        )
-        fake.chmod(0o755)
-        self.env["CAMPAIGN_STRACE"] = str(fake)
+        """Linux CI at 9d3ffea: strace follows every process a job's command starts and waits for them
+        all. The tracer runs beside the command (`-DD`), so the job ends with its command's exit when
+        the command ends, and `sweep` stops what is its own (here a sleep the tracer follows), and with
+        it the tracer."""
+        standin = self.root / "bin" / "standin-strace"
+        standin.write_text(STANDIN)
+        standin.chmod(0o755)
+        left, tracer = self.root / "left", self.root / "tracer"
+        self.env.update(CAMPAIGN_STRACE=str(standin), STANDIN_FOLLOW=str(left), STANDIN_PID=str(tracer))
         began = time.time()
-        r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "1", "--", "exit 7", timeout=180)
+        cmd = f"sleep 300 & echo $! > {shlex.quote(str(left))}; exit 7"
+        r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "1", "--", cmd, timeout=180)
         s = self.job(r.out.split()[0])
         self.assertEqual((s.get("state"), s.get("exit")), ("failed", 7), s)
         self.assertLess(time.time() - began, 60, "it waited for its tracer")
         self.gone(int(left.read_text()))
+        self.gone(int(tracer.read_text()))
 
     def test_a1_a_traced_crash_gives_the_note_an_untraced_one_does(self) -> None:
         """Linux CI at 0a10c0c: strace dies by the signal that killed its tracee, and the shell that ran
         it wrote its own "Segmentation fault" line, so a fails-without's note named that line, not the
         crash; so did the traced script's shell for a child that crashed (a test binary). Under a stand-in
-        tracer that dies the same way, each crash gives the untraced job's note."""
-        fake = self.root / "bin" / "fake-strace"
-        fake.parent.mkdir(exist_ok=True)
-        fake.write_text(
-            f"#!{sys.executable}\nimport os, signal, subprocess, sys\n"
-            "code = subprocess.run(sys.argv[sys.argv.index('--') + 1 :], check=False).returncode\n"
-            "if code < 0:\n    signal.signal(-code, signal.SIG_DFL)\n    os.kill(os.getpid(), -code)\n"
-            "sys.exit(code)\n"
-        )
+        tracer beside the command (`-DD`), each crash gives the untraced job's note and exit."""
+        fake = self.root / "bin" / "standin-strace"
+        fake.write_text(STANDIN)
         fake.chmod(0o755)
         tool = campaign_module()
         for cmd in ("kill -SEGV $$", "sh -c 'kill -SEGV $$'", "cd . && sh -c 'kill -SEGV $$'"):
-            notes = {}
+            notes: dict[bool, str] = {}
+            codes: dict[bool, Any] = {}
             for strace in (str(fake), ""):
                 with self.subTest(cmd=cmd, traced=bool(strace)):
                     self.env["CAMPAIGN_STRACE"] = strace
                     r = self.run_cli(self.home, "job", "submit", "--sync", "--minutes", "1", "--", cmd, timeout=180)
                     jid = r.out.split()[0]
-                    code = self.job(jid).get("exit")
+                    code = codes[bool(strace)] = self.job(jid).get("exit")
                     notes[bool(strace)] = tool.fails_without_shown(code, self.root / "jobs" / jid / "a1" / "log")
             # bash before 5.1 forks for a compound's last command and writes its own notice, traced or not;
-            # that notice's line and pid are the named limit (traced-parity), so the two compare without them
-            said = {k: re.sub(r"line \d+: +\d+ ", "", v) for k, v in notes.items()}
-            self.assertEqual(said[True], said[False], cmd)
+            # the two notices differ only in the crashed process's pid
+            said = {k: re.sub(r"(line \d+: +)\d+ ", r"\1PID ", v) for k, v in notes.items()}
+            self.assertEqual((said[True], codes[True]), (said[False], codes[False]), cmd)
             shown = (
-                r"^(the test crashed: SIGSEGV|bash: Segmentation fault\b.*)$"
+                r"^(the test crashed: SIGSEGV|bash: (line \d+: PID )?Segmentation fault\b.*)$"
                 if "&&" in cmd
                 else r"^the test crashed: SIGSEGV$"
             )

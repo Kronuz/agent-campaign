@@ -15,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -614,20 +615,25 @@ def replaces(old: Json, new: Json) -> bool:
     )
 
 
-STRACE_ARGS = ("-f", "-q", "-y", "-s", "65535", "-e", "trace=%file,%process,fchdir")
+# -DD: the tracer runs beside the command, which stays the runner's child (docs/v3/runner-hygiene.md)
+STRACE_ARGS = ("-DD", "-f", "-q", "-y", "-s", "65535", "-e", "trace=%file,%process,fchdir")
 FORKS = ("clone(", "clone3(", "fork(", "vfork(")
 _tracers: dict[str, bool] = {}
 
 
 def tracer() -> str:
     """The strace that records a job's reads: $CAMPAIGN_STRACE ("" turns it off), else strace on
-    Linux, if it runs here (a container may forbid ptrace)."""
+    Linux, if it runs here and writes a trace (a container may forbid ptrace). The non-empty trace is
+    defence: a refused attach that still exits 0 was never observed."""
     found = os.environ.get("CAMPAIGN_STRACE")
     if found is None:
         found = (shutil.which("strace") or "") if sys.platform.startswith("linux") else ""
     if found and found not in _tracers:
-        probe = [found, *STRACE_ARGS, "-o", os.devnull, "--", "true"]
-        _tracers[found] = subprocess.run(probe, capture_output=True, check=False).returncode == 0
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "probe"
+            probe = [found, *STRACE_ARGS, "-o", str(log), "--", "true"]
+            ran = subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            _tracers[found] = ran.returncode == 0 and log.exists() and log.stat().st_size > 0
     return found if found and _tracers[found] else ""
 
 
@@ -655,8 +661,8 @@ def strace_paths(log: Path, cwd: str) -> tuple[list[str], str]:
             early.update([pid] if pid != top else [])
         running.add(pid)
         if rest.startswith("+++"):
-            if rest.startswith("+++ exited with"):
-                running.discard(pid)
+            if rest.startswith("+++ exited with") or (rest.startswith("+++ killed by") and pid != top):
+                running.discard(pid)  # a killed child has ended; a killed root is a killed job
             cwds.pop(pid, None)  # a reused pid is a new process
             pending.pop(pid, None)
             continue
