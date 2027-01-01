@@ -928,8 +928,9 @@ def plan(
     backfill = bool(overdue) and (bool(lights) or bool(outside))
     queued = queue_order(queued, aged, holds, first, expect if backfill else None)
     # before E the drain waits at most until the work it waits on reaches its deadline (T, where it is killed;
-    # never backfill's, so the bound can't chain): where a strict hold gets no cores of its own, backfill whose
-    # own deadline is past T plus DRAIN_SLACK could lengthen it more than the slack, overrunning
+    # never backfill's, so the bound can't chain). Where a strict drain gets no cores of its own, backfill whose
+    # deadline is past T plus DRAIN_SLACK is held; where cores split it is not, so an exclusive drain there
+    # can still be lengthened
     holding_on = [*waited_on, *(r for r in running if r["spec"].get("level") == "strict")]
     deadlines = [*map(killed, holding_on), *(float(h["until"]) for h in outside)]
     unsplit = any(

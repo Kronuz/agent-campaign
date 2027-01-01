@@ -2,7 +2,8 @@
 killed): before that work's expected end, backfill whose own deadline is past T plus DRAIN_SLACK (600 s) is
 held, since an overrun of its own could lengthen the drain more than the slack allows; backfill whose
 deadline is by then starts, as it did. T is never a backfill's deadline, so the bound can't chain. The bound
-holds where a strict hold gets no cores of its own (macOS); where cores split, backfill can't lengthen it."""
+holds where a strict drain gets no cores of its own (macOS, where every drain, strict or exclusive, is in it);
+where cores split it does not, so an exclusive drain there can still be lengthened."""
 
 from __future__ import annotations
 
@@ -121,8 +122,8 @@ class DrainLongLight(unittest.TestCase):
         self.assertNotIn("270101-025727-1e6943", self.tick([gate()], AT, (*history, bf))[0])
 
     def test_a_core_splitting_host_admits_the_gate(self) -> None:
-        """A1: the same 02:57 shape where strict holds get cores of their own (the drains exclusive, so they
-        still wait on the suites): the gate, expected to end by E, starts as backfill; the drains wait."""
+        """A1: the same 02:57 shape where strict holds get cores of their own: the bound is off, so the gate,
+        expected to end by E, starts as backfill beside the exclusive drains, which it can still lengthen."""
         drains = [{**d, "spec": {**d["spec"], "level": "exclusive"}} for d in DRAINS]
         with mock.patch.object(quiet, "splits_cores", lambda environ=None: True):
             jobs = [*HISTORY, *SUITES, *drains, gate()]
