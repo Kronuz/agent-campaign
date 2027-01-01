@@ -126,7 +126,7 @@ def migrate(code: Path, home: Path, name: str, dry: bool, held: contextlib.ExitS
             return 0
     elif tracked or left:  # M2: work is left, and the checkouts may have changed since
         state = read_json(home / meta / "state.json") or {}
-        refused = [*unready(code, main, meta, removing=True), *journal_dirt(code, state, meta, left, main)]
+        refused = [*journal_dirt(code, state, meta, left, main)]
         if refused:
             die(f"{name} cannot move:\n  " + "\n  ".join(refused))
         if dry:
