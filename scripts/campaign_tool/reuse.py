@@ -165,7 +165,7 @@ def tested_docs(spec: Json) -> list[str]:
 def quest_globs(spec: Json) -> list[str]:
     """The file set of the quest that submitted SPEC, from its campaign's state; none for another job."""
     folder, quest = spec.get("campaign"), spec.get("quest")
-    state = read_json_shared(campaign_dir(folder) / "state.json") if folder and quest else None
+    state = read_json_shared(Path(folder) / "state.json") if folder and quest else None
     q = state.get("quests", {}).get(quest, {}) if isinstance(state, dict) else {}
     return list(q.get("files", []))
 
