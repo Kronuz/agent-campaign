@@ -933,7 +933,7 @@ def plan(
     holding_on = [*waited_on, *(r for r in running if r["spec"].get("level") == "strict")]
     deadlines = [*map(killed, holding_on), *(float(h["until"]) for h in outside)]
     unsplit = any(
-        not quiet.splits_cores(ChainMap(d["spec"].get("env") or {}, os.environ))
+        quiet.splits_cores(ChainMap(d["spec"].get("env") or {}, os.environ))
         for d in ready_drains
         if d["id"] in overdue
     )
