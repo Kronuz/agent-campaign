@@ -213,7 +213,8 @@ def drift(
 ) -> list[str]:
     """Quest paths whose own changes at target differ from what was accepted: a path's blob, or with
     DIFFS its changed lines, so main's lines merged into a quest file keep it. Only the quest's own
-    changes count, and documentation no TESTED glob matches never does."""
+    diff against its merge base with main counts: a path it no longer changes holds main's code (a
+    merge brought main's copy of the change), and documentation no TESTED glob matches never does."""
     base = merge_base(repo, main_head, target)
     now_paths = [x for x in changed(repo, base, target) if not is_meta(x) and not doc_path(x, tested)]
     at_target = blobs(repo, target, now_paths)
@@ -221,9 +222,7 @@ def drift(
     if diffs is not None and out:
         own = own_diffs(repo, main_head, target)
         out = [x for x in out if diffs.get(x) is None or diffs[x] != own.get(x)]
-    rest = [x for x in accepted if x not in at_target and not doc_path(x, tested)]
-    at_main = blobs(repo, main_head, rest)
-    return out + [x for x in rest if at_main[x] != accepted[x]]
+    return out
 
 
 # the whole verdict is one word: "APPROVE WITH CONDITIONS" is no APPROVE
