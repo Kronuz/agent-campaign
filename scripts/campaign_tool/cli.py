@@ -175,7 +175,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--after", metavar="IDS", help="quests that must land before it lands (NAME:ID for another campaign's)"
     )
-    p.add_argument("--files", action=Files, metavar="GLOBS", help="the files it may change (repeatable)")
+    p.add_argument("--files", metavar="GLOBS", help="the files it may change (repeatable)")
     p.add_argument("--provides", metavar="CONTRACTS", help="APIs, formats or protocols it defines or changes")
     p.add_argument("--consumes", metavar="CONTRACTS", help="APIs, formats or protocols it builds against")
     p.add_argument("--lenses", metavar="LENSES", help="the reviews it needs (default: by risk)")
@@ -260,7 +260,7 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("id", metavar="ID", help="the quest")
     p.add_argument("--task", metavar="TASK", help="a parallel writer inside the quest, branched from it")
-    p.add_argument("--files", action=Files, metavar="GLOBS", help="the task's files (default: the quest's; repeatable)")
+    p.add_argument("--files", metavar="GLOBS", help="the task's files (default: the quest's; repeatable)")
     p.add_argument("--force", metavar="REASON", help="start before its needs landed, or over an overlapping file set")
     p.add_argument(
         "--off-release",
