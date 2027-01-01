@@ -962,7 +962,7 @@ def plan(
         """Whether view J, started now, would end past what `ends_by` allows (a full batch's yield: past
         YIELD_SECONDS more), or reach its deadline past `killed_by`: a drain goes ahead of it."""
         by = max(ends_by(j), max(now, free_at) + YIELD_SECONDS) if full else ends_by(j)
-        return now + expect(j) > by or now + declared_seconds(j["spec"]) > killed_by
+        return now + expect(j) > by
 
     # light work that could start before a drain's due: none, and it is a lull (the docstring's rule)
     before_due = any(waits_for_host(j) and not past_due(j) and j.get("job", j)["id"] not in after_drain for j in queued)
