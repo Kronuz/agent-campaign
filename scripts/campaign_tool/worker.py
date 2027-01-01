@@ -930,7 +930,7 @@ def plan(
     # before E the drain waits at most until the work it waits on reaches its deadline (T, where it is killed;
     # never backfill's, so the bound can't chain): backfill whose own deadline is past T plus DRAIN_SLACK
     # could lengthen it more than the slack, overrunning
-    holding_on = [*waited_on, *(r for r in running if r["spec"].get("level") == "strict")]
+    holding_on = [*lights, *(r for r in running if r["spec"].get("level") == "strict")]
     deadlines = [*map(killed, holding_on), *(float(h["until"]) for h in outside)]
     killed_by = max(deadlines) + drain_slack if waited_on and over < 0 else math.inf
 
