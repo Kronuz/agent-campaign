@@ -483,8 +483,6 @@ def undo(code: Path, home: Path, name: str) -> int:
     state = read_json(home / meta / "state.json") or {}
     for jname, f in flown.items():  # what putting a journal back would discard
         there, wt = worktree_path(home, name, jname), (code / record(state, jname)["worktree"]).resolve()
-        if there.exists() and git(there, "status", "--porcelain", "--", meta):
-            refused.append(f"{jname}'s journal has uncommitted changes in {there}")
         if f["same"] and wt.exists() and git(wt, "status", "--porcelain", "--", meta):
             refused.append(f"{jname}'s records have uncommitted changes in {wt}")
     if refused:
