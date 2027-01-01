@@ -173,3 +173,36 @@ class MessageIds(CampaignCase):
             given = [tool.mail.fresh_id(tool.campaign.Campaign(self.records, "demo"), pid) for pid in ("", "", "x", "")]
         self.assertEqual(given, ["msg-1", "msg-2", "msg-1", "msg-3"])
         self.assertEqual(self.mail(), {})
+
+    def test_the_close_command_refuses_an_id_held_twice(self) -> None:
+        """A3 at the command: `campaign message --close` of an id a closed message holds too closes nothing,
+        names both, and names the open one's new id, which then closes."""
+        state = self.state()
+        state["messages"] = [closed("msg-1", "08", "campaign-v3: lead", "imported")]
+        self.write_state(state)
+        self.leave("msg-1", "34", "campaign")
+        r = self.fails(self.home, "message", ":", "--close", "msg-1", "--reason", "noted")
+        for part in (
+            "msg-1 names 2 messages for the lead",
+            f"{T}08 by campaign-v3: lead: imported",
+            f"{T}34 by campaign",
+            "nothing closed: the open one is now msg-2",
+        ):
+            self.assertIn(part, r.text)
+        self.assertEqual([m["id"] for m in self.state()["messages"]], ["msg-1"])
+        self.assertEqual(list(self.mail()), ["msg-2"])
+        self.ok(self.home, "message", ":", "--close", "msg-2", "--reason", "noted")
+        self.assertEqual(
+            [(m["id"], m.get("was")) for m in self.state()["messages"]], [("msg-1", None), ("msg-2", "msg-1")]
+        )
+        self.assertEqual(self.mail(), {})
+        self.fails(
+            self.home,
+            "message",
+            ":",
+            "--close",
+            "msg-3",
+            "--reason",
+            "noted",
+            match="the lead has no open message msg-3",
+        )
