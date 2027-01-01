@@ -438,8 +438,6 @@ def move_journal(code: Path, c: Campaign, jname: str, f: Json, live: bool) -> No
     if old and old.exists():
         git(code, "worktree", "remove", str(old))  # git refuses one with uncommitted changes
     if has_ref(code, f"refs/heads/{f['branch']}"):
-        if live:
-            carry(code, f"refs/heads/{f['branch']}", c.home, c.name, jname)
         git(code, "update-ref", f"{SAVED}{f['branch']}", f"refs/heads/{f['branch']}")
         git(code, "branch", "-q", "-D", f["branch"])
 
