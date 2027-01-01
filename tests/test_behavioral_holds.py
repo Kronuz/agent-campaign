@@ -96,24 +96,24 @@ class QuietBehavioral(unittest.TestCase):
             with self.subTest(how):
                 p = self.quiet("strict", *args, "B", "10", "stress", "--", "sh", "-c", "exit 3", **env)
                 self.assertEqual(p.returncode, 3, p.stderr)
-                self.assertRegex(p.stderr, "B " + met(60) + "a behavioral run keeps its exit 3")
+                self.assertRegex(
+                    p.stderr, r"B met CPU speed limit 60% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 3"
+                )
                 self.assertNotIn("invalid", p.stderr)
         stub_pmset(self.dir / "bin", "100")
         limit = self.dir / "bin" / "limit"
         dip = f"{write_limit(limit, '55')}; sleep 1; {write_limit(limit, '100')}"
         p = self.quiet("strict", "--behavioral", "D", "10", "stress", "--", "sh", "-c", dip)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(p.stderr, "D " + met(55) + "a behavioral run keeps its exit 0")
+        self.assertRegex(p.stderr, r"D met CPU speed limit 55% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 0")
         p = self.quiet("strict", "--behavioral", "F", "10", "stress", "--", "true")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(
-            p.stderr, rf"F (?:met no CPU speed limit below 100|{UNREAD}); a behavioral run keeps its exit 0"
-        )
+        self.assertIn("F met no CPU speed limit below 100; a behavioral run keeps its exit 0", p.stderr)
 
     def test_a1_without_the_flag_the_same_run_still_ends_124(self) -> None:
         p = self.quiet("strict", "M", "10", "measure", "--", "sh", "-c", "exit 3", QUIET_THERMAL_WAIT="0")
         self.assertEqual(p.returncode, 124, p.stderr)
-        self.assertRegex(p.stderr, "M " + met(60) + "its result is invalid")
+        self.assertRegex(p.stderr, r"M met CPU speed limit 60% at \d\d:\d\d:\d\d; its result is invalid")
 
     def test_a3_exclusive_refuses_behavioral(self) -> None:
         for how, (args, env) in WAYS.items():
@@ -145,7 +145,7 @@ class BehavioralJobs(CampaignCase):
         self.assertEqual((state["state"], state["exit"]), ("done", 0), state)
         self.assertIn("a behavioral run, never a measurement", state["note"])
         log = next((self.root / "jobs" / jid).glob("a*/log")).read_text()
-        self.assertRegex(log, met(60) + "a behavioral run keeps its exit 0")
+        self.assertRegex(log, r"met CPU speed limit 60% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 0")
         listed = self.ok(self.home, "job", "list").out
         self.assertRegex(listed, rf"{jid}\s+\S*done\S*\s+behavioral ")
         # the same command as a measurement is another job: never the behavioral run's result
