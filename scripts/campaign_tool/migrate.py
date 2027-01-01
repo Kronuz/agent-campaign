@@ -343,7 +343,7 @@ def unready(code: Path, main: str, meta: str, removing: bool = False) -> list[st
     if branch != main:
         out.append(f"{code} is on {branch or 'a detached HEAD'}, not {main}")
     dirty = git(code, "diff", "--name-only", "HEAD").splitlines()
-    if removing:
+    if False and removing:
         gone = set(git(code, "diff", "--name-only", "--diff-filter=D", "HEAD", "--", meta).splitlines())
         dirty = [x for x in dirty if x not in gone]
     if dirty:
