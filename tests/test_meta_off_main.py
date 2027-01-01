@@ -8,11 +8,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from harness import CampaignCase, campaign_module
+from harness import CAMPAIGN, CampaignCase, campaign_module
 
 META = ".campaign/demo"
 MAIL = "campaign-mail/demo"  # in a home's `.git`: its messages and peer-import ledger
@@ -49,11 +50,18 @@ class Migrate(CampaignCase):
         old_main, commits = self.git(self.home, "rev-parse", "main"), self.git(self.home, "rev-list", "--count", "main")
         out = self.ok(self.home, "migrate").out
         self.assertIn("demo: migrated at", out)
-        moved = f"Test {self.git(self.records, 'log', '-1', '--format=%at')} campaign: demo's records move here from app at {old_main[:12]}"
-        self.assertEqual(self.log(self.records), sorted([*before, moved]))
+        moved = self.git(self.records, "log", "-2", "--format=%an %at %s", "main").splitlines()
+        self.assertEqual(
+            [x.split(" ", 2)[2] for x in moved],  # the switch, over the copy's marker
+            [
+                "campaign: demo's records are written here from now on",
+                f"campaign: demo's records move here from app at {old_main[:12]}",
+            ],
+        )
+        self.assertEqual(self.log(self.records), sorted([*before, *moved]))
         for f in files:
-            self.assertEqual(len(self.log(self.records, f)), counts[f] + (f == f"{META}/state.json"), f)
-        self.assertEqual(self.git(self.records, "rev-parse", f"main~1:{META}"), records_tree)
+            self.assertEqual(len(self.log(self.records, f)), counts[f] + 2 * (f == f"{META}/state.json"), f)
+        self.assertEqual(self.git(self.records, "rev-parse", f"main~2:{META}"), records_tree)
         self.assertEqual(self.git(self.home, "rev-list", "--count", "main"), str(int(commits) + 1))
         self.assertEqual(self.git(self.home, "rev-parse", "main~1"), old_main)
         touched = self.git(self.home, "diff", "--name-only", "main~1", "main").splitlines()
@@ -88,18 +96,18 @@ class Migrate(CampaignCase):
         self.history()
         self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
         self.ok(self.home, "migrate")
-        self.assertEqual(self.registered(), str(self.home))  # M1: copied, not switched
+        self.assertEqual((self.marker()["step"], self.registered()), ("copied", str(self.home)))  # M1
         self.assertIn("would point demo at", self.ok(self.home, "migrate", "--dry-run").out)
         self.ok(self.home, "config", "ci_later=weekly")  # a record written between the copy and the rerun
         self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
         self.ok(self.home, "migrate")
-        self.assertEqual(self.registered(), str(self.records))  # M2: switched, main still tracks the records
-        self.assertTrue((self.home / META / "state.json").exists())
+        self.assertEqual((self.marker()["step"], self.registered()), ("switched", str(self.records)))  # M2
+        self.assertTrue((self.home / META / "state.json").exists())  # main still tracks the records
         self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
         del self.env["CAMPAIGN_MIGRATE_STOP"]
         self.ok(self.home, "migrate")
         self.assertEqual(
-            self.git(self.records, "rev-parse", f"main~1:{META}"), self.git(self.home, "rev-parse", f"main~1:{META}")
+            self.git(self.records, "rev-parse", f"main~2:{META}"), self.git(self.home, "rev-parse", f"main~1:{META}")
         )
         self.assertFalse((self.home / META).exists())
 
@@ -405,6 +413,254 @@ class Migrate(CampaignCase):
                 shutil.rmtree(self.records)
                 self.git(self.home, "worktree", "prune")
 
+    # -- round 3: the marker is the progress record; writers and the switch; undo's resume; crash windows
+
+    def pointer(self, wt: Path) -> list[str]:
+        """The records home and campaign a worktree's own git directory names."""
+        return (Path(self.git(wt, "rev-parse", "--absolute-git-dir")) / "campaign-home").read_text().split()
+
+    def git_at(self) -> str:
+        """A PATH whose `git` first runs $GIT_AT_DO when an argument is $GIT_AT: one command placed at a step
+        of another, as a slow disk or a second agent places it."""
+        folder = self.root / "git-at"
+        folder.mkdir()
+        real = shutil.which("git", path=self.env["PATH"])
+        wrapper = f'#!/bin/sh\nfor a in "$@"; do [ "$a" = "$GIT_AT" ] && sh -c "$GIT_AT_DO"; done\nexec {real} "$@"\n'
+        (folder / "git").write_text(wrapper)
+        (folder / "git").chmod(0o755)
+        return f"{folder}{os.pathsep}{self.env['PATH']}"
+
+    def test_an_undo_that_died_continues_and_keeps_the_records_home(self) -> None:
+        """Finding 1: undo's progress is the marker's, so its rerun goes on; it never takes the home for a copy."""
+        for pid in ("fix", "more"):
+            wt = self.started(pid, files=f"{pid}.py")
+            self.commit(wt, {f"{META}/journal/{pid}.md": "State: working\n"}, f"{pid} journal")
+        self.ok(self.home, "migrate")
+        jwt = self.root / "app-campaign-wt" / "demo"
+        for pid in ("fix", "more"):
+            self.commit(jwt / pid, {f"{META}/journal/{pid}.md": f"State: {pid} in HOME\n"}, "journal in HOME")
+        self.ok(self.records, "message", "demo:", "after the move", "--from", "owner")
+        lock = Path(self.git(self.wt("fix"), "rev-parse", "--absolute-git-dir")) / "index.lock"
+        lock.touch()  # its contributor's git holds the first quest's index
+        self.fails(self.home, "migrate", "--undo", match="index.lock")
+        self.assertEqual((self.marker()["step"], self.marker()["back"]), ("returned", ["fix", "more"]))
+        self.assertEqual(self.registered(), str(self.home))  # the registry names the code: no progress is read from it
+        lock.unlink()
+        self.assertIn("records back on main", self.ok(self.home, "migrate", "--undo").out)
+        self.assertTrue(self.records.is_dir())
+        self.assertEqual((self.marker()["step"], self.marker()["back"]), ("undone", []))
+        for pid in ("fix", "more"):
+            journal = self.git(self.home, "show", f"quest/demo/{pid}:{META}/journal/{pid}.md")
+            self.assertEqual(journal, f"State: {pid} in HOME")
+            self.assertEqual(self.pointer(self.wt(pid)), [str(self.home), "demo"])
+            self.assertFalse((jwt / pid).exists())
+        self.assertEqual(self.mail(self.home), ["after the move"])
+        self.assertIn("nothing to undo", self.ok(self.home, "migrate", "--undo").out)
+
+    def test_the_home_refuses_commands_once_its_records_went_back(self) -> None:
+        """Finding 1's class: after an undo no command reads or writes the copy, so none registers it again."""
+        self.history()
+        self.ok(self.home, "migrate")
+        self.ok(self.home, "migrate", "--undo")
+        head = self.git(self.records, "rev-parse", "main")
+        self.fails(self.records, "status", match=f"demo's records are back in {self.home}")
+        self.fails(self.records, "config", "ci_later=weekly", match=f"demo's records are back in {self.home}")
+        self.assertEqual((self.git(self.records, "rev-parse", "main"), self.registered()), (head, str(self.home)))
+        self.ok(self.home, "config", "ci_later=weekly")
+        self.assertEqual(self.registered(), str(self.home))
+
+    def test_undo_never_removes_a_copy_that_holds_records(self) -> None:
+        """Finding 1's class: a home is removed only while it is the copy and nothing more."""
+        self.history()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.ok(self.records, "config", "ci_later=weekly")  # written in the copy before the switch
+        self.assertEqual(self.marker()["step"], "copied")
+        self.assertIn("records back on main", self.ok(self.home, "migrate", "--undo").out)
+        self.assertTrue(self.records.is_dir())
+        self.assertEqual(json.loads(self.git(self.home, "show", f"main:{META}/state.json"))["ci_later"], ["weekly"])
+        shutil.rmtree(self.records)
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "copy"
+        self.ok(self.home, "migrate")
+        self.assertIn("removed the copy", self.ok(self.home, "migrate", "--undo").out)  # the copy and nothing more
+        self.assertFalse(self.records.exists())
+
+    def test_a_write_that_waited_on_the_move_runs_in_the_records_home(self) -> None:
+        """Finding 2: a write finds the code checkout during the copy and waits on its lock; once the switch
+        is done it writes where the records are, and a rerun still finds the home with all it holds."""
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.ok(self.root, "message", "demo:", "before the move", "--from", "owner")
+        path, found = self.git_at(), self.root / "found"
+        hold = f"while [ ! -f {found} ]; do sleep 0.05; done"  # the copy waits until the write found its place
+        moving = subprocess.Popen(
+            [sys.executable, str(CAMPAIGN), "migrate"],
+            cwd=self.home,
+            env={
+                **self.env,
+                "PATH": path,
+                "CAMPAIGN_MIGRATE_STOP": "switch",
+                "GIT_AT": "fast-import",
+                "GIT_AT_DO": hold,
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.addCleanup(moving.kill)
+        self.wait_until((self.root / "app-campaign.migrating").exists)  # it holds the code's lock
+        code_main = self.git(self.home, "rev-parse", "main")
+        write = subprocess.run(
+            [sys.executable, str(CAMPAIGN), "config", "ci_later=weekly"],
+            cwd=self.home,  # `writing` asks for the toplevel last, before it takes the lock
+            env={**self.env, "PATH": path, "GIT_AT": "--show-toplevel", "GIT_AT_DO": f"touch {found}"},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        out = moving.communicate(timeout=120)[0]
+        self.assertEqual((moving.returncode, write.returncode), (0, 0), out + write.stdout + write.stderr)
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
+        self.assertEqual(self.git(self.home, "rev-parse", "main"), code_main)  # nothing written in the code
+        self.assertEqual((self.marker()["step"], self.registered()), ("switched", str(self.records)))
+        jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        self.commit(jwt, {f"{META}/journal/fix.md": "State: written in HOME at M2\n"}, "journal in HOME")
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(self.mail(self.records), ["before the move"])
+        self.assertEqual(
+            self.git(self.records, "show", f"quest/demo/fix:{META}/journal/fix.md"), "State: written in HOME at M2"
+        )
+        self.assertIn(str(jwt), self.git(self.records, "worktree", "list"))
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
+
+    def test_undo_refuses_an_uncommitted_journal(self) -> None:
+        """Finding 3: undo refuses what it would discard, as migrate does, and changes nothing."""
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.ok(self.home, "migrate")
+        journal = self.root / "app-campaign-wt" / "demo" / "fix" / META / "journal" / "fix.md"
+        journal.write_text("State: not committed yet\n")
+        before = (self.shape(), self.registered(), self.marker(), self.pointer(wt))
+        self.fails(
+            self.home, "migrate", "--undo", match=f"fix's journal has uncommitted changes in {journal.parents[3]}"
+        )
+        self.assertEqual((self.shape(), self.registered(), self.marker(), self.pointer(wt)), before)
+        self.assertEqual(journal.read_text(), "State: not committed yet\n")
+        self.git(journal.parents[3], "checkout", "--", META)
+        (wt / META / "PLAN.md").write_text(
+            "# plan\n\nEdited in the quest's worktree.\n"
+        )  # undo checks main's out there
+        self.fails(self.home, "migrate", "--undo", match=f"fix's records have uncommitted changes in {wt}")
+        self.assertEqual((self.shape(), self.registered(), self.marker(), self.pointer(wt)), before)
+
+    def test_a_journal_committed_in_the_code_during_the_move_reaches_the_home(self) -> None:
+        """Finding 4: what a quest's branch holds since the copy is carried before `keep_base` resets it."""
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.commit(wt, {f"{META}/journal/fix.md": "State: committed at M2, at the path it was given\n"}, "journal")
+        jwt = self.root / "app-campaign-wt" / "demo" / "fix"
+        out = self.ok(self.home, "migrate").out
+        self.assertIn(f"fix: the journal committed in {wt} since the copy is now in {jwt}", out)
+        text = "State: committed at M2, at the path it was given"
+        self.assertEqual(self.git(self.records, "show", f"quest/demo/fix:{META}/journal/fix.md"), text)
+        self.assertEqual((jwt / META / "journal" / "fix.md").read_text(), text + "\n")
+        forked = self.git(self.home, "merge-base", "main~1", "quest/demo/fix")  # the branch keeps its base's records
+        self.assertEqual(self.git(self.home, "diff", "--name-only", forked, "quest/demo/fix", "--", ".campaign"), "")
+
+    def test_a_library_quests_journal_committed_during_the_move_reaches_the_home(self) -> None:
+        """Finding 4's other site: a journal's worktree in the code repository goes only once it is carried."""
+        _, old = self.in_flight()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "sweep"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.commit(old, {f"{META}/journal/lib.md": "State: committed after the switch\n"}, "lib journal")
+        (old / META / "journal" / "lib.md").write_text("State: and not committed\n")
+        self.fails(self.home, "migrate", match=f"lib's journal has uncommitted changes in {old}")
+        self.assertTrue(old.exists())
+        self.git(old, "checkout", "--", META)
+        self.ok(self.home, "migrate")
+        self.assertFalse(old.exists())
+        self.assertEqual(
+            self.git(self.records, "show", f"quest/demo/lib:{META}/journal/lib.md"), "State: committed after the switch"
+        )
+
+    def test_a_message_sent_while_the_journals_move_reaches_the_home(self) -> None:
+        """Finding 5: every quest worktree names the home before the mail moves, so none writes where it was."""
+        wt = self.started("fix")
+        self.ok(self.root, "message", "demo:", "before the move", "--from", "owner")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "sweep"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.assertEqual(self.pointer(wt), [str(self.records), "demo"])
+        self.ok(wt, "message", "demo:", "from the quest, mid-move", "--from", "fix")
+        self.assertEqual(self.mail(self.records), ["before the move", "from the quest, mid-move"])
+        self.assertFalse((self.home / ".git" / MAIL).exists())
+        self.ok(self.home, "migrate")
+        self.assertEqual(self.mail(self.records), ["before the move", "from the quest, mid-move"])
+
+    def test_the_runs_last_step_takes_a_message_left_during_it(self) -> None:
+        """Finding 5: a message a command in flight leaves in the code's `.git` after the switch moves too."""
+        self.started("fix")
+        late = self.root / "late.json"
+        late.write_text(json.dumps({"id": "msg-1", "at": "2026-12-31T00:00:00", "by": "fix", "text": "in flight"}))
+        box = self.home / ".git" / MAIL / "@"
+        self.env.update(  # as the journal's worktree is made, after the mail moved
+            PATH=self.git_at(), GIT_AT="--no-checkout", GIT_AT_DO=f"mkdir -p {box} && cp {late} {box}/msg-1.json"
+        )
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(self.mail(self.records), ["in flight"])
+        self.assertFalse((self.home / ".git" / MAIL).exists())
+
+    def test_a_rerun_names_the_home_again_wherever_a_crash_left_it(self) -> None:
+        """Finding 6: the pointer and the registry are written on every pass, and never read for progress."""
+        self.history()
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.ok(self.records, "config", "ci_later=weekly")  # a record only the home holds
+        (self.home / ".git" / "campaign-home").unlink()  # as a crash between the two leaves them,
+        (self.root / "campaigns" / "demo").write_text(f"{self.home}\n")  # or a write that still named the code
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual((self.home / ".git" / "campaign-home").read_text().split(), [str(self.records), "demo"])
+        self.assertEqual(self.registered(), str(self.records))
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["ci_later"], ["weekly"])
+        self.assertIn("demo", self.ok(self.home, "status").out)
+
+    def test_a_removal_a_crash_left_staged_is_committed(self) -> None:
+        """Finding 7: a run that died inside a removal, on main or on a quest's branch, is resumed."""
+        wt = self.started("fix")
+        self.commit(wt, {f"{META}/journal/fix.md": "State: working\n"}, "fix journal")
+        self.env["CAMPAIGN_MIGRATE_STOP"] = "switch"
+        self.ok(self.home, "migrate")
+        del self.env["CAMPAIGN_MIGRATE_STOP"]
+        self.commit(wt, {f"{META}/journal/fix.md": "State: committed at M2\n"}, "journal")
+        self.git(wt, "rm", "-r", "-q", "--", META)  # `keep_base` died after its `git rm`,
+        self.assertIn("would commit the removal", self.ok(self.home, "migrate", "--dry-run").out)
+        self.git(self.home, "rm", "-r", "-q", "--", META)  # and so, another time, did `remove`
+        (self.home / "app.py").write_text("print(3)\n")
+        self.fails(self.home, "migrate", match="uncommitted changes: app.py")  # only the removal is the run's own
+        self.git(self.home, "checkout", "--", "app.py")
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        for repo in (self.home, wt):
+            self.assertEqual(self.git(repo, "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.home, "ls-tree", "-r", "--name-only", "main", ".campaign"), "")
+        forked = self.git(self.home, "merge-base", "main~1", "quest/demo/fix")
+        self.assertEqual(self.git(self.home, "diff", "--name-only", forked, "quest/demo/fix", "--", ".campaign"), "")
+        journal = self.git(self.records, "show", f"quest/demo/fix:{META}/journal/fix.md")
+        self.assertEqual(journal, "State: committed at M2")
+
+    def test_a_code_that_names_the_home_itself_is_on_main(self) -> None:
+        """N2: apart is one question, `code` naming another repository: `code=.` moves as any campaign on main."""
+        self.history()
+        self.ok(self.home, "config", "code=.")
+        self.assertFalse((self.home / ".git" / "campaign-home").exists())
+        self.assertIn("demo: migrated at", self.ok(self.home, "migrate").out)
+        self.assertEqual(json.loads((self.records / META / "state.json").read_text())["code"], "../app")
+
     def test_two_campaigns_in_one_code_repository(self) -> None:
         self.ok(self.home, "init", "--name", "other")
         self.env["CAMPAIGN"] = "demo"
@@ -531,6 +787,18 @@ class BornApart(CampaignCase):
         self.ok(home, "config", "code=../other")  # the pointer follows `code`
         self.assertFalse((tool / ".git" / "campaign-home").exists())
         self.assertEqual((other / ".git" / "campaign-home").read_text().split(), [str(home), "born"])
+
+    def test_two_campaigns_of_one_code_repository_write_its_pointer_in_turn(self) -> None:
+        """Finding 8: the pointer's entries are read, changed and written under a lock of their own."""
+        tool, home = self.repo("tool", {"tool.py": "1\n"}), self.repo("tool-campaign", {"README.md": "records\n"})
+        self.ok(home, "init", "--name", "born")
+        with open(tool / ".git" / "campaign-home.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)  # another campaign of the same code repository writes its entry
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.run_cli(home, "config", "code=../tool", timeout=10)
+        self.assertFalse((tool / ".git" / "campaign-home").exists())
+        self.ok(home, "config", "code=../tool")
+        self.assertEqual((tool / ".git" / "campaign-home").read_text().split(), [str(home), "born"])
 
 
 class Layout(CampaignCase):

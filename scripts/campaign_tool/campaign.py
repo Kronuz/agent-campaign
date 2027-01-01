@@ -20,6 +20,7 @@ from .core import (
     FLIGHT,
     STATUSES,
     TERMINAL,
+    UNDOING,
     CampaignError,
     Json,
     atomic_write,
@@ -28,6 +29,7 @@ from .core import (
     git_ok,
     plural,
     read_json,
+    registered,
     section,
     stamp,
     stamp_time,
@@ -59,8 +61,8 @@ from .state import (
     foreign,
     locate,
     offered,
+    records_home,
     register,
-    registry,
     select,
     unstarted_waits,
     validate,
@@ -81,6 +83,10 @@ class Campaign:
         data = read_json(self.path)
         if data is None:
             die(f"{self.path} does not exist")
+        gone = data.get("migrated") if isinstance(data.get("migrated"), dict) else {}
+        if gone.get("step") in UNDOING:  # `campaign migrate --undo` gave the records back: no command works on its copy
+            how = "are back in" if gone["step"] == "undone" else "are on their way back to"
+            die(f"{self.name}'s records {how} {gone['from']} (`campaign migrate --undo` there); {home} keeps a copy")
         self.migrated = migrate_parks(data)
         self.closing: list[Path] = []  # message files the next save removes, once the state records them
         errors = validate(data)
@@ -117,11 +123,16 @@ class Campaign:
         """Whether REPO is the records' repository: a quest's code there carries its journal on its branch."""
         return same_repo(repo, self.home)
 
+    @property
+    def apart(self) -> bool:
+        """Whether the records live apart from the code: `code` names another repository than the home's."""
+        return not self.in_home(self.code())
+
     def point(self, there: bool = True) -> None:
         """Names this home (or, not THERE, drops it) in the code repository's common git directory, where
         `locate` reads it from the code's checkouts."""
         shared = common_dir(self.code())
-        if shared and not self.in_home(self.code()):
+        if shared and self.apart:
             write_pointer(Path(shared), self.name, self.home if there else None)
 
     def lead_places(self) -> list[Path]:
@@ -658,9 +669,7 @@ def forget_bars(workspaces: set[str], views: dict[str, dict[str, str]], cache: P
         return bool(hit)
 
     drop(views)
-    homes: set[Path] = set()
-    with contextlib.suppress(OSError):
-        homes = {Path(f.read_text().strip()) for f in registry().iterdir()}
+    homes = {there.parents[1] for there in registered().values()}
     for path in {Path(common_dir(h)) / "campaign-sidebar.json" for h in homes if h.is_dir() and common_dir(h)} - {
         cache
     }:
@@ -681,16 +690,24 @@ def unsidebar(keys: Collection[str], workspace: str | None) -> None:
 
 @contextlib.contextmanager
 def writing() -> Generator[Campaign, None, None]:
-    """The one writer: the home repository's main checkout, on its main branch, under a lock."""
+    """The one writer: the home repository's main checkout, on its main branch, under its lock. The home
+    is found again once the lock is held: `campaign migrate` holds it while the records move, and a write
+    that waited on it runs where they are now."""
     cwd = Path.cwd()
     home, pinned, named = locate(cwd)
     if not named and (not git_ok(cwd, "rev-parse", "--git-dir") or toplevel(cwd) != home):
         die(f"state is written from the campaign's main checkout ({home}); run this there, or with -C {home}")
-    branch = git(home, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-    if branch != main_branch(home):
-        die(f"{home} is on {branch or 'a detached HEAD'}, not {main_branch(home)}")
-    with locked(home):
-        c = Campaign(home, os.environ.get("CAMPAIGN") or pinned)
+    name = os.environ.get("CAMPAIGN") or pinned
+    with contextlib.ExitStack() as held:
+        held.enter_context(locked(home))
+        while (moved := records_home(home, Path(common_dir(home)), name)) and moved[0] != home:
+            held.close()
+            home, name = moved
+            held.enter_context(locked(home))
+        branch = git(home, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+        if branch != main_branch(home):
+            die(f"{home} is on {branch or 'a detached HEAD'}, not {main_branch(home)}")
+        c = Campaign(home, name)
         recover_landing(c)
         if c.migrated:
             c.save("campaign: derive dependency blocks; park the rest until owner")
