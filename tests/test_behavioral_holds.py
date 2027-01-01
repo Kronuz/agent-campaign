@@ -24,13 +24,23 @@ WAYS: dict[str, tuple[list[str], dict[str, str]]] = {
     "environment": ([], {"QUIET_BEHAVIORAL": "1"}),
 }
 
-# A stub `pmset -g therm` answering the CPU speed limit in the file next to it.
-PMSET = '#!/bin/sh\nprintf "CPU Power notify\\n\\tCPU_Speed_Limit \\t= %s\\n" "$(cat "${0%/pmset}/limit")"\n'
+# A stub `pmset -g therm` answering the CPU speed limit in the file next to it, with shell builtins only.
+PMSET = """#!/bin/sh
+read -r limit < "${0%/pmset}/limit"
+printf "CPU Power notify\\n\\tCPU_Speed_Limit \\t= %s\\n" "$limit"
+"""
+READ_BOUND = "30"  # QUIET_PMSET_TIMEOUT: far above what the stub takes on a starved host
+
+
+def write_limit(path: Path, limit: str) -> str:
+    """A shell command writing LIMIT to PATH atomically, so a read never sees it empty."""
+    return f"echo {limit} > {path}.tmp && mv {path}.tmp {path}"
 
 
 def stub_pmset(bin_dir: Path, limit: str) -> None:
     bin_dir.mkdir(exist_ok=True)
-    (bin_dir / "limit").write_text(f"{limit}\n")
+    (bin_dir / "limit.tmp").write_text(f"{limit}\n")
+    (bin_dir / "limit.tmp").replace(bin_dir / "limit")
     (bin_dir / "pmset").write_text(PMSET)
     (bin_dir / "pmset").chmod(0o755)
 
@@ -49,6 +59,7 @@ class QuietBehavioral(unittest.TestCase):
             "QUIET_DISK_MIN_GB": "0",
             "QUIET_MIN_MEM_GB": "0",
             "QUIET_THERMAL_SAMPLE": "0.2",
+            "QUIET_PMSET_TIMEOUT": READ_BOUND,
             "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}",
         }
         self.env.pop("QUIET_HELD", None)
@@ -78,7 +89,8 @@ class QuietBehavioral(unittest.TestCase):
                 )
                 self.assertNotIn("invalid", p.stderr)
         stub_pmset(self.dir / "bin", "100")
-        dip = f"echo 55 > {self.dir / 'bin' / 'limit'}; sleep 1; echo 100 > {self.dir / 'bin' / 'limit'}"
+        limit = self.dir / "bin" / "limit"
+        dip = f"{write_limit(limit, '55')}; sleep 1; {write_limit(limit, '100')}"
         p = self.quiet("strict", "--behavioral", "D", "10", "stress", "--", "sh", "-c", dip)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stderr, r"D met CPU speed limit 55% at \d\d:\d\d:\d\d; a behavioral run keeps its exit 0")
@@ -111,6 +123,7 @@ class BehavioralJobs(CampaignCase):
         super().setUp()
         stub_pmset(self.root / "bin", "60")  # on PATH already: every job reads this limit
         self.env["QUIET_THERMAL_WAIT"] = "0"
+        self.env["QUIET_PMSET_TIMEOUT"] = READ_BOUND
 
     def test_a2_a_behavioral_job_is_marked_and_never_a_measurement(self) -> None:
         cmd = "python3 app.py"

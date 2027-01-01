@@ -485,7 +485,7 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
     lock is held: a look that read it before another's mail or the lead's close never acts on it. The
     look holds C's move gate (`sending`) from before its record to its message, asked without waiting:
     during `campaign migrate` it raises `Busy` with nothing recorded, and the next one looks again."""
-    with sending(c, 0) as here, open(todo_mail_file(here).with_suffix(".lock"), "w") as lock:
+    with sending(c.home, c.name, 0) as here, open(todo_mail_file(here).with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         pending, sent = mail_pass(Campaign(here.home, here.name), jobs, now, workspace)
     if sent:
@@ -574,10 +574,10 @@ def lead_todo(jobs: list[Json], now: float) -> bool:
     live = [(name, home, lead) for name, home, lead in led if spaces is not None and lead in spaces]
     for name, home, lead in live:  # without a live lead, the items wait for the next one
         try:
-            c = Campaign(home, name)
-        except (CampaignError, OSError):
+            with sending(home, name, 0) as c:  # read under its gate, as every look: a moving one is passed over
+                rec = todo_mail(c).get(c.ident) or {}
+        except (Busy, CampaignError, OSError):
             continue
-        rec = todo_mail(c).get(c.ident) or {}
         looked = max(float(rec.get("looked", float("-inf"))), _failed.get(c.ident, float("-inf")))
         if now - looked >= mail_every():
             due.append((looked, c, spaces[lead] if spaces else ""))
