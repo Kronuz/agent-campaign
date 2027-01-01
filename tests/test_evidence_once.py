@@ -19,7 +19,7 @@ TEST = failing("python3 app.py | grep -q 2")
 
 def set_state(case: CampaignCase, wt: Path, pid: str, state: str) -> None:
     """Commits State STATE in the quest's journal, unless it already says so."""
-    path = wt / f".campaign/demo/journal/{pid}.md"
+    path = case.record_path(wt, f".campaign/demo/journal/{pid}.md")
     text = re.sub(r"^State:.*$", f"State: {state}", path.read_text(), count=1, flags=re.M)
     if text != path.read_text():
         case.commit(wt, {f".campaign/demo/journal/{pid}.md": text})
@@ -111,9 +111,9 @@ class Hold(CampaignCase):
     def iterating(self) -> Path:
         wt = self.started("fix", files="app.py,lib/**")
         set_state(self, wt, "fix", "working")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         return wt
 
@@ -192,7 +192,9 @@ class Hold(CampaignCase):
     def test_row_1_code_and_state_in_one_commit_queue(self) -> None:
         wt = self.iterating()
         rel = ".campaign/demo/journal/fix.md"
-        text = re.sub(r"^State:.*$", "State: ready for review", (wt / rel).read_text(), count=1, flags=re.M)
+        text = re.sub(
+            r"^State:.*$", "State: ready for review", self.record_path(wt, rel).read_text(), count=1, flags=re.M
+        )
         self.commit(wt, {"app.py": "print(2)  # with its State\n", rel: text})
         self.queued(wt)
 
@@ -207,7 +209,10 @@ class Hold(CampaignCase):
         """Only the journal's own State line, the first, sets the State (correctness C13)."""
         wt, tagged, unit, head = self.round()
         rel = ".campaign/demo/journal/fix.md"
-        note = (wt / rel).read_text() + "\n## Session 2\n\nState: noted while fixing; the line above is unchanged.\n"
+        note = (
+            self.record_path(wt, rel).read_text()
+            + "\n## Session 2\n\nState: noted while fixing; the line above is unchanged.\n"
+        )
         self.commit(wt, {rel: note})
         why = f"State 'ready for review' was set before the head {head}: set State at {head}"
         self.all_held(self.entries(wt, tagged, unit), why, self.jobs())
@@ -226,16 +231,16 @@ class Hold(CampaignCase):
             self.ok(self.home, "set", "fix", f"status={status}", f"reason={status} in a test", *until)
             self.all_held(self.entries(wt, tagged, unit), why, self.jobs())
         self.ok(self.home, "new", "later", "--title", "later", "--risk", "low", "--check", "unit=true")
-        brief = self.home / ".campaign/demo/quests/later.md"
+        brief = self.records / ".campaign/demo/quests/later.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 holds: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         cmd = ("job", "submit", "--quest", "later", "--for", "A1", "--", "true")
         self.fails(self.home, *cmd, match="held: the journal State is ''")  # planned, no branch: no State
 
     def test_row_3_a_bold_or_missing_state_line_holds(self) -> None:
         wt = self.iterating()
         rel = ".campaign/demo/journal/fix.md"
-        self.commit(wt, {rel: (wt / rel).read_text().replace("State: working", "**State:** working")})
+        self.commit(wt, {rel: self.record_path(wt, rel).read_text().replace("State: working", "**State:** working")})
         refused = self.fails(wt, "job", "submit", "--quest", "fix", "--for", "A1", "--", TEST)
         self.assertIn(
             f"--for A1 held: {self.refused('(no State line)', wt)}. Evidence runs once per round", refused.err
@@ -429,9 +434,9 @@ class Hold(CampaignCase):
             "--later",
             "soak=grep -q 2 app.py",
         )
-        brief = self.home / ".campaign/demo/quests/fast.md"
+        brief = self.records / ".campaign/demo/quests/fast.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.ok(self.home, "start", "fast")
         wt = self.wt("fast")
         self.commit(wt, {"app.py": "print(2)\n"})
@@ -551,9 +556,9 @@ class Hold(CampaignCase):
         merged, the quest's line moved on, and the quest's State ready for review set at its head.
         Returns the quest's worktree, the plain job and the mutant (probe_r4b)."""
         wt = self.started("fix", files="app.py,check.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         set_state(self, wt, "fix", "working")
         self.ok(self.home, "start", "fix", "--task", "t1", "--files", "app.py,check.py")
         task = self.wt("fix--t1")
@@ -661,7 +666,7 @@ class Hold(CampaignCase):
         plain = self.submit(wt, "--quest", "fix", "--", TEST)
         self.ok(self.home, "wait", plain, "--timeout", "60")
         rel = ".campaign/demo/journal/fix.md"
-        text = re.sub(r"(?m)^\| <A1> \|.*$", f"| A1 | {plain} |", (wt / rel).read_text(), count=1)
+        text = re.sub(r"(?m)^\| <A1> \|.*$", f"| A1 | {plain} |", self.record_path(wt, rel).read_text(), count=1)
         self.assertIn(f"| A1 | {plain} |", text)
         self.commit(wt, {rel: text, "app.py": "print(2)  # round 2\n"})
         set_state(self, wt, "fix", "working")
@@ -687,9 +692,9 @@ class Hold(CampaignCase):
         ready for review at its head, they name the rerun, and it queues."""
         wt, other = self.started("fix", files="app.py"), self.started("other", files="other.py")
         for pid in ("fix", "other"):
-            brief = self.home / f".campaign/demo/quests/{pid}.md"
+            brief = self.records / f".campaign/demo/quests/{pid}.md"
             brief.write_text(brief.read_text().replace("None in this test.", "- A1 runs: a baseline"))
-            self.git(self.home, "commit", "-qam", f"{pid}'s criteria")
+            self.git(self.records, "commit", "-qam", f"{pid}'s criteria")
         set_state(self, wt, "fix", "ready for review")
         set_state(self, other, "other", "ready for review")
         shared = self.submit(wt, "--quest", "fix", "--for", "A1", "--", "python3 app.py")
@@ -714,9 +719,9 @@ class Mutants(CampaignCase):
     def fixed(self) -> Path:
         """A quest whose fix makes app.py print 2, at State ready for review."""
         wt = self.started("fix", files="app.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\nprint('tail')\n"})
         set_state(self, wt, "fix", "ready for review")
         return wt
@@ -807,9 +812,9 @@ class MutantFootprint(CampaignCase):
     def fixed(self) -> Path:
         """Quest fix: app.py prints 2 (the fix), check.py tests it, at State ready for review."""
         wt = self.started("fix", files="app.py,check.py,check2.py,test_check.py,mutate.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\nprint('tail')\n", "check.py": CHECK, "mutate.py": MUTATE})
         set_state(self, wt, "fix", "ready for review")
         return wt
@@ -872,9 +877,9 @@ class MutantFootprint(CampaignCase):
         """Correctness C21: a faithful revert cut from a task's head, proven; the task merges, which
         leaves the lines it reverts as they were at its parent, so it still holds."""
         wt = self.started("fix", files="app.py,check.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.ok(self.home, "start", "fix", "--task", "t1", "--files", "app.py,check.py")
         task = self.wt("fix--t1")
         self.commit(task, {"app.py": "print(2)\n", "check.py": CHECK})
@@ -918,9 +923,9 @@ class MutantFootprint(CampaignCase):
         """Correctness C30 (probe_r4): the task's new test on the task's base, proven at the task; the
         task merges, leaving its fix and test as they were where the mutant was proven: still met."""
         wt = self.started("fix", files="app.py,check.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.ok(self.home, "start", "fix", "--task", "t1", "--files", "app.py,check.py")
         task = self.wt("fix--t1")
         base = self.git(task, "rev-parse", "HEAD")
@@ -1150,12 +1155,12 @@ class ExaminedJobs(CampaignCase):
     def test_a_row_cites_only_its_proof_and_land_names_what_keeps_it_unmet(self) -> None:
         """lead-driver-measured's A1 row: a passed job beside a failed one and one at other code."""
         wt = self.started("fix", files="app.py")
-        journal = wt / ".campaign/demo/journal/fix.md"
+        journal = self.record_path(wt, ".campaign/demo/journal/fix.md")
         self.assertIn("A row cites only what proves its criterion", journal.read_text())
         self.assertNotIn("name every job you examined", journal.read_text())
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         old = self.submit(wt, "--quest", "fix", "--", "python3 app.py | grep -q .")  # not the unit check
         self.ok(self.home, "wait", old, "--timeout", "60")
@@ -1182,14 +1187,14 @@ class CitedInFlight(CampaignCase):
     def test_land_waits_for_a_cited_job_still_queued_or_running(self) -> None:
         """review-sweeps' A3: tags proved it while its row cited a shard still running."""
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         passed = self.submit(wt, "--quest", "fix", "--for", "A1", "--", TEST)
         self.ok(self.home, "wait", passed, "--timeout", "60")
         shard = self.submit(wt, "--", "sleep 120")  # no quest: verify's wait leaves it running
-        journal = wt / ".campaign/demo/journal/fix.md"
+        journal = self.record_path(wt, ".campaign/demo/journal/fix.md")
         text = re.sub(r"^State:.*$", "State: ready for review", journal.read_text(), count=1, flags=re.M)
         row = f"| A1 | {passed}; shard {shard}: pending |"
         self.commit(wt, {".campaign/demo/journal/fix.md": text.replace("| <A1> | <from `campaign brief`> |", row)})

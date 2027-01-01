@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import os
 import re
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,16 +21,20 @@ from .core import (
     RISKS,
     SHORT_RUN,
     STATUSES,
+    UNDOING,
     CampaignError,
     Json,
+    atomic_write,
     csv,
     die,
     git,
     git_ok,
-    jobs_dir,
+    read_json,
     read_json_shared,
+    registered,
+    registry,
 )
-from .repo import has_ref, is_meta, main_branch, main_checkout, rev
+from .repo import GATE, LOCK, common_dir, has_ref, is_meta, locked, main_branch, main_checkout, rev
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -47,18 +53,18 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
             if git_ok(home, "rev-parse", "--git-dir")
             else ""
         )
-        found = moved_home(home, Path(shared), name) if shared else None
+        found = records_home(home, Path(shared), name) if shared else None
         return (found[0] if found else home), (found[1] if found else ""), True
     if git_ok(cwd, "rev-parse", "--git-dir"):
         gitdir, shared = (
             Path(git(cwd, "rev-parse", "--path-format=absolute", x)) for x in ("--git-dir", "--git-common-dir")
         )
-        pointer = gitdir / "campaign-home"
-        if gitdir != shared and pointer.exists():  # a quest's or a journal's worktree
-            home, _, pinned = pointer.read_text().strip().partition("\n")
-            return Path(home), pinned.strip(), False
+        pinned = read_pointer(gitdir) if gitdir != shared else {}
+        if pinned:  # a quest's or a journal's worktree
+            campaign, home = next(iter(pinned.items()))
+            return home, campaign, False
         home = main_checkout(cwd)
-        found = moved_home(home, shared, name)
+        found = records_home(home, shared, name)
         if found:  # the code's main checkout writes as `-C HOME` would; its other checkouts read
             return found[0], found[1], gitdir == shared
         if not name or name in campaigns_in(home):
@@ -71,21 +77,85 @@ def locate(cwd: Path) -> tuple[Path, str, bool]:
     die("not in a git repository: pass -C DIR, --campaign NAME, or set CAMPAIGN_HOME")
 
 
-def moved_home(home: Path, shared: Path, name: str) -> tuple[Path, str] | None:
-    """The records home and name of campaign NAME (or of the only campaign, with none named) that
-    `campaign migrate` moved off the code checkout HOME, whose common git directory is SHARED."""
-    moved = moved_homes(shared)  # left by `campaign migrate` for the campaigns it moved
-    if not name and len(moved) == 1 and set(campaigns_in(home)) <= set(moved):
-        name = next(iter(moved))
-    return (moved[name], name) if name in moved else None
+def records_home(home: Path, shared: Path, name: str) -> tuple[Path, str] | None:
+    """The records home and name of campaign NAME (or of the only campaign, with none named) whose `code`
+    is the checkout HOME's repository, by the pointer in its common git directory SHARED."""
+    apart = read_pointer(shared)
+    if not name and len(apart) == 1 and set(campaigns_in(home)) <= set(apart):
+        name = next(iter(apart))
+    return (apart[name], name) if name in apart else None
 
 
-def moved_homes(shared: Path) -> dict[str, Path]:
-    """The records homes `campaign migrate` left in a code repository's common git directory: name -> home.
-    The file holds a home line, then its campaign's name, per moved campaign."""
-    f = shared / "campaign-home"
+def refuse_returned(data: Json, name: str, home: Path) -> None:
+    """Dies when DATA, campaign NAME's state in HOME, says `campaign migrate --undo` gave its records back:
+    HOME is a copy from then on, and no command reads or writes it."""
+    gone = data.get("migrated") if isinstance(data.get("migrated"), dict) else {}
+    if gone.get("step") in UNDOING:
+        how = "are back in" if gone["step"] == "undone" else "are on their way back to"
+        die(f"{name}'s records {how} {gone.get('from')} (`campaign migrate --undo` there); {home} keeps a copy")
+
+
+def went_back(home: Path, name: str) -> tuple[Path, str] | None:
+    """Where `campaign migrate --undo` put campaign NAME's records back from HOME, once its flip is done."""
+    gone = (read_json(home / META / name / "state.json") or {}).get("migrated") if name else None
+    if isinstance(gone, dict) and gone.get("step") in UNDOING[1:] and gone.get("from"):
+        return Path(gone["from"]), name
+    return None
+
+
+@contextlib.contextmanager
+def housed(
+    home: Path, name: str, *, send: bool = False, wait: float | None = None
+) -> Generator[tuple[Path, str], None, None]:
+    """Campaign NAME's records home and name as they are now, found from HOME, under that place's lock: its
+    one writer's, or for a SEND its move gate, shared with every other send and given up as `Busy` after WAIT
+    seconds. `campaign migrate` and its undo hold both locks of both places while the records move: a command
+    that found the place they leave waits there, reads the pointer once it is let in, and goes where they
+    went. A send follows an undo back too; a write there is refused (`refuse_returned`)."""
+    been: set[Path] = set()
+    with contextlib.ExitStack() as held:
+        while True:
+            if not common_dir(home):
+                die(f"{home} is not a git checkout")
+            held.enter_context(locked(home, shared=send, wait=wait, name=GATE if send else LOCK))
+            moved = records_home(home, Path(common_dir(home)), name) or (went_back(home, name) if send else None)
+            if not moved or moved[0] == home:
+                break
+            if moved[0] in been:  # an undo that died between its marker and its flip
+                die(f"{name}'s records are between {home} and {moved[0]}: `campaign migrate --undo` finishes it")
+            been.add(home)
+            held.close()
+            home, name = moved
+        yield home, name
+
+
+POINTER = "campaign-home"  # in a git directory: a home line, then its campaign's name, per campaign
+
+
+def read_pointer(gitdir: Path) -> dict[str, Path]:
+    """The records homes GITDIR names, campaign -> home: a worktree's git directory names its own
+    campaign's, a code repository's common one each campaign whose `code` it is."""
+    f = gitdir / POINTER
     lines = [x.strip() for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
-    return {lines[i + 1]: Path(lines[i]) for i in range(0, len(lines) - 1, 2)}
+    return {"".join(lines[i + 1 : i + 2]): Path(lines[i]) for i in range(0, len(lines), 2)}
+
+
+def write_pointer(gitdir: Path, name: str, home: Path | None) -> None:
+    """Sets (None: drops) campaign NAME's records home in GITDIR, keeping the other campaigns'."""
+    if read_pointer(gitdir).get(name) == home:
+        return
+    with locked(gitdir, name=f"{POINTER}.lock"):  # two campaigns of one code repository each keep the other's entry
+        homes = {**read_pointer(gitdir), name: home}
+        text = "".join(f"{there}\n{n}\n" for n, there in sorted(homes.items()) if there)
+        if text:
+            atomic_write(gitdir / POINTER, text)  # a lookup from the code's checkouts reads it at any time
+        else:
+            (gitdir / POINTER).unlink(missing_ok=True)
+
+
+def pin(wt: Path, name: str, home: Path) -> None:
+    """Points a quest's or a journal's worktree WT at campaign NAME's records home."""
+    write_pointer(Path(git(wt, "rev-parse", "--path-format=absolute", "--git-dir")), name, home)
 
 
 def campaigns_in(home: Path) -> dict[str, str]:
@@ -213,23 +283,16 @@ def validate(data: Json) -> list[str]:
     return errors
 
 
-def registry() -> Path:
-    """The machine's campaigns: one file per name holding its home, beside the job queue."""
-    return jobs_dir().parent / "campaigns"
-
-
 def campaigns() -> dict[str, Json]:
     """Every registered campaign whose home still holds it: name -> {home, state}."""
     out: dict[str, Json] = {}
-    for f in sorted(registry().glob("*")) if registry().is_dir() else []:
-        home = Path(f.read_text().strip())
-        meta = campaigns_in(home).get(f.name)
+    for name, there in registered().items():
         try:
-            state = read_json_shared(home / meta / "state.json") if meta else None
+            state = read_json_shared(there / "state.json")
         except CampaignError:
             continue
-        if state and state.get("campaign") == f.name:
-            out[f.name] = {"home": home, "state": state}
+        if state and state.get("campaign") == name:
+            out[name] = {"home": there.parents[1], "state": state}
     return out
 
 

@@ -179,7 +179,7 @@ def sync_main(c: Campaign, where: Path) -> None:
     if ancestor(where, remote, local):
         return
     theirs = changed(where, merge_base(where, local, remote), remote)
-    state = f"{c.meta}/state.json" if same_repo(where, c.home) else None
+    state = f"{c.meta}/state.json" if c.in_home(where) else None
     code = [x for x in theirs if not is_meta(x) or x == state]
     if code:
         die(
@@ -213,7 +213,7 @@ def cmd_task_merge(a: argparse.Namespace) -> int:
         if t.get("status") == "dropped":
             die(f"task {a.task} is dropped (`campaign set {a.id} --task {a.task} status=active` undoes it)")
         repo = c.repo(p)
-        places = [(repo, "worktree"), *([(c.home, "journal")] if not same_repo(repo, c.home) else [])]
+        places = [(repo, "worktree"), *([(c.home, "journal")] if not c.in_home(repo) else [])]
         merged = ancestor(repo, t["branch"], p["branch"])  # its code is in: the journal's merge needs no jobs
         jobs = all_jobs()
         if not merged and (gaps := task_gaps(c, a.id, a.task, jobs)):
@@ -353,7 +353,7 @@ def cmd_land(a: argparse.Namespace) -> int:
             )
             if final:
                 p["status"] = "landed"
-            if final and not same_repo(repo, c.home):
+            if final and not c.in_home(repo):
                 land_journals(c, a.id)
             kept = clean_quest(c, a.id, keep=True) if final and not a.keep else []
             p["updated"] = stamp()
@@ -409,7 +409,7 @@ def cmd_land(a: argparse.Namespace) -> int:
         merged = merge_main_into(c, a.id) if a.merge_main and not already else ""
         if merged:
             target = rev(repo, p["branch"])
-        carried = landing_journals(c, a.id) if not same_repo(repo, c.home) else journals_at(c, repo, target, a.id)
+        carried = landing_journals(c, a.id) if not c.in_home(repo) else journals_at(c, repo, target, a.id)
         if a.waive and not final:
             die("--waive passes a failed run a criterion needs: an increment lands no criteria")
         waived = waivers(c, a.id, target, carried, waive=a.waive, reason=a.reason or "") if final else {}
@@ -508,7 +508,7 @@ def cmd_land(a: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         warnings: list[str] = []  # main moved: from here a failed step warns, and the landing is recorded
-        if not same_repo(repo, c.home):
+        if not c.in_home(repo):
             warnings += after_landing("merging its journal", lambda: land_journals(c, a.id), undo=c.home)
         p["landed"].append(record)
         landed = record["commit"]
@@ -595,7 +595,7 @@ def clean_quest(c: Campaign, pid: str, *, force: bool = False, keep: bool = Fals
     ]
     if busy and not keep:
         die(f"jobs still pending for {pid}: {', '.join(busy)}")
-    apart = not same_repo(repo, c.home)  # its journal's worktree and branch are in the home
+    apart = not c.in_home(repo)  # its journal's worktree and branch are in the home
     for name, branch, _, _ in branches(c, pid):
         task = name.partition("--")[2]
         record = p["tasks"][task] if task else p
@@ -648,7 +648,7 @@ def cmd_clean(a: argparse.Namespace) -> int:
         p = c.quest(a.id)
         if p["status"] not in ("landed", "dropped"):
             die(f"{a.id} is {p['status']}: clean only landed or dropped quests")
-        if p["status"] == "landed" and not same_repo(c.repo(p), c.home):
+        if p["status"] == "landed" and not c.in_home(c.repo(p)):
             try:  # what a landing's failed journal merge left (merged ones are skipped)
                 land_journals(c, a.id)
             except CampaignError:

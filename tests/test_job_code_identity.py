@@ -166,9 +166,9 @@ class MergedReads(Reruns):
         self.env["COLUMNS"] = "400"
         self.commit(self.home, {"tests/check.sh": "exit 0\n", "CMakeLists.txt": "# 1\n", "other/o.txt": "0\n"})
         self.b = self.started("b", files="lib/**")
-        brief = self.home / ".campaign/demo/quests/b.md"
+        brief = self.records / ".campaign/demo/quests/b.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 the script passes: a probe"))
-        self.git(self.home, "commit", "-qam", "b criteria")
+        self.git(self.records, "commit", "-qam", "b criteria")
         self.commit(self.b, {"lib/util.py": "X = 2\n"})
         self.probe = self.submit(self.b, "--quest", "b", "--for", "A1", "--", "sh tests/check.sh")
         self.ok(self.home, "wait", self.probe, "--timeout", "60")
@@ -211,8 +211,8 @@ class CoveredCheck(CampaignCase):
     def test_f5_a_check_reruns_at_a_merge_that_changes_the_file_it_names(self) -> None:
         state = self.state()
         state["ci"] = "github"
-        (self.home / ".campaign/demo/state.json").write_text(json.dumps(state))
-        self.git(self.home, "commit", "-q", "-am", "require CI")
+        (self.records / ".campaign/demo/state.json").write_text(json.dumps(state))
+        self.git(self.records, "commit", "-q", "-am", "require CI")
         gh = self.root / "bin" / "gh"
         gh.write_text('#!/bin/sh\necho \'[{"name": "build", "status": "completed", "conclusion": "success"}]\'\n')
         gh.chmod(0o755)

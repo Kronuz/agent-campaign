@@ -365,9 +365,9 @@ class Identity(CampaignCase):
 
     def test_a_rerun_keeps_the_criteria_its_job_proved(self) -> None:
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         jid = self.submit(wt, "--quest", "fix", "--for", "A1", "--", "cat app.py")  # reads what changes next
         self.ok(self.home, "wait", jid)
         self.commit(wt, {"app.py": "print(2)\n"})
@@ -379,9 +379,9 @@ class Identity(CampaignCase):
     def test_a_rerun_keeps_a_fails_without_job_at_the_code_it_names(self) -> None:
         """A --fails-without job must fail without the fix; at the quest's head it would run the fix."""
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a probe"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         before = self.git(wt, "rev-parse", "HEAD")
         self.commit(wt, {"app.py": "print(2)\n"})
         test = "python3 app.py | grep -q 2"
@@ -510,10 +510,10 @@ class Identity(CampaignCase):
         """A submit that reuses a job tags it for its own criteria too: a passing and a
         fails-without job, each then proving both."""
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         criteria = "- A1 prints two: a regression test\n- A2 prints two again: a regression test"
         brief.write_text(brief.read_text().replace("None in this test.", criteria))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         test = failing("python3 app.py | grep -q 2")
         plain = self.submit(wt, "--quest", "fix", "--for", "A1", "--", test)

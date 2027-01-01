@@ -14,9 +14,9 @@ A_CRITERIA = "- A1 the first thing works\n- A2 the second thing works\n"
 class ReleaseScope(CampaignCase):
     def setUp(self) -> None:
         super().setUp()
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         plan.write_text(plan.read_text().replace("| <M1> | <ids> | <command> |", "| R | a, a2 | |\n| Later | b | |"))
-        self.git(self.home, "commit", "-q", "-am", "milestones")
+        self.git(self.records, "commit", "-q", "-am", "milestones")
 
     def plan(self, pid: str, files: str, milestone: str = "") -> None:
         extra = ["--milestone", milestone] if milestone else []
@@ -25,9 +25,9 @@ class ReleaseScope(CampaignCase):
         )
 
     def criteria(self, pid: str, text: str) -> None:
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         brief.write_text(brief.read_text().replace("None in this test.\n", text))
-        self.git(self.home, "commit", "-q", "-am", f"{pid}: criteria")
+        self.git(self.records, "commit", "-q", "-am", f"{pid}: criteria")
 
     def scopes(self) -> dict[str, str]:
         views = json.loads(self.ok(self.home, "status", "--json").out)["quests"]
@@ -49,12 +49,12 @@ class ReleaseScope(CampaignCase):
 
     def land(self, pid: str) -> None:
         """Records a quest as landed (the landing gate has its own tests)."""
-        path = self.home / ".campaign/demo/state.json"
+        path = self.records / ".campaign/demo/state.json"
         data = json.loads(path.read_text())
         data["quests"][pid]["status"] = "landed"
         data["quests"][pid]["landed"] = [{"commit": "0" * 40, "final": True, "at": "2026-12-01T00:00:00Z"}]
         path.write_text(json.dumps(data, indent=2))
-        self.git(self.home, "commit", "-q", "-am", f"{pid} landed")
+        self.git(self.records, "commit", "-q", "-am", f"{pid} landed")
 
     def test_the_release_names_known_milestones_and_clears(self) -> None:
         self.plan("a", "app.py", "R")
@@ -209,11 +209,11 @@ class ReleaseScope(CampaignCase):
         self.plan("b", "docs/**", "Later")
         self.plan("e", "notes/**")
         self.plan("f", "extra/**")
-        path = self.home / ".campaign/demo/state.json"
+        path = self.records / ".campaign/demo/state.json"
         data = json.loads(path.read_text())
         data["quests"]["f"]["off_release"] = "the owner asked"  # started off-release before, planned again
         path.write_text(json.dumps(data, indent=2))
-        self.git(self.home, "commit", "-q", "-am", "f had a reason")
+        self.git(self.records, "commit", "-q", "-am", "f had a reason")
         self.ok(self.home, "config", "release=R")
         data = json.loads(self.ok(self.home, "status", "--json").out)
         self.assertEqual(set(data["overview"]["launchable"]), {"a", "f"})

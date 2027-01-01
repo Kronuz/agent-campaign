@@ -22,14 +22,14 @@ class ConvergeFollowUp(CampaignCase):
         (so no architecture commit is newer than the item the ruling opened); returns R."""
         self.ok(self.home, "new", "feat", "--title", "feat", "--risk", "normal", "--check", "unit=python3 app.py")
         self.ok(self.home, "set", "feat", "files=app.py", "lenses=correctness")
-        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief = self.records / ".campaign/demo/quests/feat.md"
         text = brief.read_text()
         start = text.index("## Acceptance criteria")
         end = text.index("\n## ", start + 1)
         criteria = "- A1 first: a test\n- A2 second: a test\n- A3 third: a test\n- A4 fourth: a test\n"
         brief.write_text(f"{text[:start]}## Acceptance criteria\n\n{criteria}{text[end:]}")
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-q", "-m", "criteria")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-q", "-m", "criteria")
         self.ok(self.home, "start", "feat")
         with self.backdated(int(time.time()) - 100):  # a design APPROVE from before every ruling
             self.review("feat", "design", "APPROVE", commit=f"{99:040x}")
@@ -37,11 +37,11 @@ class ConvergeFollowUp(CampaignCase):
             self.review("feat", "correctness", "CHANGES", commit=f"{i + 1:040x}", findings=(("F1", "yes", "defect"),))
         self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
         first = float(self.state()["converge"]["feat"]["at"])
-        path = self.home / ".campaign/demo/reviews/feat-architecture.md"
+        path = self.records / ".campaign/demo/reviews/feat-architecture.md"
         path.write_text("# Architecture\n\nVerdict: revert round 95, then split A4\n")
-        self.git(self.home, "add", str(path))
+        self.git(self.records, "add", str(path))
         with self.backdated(int(first)):
-            self.git(self.home, "commit", "-qm", "architecture review")
+            self.git(self.records, "commit", "-qm", "architecture review")
         cited = self.git(self.records, "rev-parse", "HEAD")
         while int(time.time()) <= int(first):  # the repeat ruling opens its item a second after R
             time.sleep(0.05)
@@ -65,7 +65,7 @@ class ConvergeFollowUp(CampaignCase):
         self.assertIn(f"converge feat: its ruling {WAITS} (jobs run;", out)
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
             self.assertTrue(tool.reviews.ruling_waits(c, "feat"))
             self.assertEqual(tool.reviews.converge_item(c, "feat", [], ruling=False), ("", 0.0))
 
@@ -97,11 +97,11 @@ class ConvergeFollowUp(CampaignCase):
 
     def test_a2_an_extend_there_keeps_the_ruling_s_design_wait_too(self) -> None:
         cited = self.repeat_ruled()
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
         plan.write_text(plan.read_text().replace(table, f"{table}| D9 | 2026-12-30 | more rounds | owner | close |\n"))
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-qm", "plan")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-qm", "plan")
         self.ok(self.home, "converge", "feat", "--extend", "1", "--reason", "D9")
         self.assertEqual(self.state()["converge"]["feat"]["decisions"][-1]["architecture"], cited)
         self.design_wait_holds()

@@ -31,7 +31,7 @@ class Scenarios(CampaignCase):
         p = self.quest("fix-off-by-one")
         self.assertEqual(p["lenses"], [])
         self.assertEqual(p["accepted"], {})
-        self.assertFalse((self.home / ".campaign/demo/reviews").exists())
+        self.assertFalse((self.records / ".campaign/demo/reviews").exists())
         self.assertEqual(p["status"], "landed")
 
     def test_b_a_medium_feature_gets_one_integrated_review(self) -> None:
@@ -61,7 +61,7 @@ class Scenarios(CampaignCase):
         self.review("search", "correctness", "APPROVE")
         self.ok(self.home, "accept", "search", "correctness")
         self.ok(self.home, "land", "search")
-        reviews = list((self.home / ".campaign/demo/reviews").glob("*.md"))
+        reviews = list((self.records / ".campaign/demo/reviews").glob("*.md"))
         self.assertEqual([r.name for r in reviews], ["search-correctness.md"])
         self.assertEqual(sorted(self.quest("search")["tasks"]), ["index", "query"])
 
@@ -90,7 +90,11 @@ class Scenarios(CampaignCase):
         )
         # the contributor ends its session here; it cites the pending A/B in its journal's Evidence
         journal = ".campaign/demo/journal/faster.md"
-        text = (wt / journal).read_text().replace("## Evidence\n", f"## Evidence\n\nA/B: {screen}, {confirm}\n", 1)
+        text = (
+            self.record_path(wt, journal)
+            .read_text()
+            .replace("## Evidence\n", f"## Evidence\n\nA/B: {screen}, {confirm}\n", 1)
+        )
         self.assertIn(confirm, text)
         self.commit(wt, {journal: text}, "cite the A/B")
         time.sleep(1.1)  # the next idea lands a second after the submits, past `ran_at`'s whole second
@@ -149,15 +153,15 @@ class Scenarios(CampaignCase):
         self.verified("wal")
         self.ok(self.home, "accept", "wal", "durability", "--confirm", f"D1={probe}")
         self.ok(self.home, "land", "wal")
-        reviews = sorted(r.name for r in (self.home / ".campaign/demo/reviews").glob("*.md"))
+        reviews = sorted(r.name for r in (self.records / ".campaign/demo/reviews").glob("*.md"))
         self.assertEqual(reviews, ["wal-design.md", "wal-durability.md"])  # no recheck, no second round
 
     def test_f_an_interrupted_campaign_is_reconstructed_from_files(self) -> None:
         wt = self.started("half", files="app.py", risk="normal", check="unit=python3 app.py")
         self.commit(wt, {"app.py": "print('part one')\n"}, "part one")
-        work = wt / ".campaign/demo/journal/half.md"
+        work = self.record_path(wt, ".campaign/demo/journal/half.md")
         work.write_text(work.read_text().replace("State: working", "State: waiting on jobs (see Evidence)"))
-        self.git(wt, "commit", "-q", "-am", "work file: waiting")
+        self.git(self.records_of(wt, ".campaign"), "commit", "-q", "-am", "work file: waiting")
         (wt / "app.py").write_text("print('part two, unsaved')\n")
         jid = self.submit(wt, "--quest", "half", "--retries", "1", "--", "sleep 4")
         self.wait_until(lambda: self.job(jid)["state"] == "running" and "runner" in self.job(jid))

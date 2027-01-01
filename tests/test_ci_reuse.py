@@ -256,12 +256,12 @@ class CiReuse(CampaignCase):
         self.git(b, "merge", "-q", "--no-edit", "main")  # a clean merge, not pushed: no runs
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home)
+            c = tool.Campaign(self.records)
             self.assertTrue(tool.ci.ci_waiting(c, c.quests["b"]))
 
     def test_a_ci_criterion_counts_the_heads_ci_across_a_clean_merge(self) -> None:
         b, head = self.quest_green_at_head("10")
-        brief = self.home / ".campaign/demo/quests/b.md"
+        brief = self.records / ".campaign/demo/quests/b.md"
         text = brief.read_text().replace("None in this test.", "- A1 [ci] CI is green.")
         self.commit(self.home, {".campaign/demo/quests/b.md": text}, "b: a [ci] criterion")
         self.commit(self.home, {"other/o.txt": "1\n"})

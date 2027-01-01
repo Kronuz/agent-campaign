@@ -27,7 +27,7 @@ from .jobcmds import (
 from .jobs import all_jobs, load_job, matches_inputs, resolve_job, tag
 from .journals import journal_place
 from .leads import stuck_warnings
-from .repo import frozen, has_ref, main_branch, rev, same_repo
+from .repo import frozen, has_ref, main_branch, rev
 from .reuse import build_test, submit
 from .reviews import Gap, converge_gate
 from .runner import LIGHT_BUILD_JOBS, ensure_worker, reap
@@ -98,7 +98,7 @@ def housekeeping(c: Campaign) -> list[tuple[str, str]]:
         and any(
             (rel and (c.home / rel).exists())
             or has_ref(c.repo(p), b)
-            or (not same_repo(c.repo(p), c.home) and has_ref(c.home, b))
+            or (not c.in_home(c.repo(p)) and has_ref(c.home, b))
             or ((jp := journal_place(c, name)) is not None and jp.exists())
             for name, b, rel, _ in branches(c, pid)
         )

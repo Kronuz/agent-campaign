@@ -33,7 +33,7 @@ from .evidence import JOB_ID
 from .jobs import _jobs, all_jobs, slot_of
 from .journals import journal_place, journal_text, journals_at
 from .mail import notify
-from .repo import ancestor, common_dir, has_ref, main_branch, main_checkout, rev, same_repo
+from .repo import ancestor, common_dir, has_ref, main_branch, main_checkout, rev
 from .reuse import job_for_check
 from .runner import drop_slot, reap, slot_idle, worktree_remove
 from .state import branches, campaigns, gates
@@ -83,7 +83,7 @@ def job_needs() -> Json:
                 named.update(landing.get("later", []))
                 named.update(e["job"] for e in landing.get("evidence", []) if e.get("job"))
                 named.update(JOB_ID.findall(" ".join(landing.get("criteria", {}).values())))
-                home = same_repo(repo, c.home)
+                home = c.in_home(repo)
                 carried = (
                     journals_at(c, repo, landing["commit"], pid)
                     if home

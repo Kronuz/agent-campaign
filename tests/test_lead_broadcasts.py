@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import signal
 import subprocess
@@ -9,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from harness import SKILL, CampaignCase
+from harness import CAMPAIGN, SKILL, CampaignCase
 
 DIE_AT_RECORD = """
 import os, signal, sys
@@ -60,7 +61,7 @@ class LeadBroadcasts(CampaignCase):
         self.commit(self.clone, {"SKILL.md": subject + "\n"}, subject + (f"\n\n{body}" if body else ""))
         self.git(self.clone, "push", "-q", "origin", "main")  # moves the clone's origin/main: landed
         home, name, quest = by or (self.home, "demo", "tool")
-        path = home / ".campaign" / name / "state.json"
+        path = (self.records if home == self.home else home) / ".campaign" / name / "state.json"
         state = json.loads(path.read_text())
         state["quests"][quest]["landed"].append({"commit": self.git(self.clone, "rev-parse", "HEAD"), "final": False})
         path.write_text(json.dumps(state))
@@ -68,6 +69,69 @@ class LeadBroadcasts(CampaignCase):
 
     def install(self) -> None:
         self.git(self.skill, "pull", "-q", "--ff-only")
+
+    def test_a_lead_whose_records_are_moving_is_told_by_the_next_command(self) -> None:
+        """Re-review R4: the announcement before every command waits on no `campaign migrate`: the other
+        leads are told now, that one by the next command."""
+        self.ok(self.home, "status")
+        self.land("Teach leads the gate", "Leads: a send waits only on a move")
+        with open(self.records_git(self.others["one"]) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # one's records are moving
+            said = self.ok(self.others["two"], "status", timeout=60)
+            self.assertNotIn("not announced", said.text)
+            self.assertEqual({n: len(m) for n, m in self.all_mail().items()}, {"demo": 0, "one": 0, "two": 1})
+        self.ok(self.others["two"], "status")
+        self.assertEqual({n: len(m) for n, m in self.all_mail().items()}, {"demo": 0, "one": 1, "two": 1})
+
+    def test_a_lead_whose_undo_is_under_way_holds_up_no_other_lead_s_news(self) -> None:
+        """The move gate's rule at the announcement's load: a campaign is read under its gate, so one whose
+        `migrate --undo` passed its marker is passed over as moving, and told once its records are back."""
+        one = self.others["one"]
+        self.ok(one, "new", "q", "--title", "q", "--risk", "low", "--files", "x.py", "--check", "unit=true")
+        self.ok(one, "migrate")
+        self.ok(self.home, "status")
+        self.land("Teach leads the gate", "Leads: a send waits only on a move")
+        records = self.root / "one-campaign"
+        marker = records / ".campaign" / "one" / "state.json"
+        state = json.loads(marker.read_text())
+        state["migrated"].update(step="undoing", back=[])  # as the undo's first commit leaves it
+        marker.write_text(json.dumps(state))
+        with open(records / ".git" / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # and the undo holds its gate: it runs
+            said = self.ok(self.others["two"], "status", timeout=60)
+            self.assertNotIn("not announced", said.text)
+            self.assertEqual(len(self.lead_mail(self.others["two"], "two")), 1)
+        self.git(marker.parent, "checkout", "--", marker.name)
+        self.ok(one, "migrate", "--undo")
+        self.ok(self.others["two"], "status")
+        self.assertEqual({n: len(m) for n, m in self.all_mail().items()}, {"demo": 0, "one": 1, "two": 1})
+
+    def test_a_sender_whose_records_are_moving_holds_up_no_other_sender_s_peers(self) -> None:
+        """The converge rule's loop over senders: one whose outbox a `campaign migrate` holds is passed over
+        for the next in the same announcement, and its peers are told by the next command."""
+        quest = ("--title", "t", "--risk", "low", "--files", "SKILL.md", "--check", "unit=true")
+        self.ok(self.others["one"], "new", "tool", *quest, "--repo", "../agent-campaign")
+        self.ok(self.home, "config", "peers=far=/nowhere")
+        self.ok(self.others["one"], "config", "peers=farther=/nowhere")
+        self.ok(self.home, "status")
+        self.land("A change")
+
+        def queued() -> dict[str, list[str]]:
+            """The peers each sender's outbox holds a message for."""
+            found = {}
+            for name, home in (("demo", self.records), ("one", self.others["one"])):
+                ref = self.git(home, "for-each-ref", "--format=%(refname)", f"refs/campaign/outbox/{name}")
+                files = self.git(home, "ls-tree", "-r", "--name-only", ref).split() if ref else []
+                found[name] = [f.partition("/")[0] for f in files]
+            return found
+
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # demo, the first sender, is moving
+            said = self.ok(self.others["two"], "status", timeout=60)
+            self.assertNotIn("not announced", said.text)
+            self.assertEqual(queued(), {"demo": [], "one": ["farther"]})
+        self.ok(self.others["two"], "status")
+        self.assertEqual(queued(), {"demo": ["far"], "one": ["farther"]})
 
     def test_a_landed_commit_then_its_install_reach_each_other_lead_once(self) -> None:
         self.ok(self.home, "status")  # the first look records a baseline and tells nobody
@@ -210,6 +274,28 @@ class LeadBroadcasts(CampaignCase):
 
 
 class Broadcast(CampaignCase):
+    def test_a_message_that_waits_on_a_move_says_once_what_it_waits_for(self) -> None:
+        """Re-review N1: a send waits for a move as long as it lasts, and after a few seconds says so, once."""
+        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)  # demo's records are moving
+            sending = subprocess.Popen(
+                [sys.executable, str(CAMPAIGN), "message", "demo:", "during the move", "--from", "owner"],
+                cwd=self.root,
+                env=self.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.addCleanup(sending.kill)
+            with self.assertRaises(subprocess.TimeoutExpired, msg="the send did not wait for the move"):
+                sending.wait(timeout=7)
+        _, said = sending.communicate(timeout=60)
+        self.assertEqual(sending.returncode, 0, said)
+        waits = f"campaign: waiting for {self.records}: `campaign migrate` is moving its records"
+        self.assertEqual([line for line in said.splitlines() if "waiting for" in line], [waits])
+        mail = (self.records_git(self.home) / "campaign-mail" / "demo" / "@").glob("msg-*.json")
+        self.assertEqual([json.loads(f.read_text())["text"] for f in mail], ["during the move"])
+
     def test_message_all_reaches_every_other_lead_once(self) -> None:
         others = {name: self.repo(name, {"x.py": "1\n"}) for name in ("one", "two")}
         for name, home in others.items():

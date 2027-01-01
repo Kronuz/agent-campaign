@@ -98,13 +98,13 @@ class Converge(CampaignCase):
     def quest_with_criteria(self, pid: str = "feat", files: str = "app.py") -> Path:
         self.ok(self.home, "new", pid, "--title", pid, "--risk", "normal", "--check", "unit=python3 app.py")
         self.ok(self.home, "set", pid, f"files={files}", "lenses=correctness")
-        brief = self.home / f".campaign/demo/quests/{pid}.md"
+        brief = self.records / f".campaign/demo/quests/{pid}.md"
         text = brief.read_text()
         start = text.index("## Acceptance criteria")
         end = text.index("\n## ", start + 1)
         brief.write_text(f"{text[:start]}## Acceptance criteria\n\n{CRITERIA}{text[end:]}")
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-q", "-m", "criteria")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-q", "-m", "criteria")
         self.ok(self.home, "start", pid)
         wt = self.wt(pid)
         return wt
@@ -141,13 +141,13 @@ class Converge(CampaignCase):
 
     def architecture(self, text: str, when: int = 0, commit: bool = True) -> str:
         """Writes reviews/feat-architecture.md and commits it (dated WHEN when given); returns HEAD."""
-        path = self.home / ".campaign/demo/reviews/feat-architecture.md"
+        path = self.records / ".campaign/demo/reviews/feat-architecture.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         if commit:
-            self.git(self.home, "add", str(path))
+            self.git(self.records, "add", str(path))
             with self.dated(when) if when else contextlib.nullcontext():
-                self.git(self.home, "commit", "-qm", "architecture review")
+                self.git(self.records, "commit", "-qm", "architecture review")
         return self.git(self.records, "rev-parse", "HEAD")
 
     def undecidable(self) -> None:
@@ -203,7 +203,7 @@ class Converge(CampaignCase):
         self.quest_with_criteria()
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            c = tool.Campaign(self.home, "demo")
+            c = tool.Campaign(self.records, "demo")
             self.assertEqual(tool.reviews.converge_open(c, "feat", []), "")
             with mock.patch.object(tool.status, "treadmill", return_value="barren"):
                 self.assertIn(
@@ -236,8 +236,8 @@ class Converge(CampaignCase):
         wt = self.quest_with_criteria()
         self.rounds(["CHANGES"] * 3)
         self.ok(self.home, "converge", "feat", "--ruling", "one root accessor")
-        self.assertIn("Decisions", (self.home / ".campaign/demo/quests/feat.md").read_text())
-        self.assertIn("one root accessor", (self.home / ".campaign/demo/quests/feat.md").read_text())
+        self.assertIn("Decisions", (self.records / ".campaign/demo/quests/feat.md").read_text())
+        self.assertIn("one root accessor", (self.records / ".campaign/demo/quests/feat.md").read_text())
         self.assertIn("one root accessor", json.dumps(self.state()["converge"]["feat"]))
         self.assertIn("waits for a design-lens APPROVE", self.open_item())
         self.rounds(["APPROVE"], lens="design")  # a design approval that is before the ruling does not count
@@ -261,7 +261,7 @@ class Converge(CampaignCase):
         self.quest_with_criteria()
         self.rounds(["CHANGES"] * 3)
         self.fails(self.home, "converge", "feat", "--extend", "2", "--reason", "more time", match="PLAN.md")
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
         plan.write_text(
             plan.read_text().replace(table, f"{table}| D9 | 2026-12-14 | two more rounds for feat | owner | close |\n")
@@ -282,8 +282,8 @@ class Converge(CampaignCase):
             self.home, "converge", "feat", "--split", "feat-rest", "--criteria", "A1,A2,A3", match="every criterion"
         )
         self.ok(self.home, "converge", "feat", "--split", "feat-rest", "--criteria", "A2,A3")
-        old = (self.home / ".campaign/demo/quests/feat.md").read_text()
-        new = (self.home / ".campaign/demo/quests/feat-rest.md").read_text()
+        old = (self.records / ".campaign/demo/quests/feat.md").read_text()
+        new = (self.records / ".campaign/demo/quests/feat-rest.md").read_text()
         self.assertIn("- A1 first", old)
         self.assertNotIn("- A2 second", old)
         self.assertIn("- A2 second", new)
@@ -299,7 +299,7 @@ class Converge(CampaignCase):
 
     def test_a4_rewritten_review_files_still_count_every_round(self) -> None:
         self.quest_with_criteria()
-        folder = self.home / ".campaign/demo/reviews"
+        folder = self.records / ".campaign/demo/reviews"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "feat-correctness.md"
         for i, (at, head) in enumerate(HISTORY):
@@ -308,11 +308,11 @@ class Converge(CampaignCase):
                 "| ID | Blocking | Kind | Finding | Evidence | Fix |\n|---|---|---|---|---|---|\n"
                 + ("| F1 | yes | defect | f | p | f |\n" if "CHANGES" in "".join(head) else "")
             )
-            self.git(self.home, "add", ".")
+            self.git(self.records, "add", ".")
             env = self.env
             self.env = {**env, "GIT_COMMITTER_DATE": f"@{at} +0000", "GIT_AUTHOR_DATE": f"@{at} +0000"}
             try:
-                self.git(self.home, "commit", "-q", "--allow-empty", "-m", f"review round {i}")
+                self.git(self.records, "commit", "-q", "--allow-empty", "-m", f"review round {i}")
             finally:
                 self.env = env
         self.assertEqual(path.read_text().count("Commit:"), 1)  # the file holds the last round alone
@@ -327,7 +327,7 @@ class Converge(CampaignCase):
     def history(self, lens: str, pid: str = "feat") -> list[str]:
         tool = campaign_module()
         with mock.patch.dict(os.environ, self.env, clear=True):
-            return tool.reviews.review_history(tool.Campaign(self.home, "demo"), pid, lens)
+            return tool.reviews.review_history(tool.Campaign(self.records, "demo"), pid, lens)
 
     def test_f1_a_task_head_is_gated_too(self) -> None:
         wt = self.quest_with_criteria()
@@ -404,12 +404,12 @@ class Converge(CampaignCase):
 
     def test_f2_commitless_rounds_appended_are_positions(self) -> None:
         self.quest_with_criteria()
-        path = self.home / ".campaign/demo/reviews/feat-design.md"
+        path = self.records / ".campaign/demo/reviews/feat-design.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         rnd = "## Round {n}\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking | Kind |\n|---|---|---|\n| D{n} | yes | defect |\n\n"
         path.write_text("# feat review: design\n\n" + "".join(rnd.format(n=n) for n in (1, 2, 3)))
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-qm", "three design rounds")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-qm", "three design rounds")
         self.assertEqual(self.history("design"), ["CHANGES"] * 3)
 
     def test_a2_accept_is_never_refused_by_an_open_item(self) -> None:
@@ -432,15 +432,15 @@ class Converge(CampaignCase):
 
     def test_f2_a_commitless_round_rewritten_is_one_round(self) -> None:
         self.quest_with_criteria()
-        path = self.home / ".campaign/demo/reviews/feat-design.md"
+        path = self.records / ".campaign/demo/reviews/feat-design.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         for n in range(3):
             path.write_text(
                 "# feat review: design\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking | Kind |\n"
                 f"|---|---|---|\n| D1 | yes | defect{' ' * n} |\n"
             )
-            self.git(self.home, "add", ".")
-            self.git(self.home, "commit", "-qm", f"rev {n}")
+            self.git(self.records, "add", ".")
+            self.git(self.records, "commit", "-qm", f"rev {n}")
         self.assertEqual(self.history("design"), ["CHANGES"])
 
     def test_f2_a_ruling_adding_design_counts_from_its_own_history(self) -> None:
@@ -453,10 +453,10 @@ class Converge(CampaignCase):
     def test_f3_an_extend_of_one_round_can_land_that_round(self) -> None:
         wt = self.quest_with_criteria()
         self.rounds(["CHANGES"] * 3)
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
         plan.write_text(plan.read_text().replace(table, f"{table}| D9 | 2026-12-14 | one more round | owner | x |\n"))
-        self.git(self.home, "commit", "-qam", "plan")
+        self.git(self.records, "commit", "-qam", "plan")
         self.ok(self.home, "converge", "feat", "--extend", "1", "--reason", "D9")
         self.assertEqual(self.open_item(), "")
         head = self.commit(wt, {"app.py": "print('fixed')\n"})
@@ -467,16 +467,16 @@ class Converge(CampaignCase):
 
     def test_n7_split_moves_only_the_criteria_bullets(self) -> None:
         self.quest_with_criteria()
-        brief = self.home / ".campaign/demo/quests/feat.md"
+        brief = self.records / ".campaign/demo/quests/feat.md"
         brief.write_text(
             brief.read_text().replace("## Acceptance criteria\n\n", "## Acceptance criteria\n\n\n\n").rstrip()
             + "\n\n## Tasks\n\n- A2 a task bullet\n"
         )
-        self.git(self.home, "commit", "-qam", "tasks")
+        self.git(self.records, "commit", "-qam", "tasks")
         self.rounds(["CHANGES"] * 3)
         self.ok(self.home, "converge", "feat", "--split", "feat-rest", "--criteria", "A2")
         old = brief.read_text()
-        new = (self.home / ".campaign/demo/quests/feat-rest.md").read_text()
+        new = (self.records / ".campaign/demo/quests/feat-rest.md").read_text()
         self.assertIn("- A2 a task bullet", old)
         self.assertNotIn("- A2 second", old)
         self.assertIn("- A2 second: a test\n", new)
@@ -489,14 +489,14 @@ class Converge(CampaignCase):
             "# feat review: design\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking |\n|---|---|\n| D1 | yes |\n\n"
         )
         later = "## Round {n}\n\nVerdict: CHANGES\n\n## Findings\n\n| ID | Blocking |\n|---|---|\n| D{n} | yes |\n\n"
-        path = self.home / ".campaign/demo/reviews/feat-design.md"
+        path = self.records / ".campaign/demo/reviews/feat-design.md"
         path.parent.mkdir(parents=True, exist_ok=True)
 
         def revise(texts: list[str]) -> None:
             for n, text in enumerate(texts):
                 path.write_text(text)
-                self.git(self.home, "add", ".")
-                self.git(self.home, "commit", "-qm", f"design revision {n}")
+                self.git(self.records, "add", ".")
+                self.git(self.records, "commit", "-qm", f"design revision {n}")
 
         self.quest_with_criteria()
         revise([round1, round1.replace("Verdict: CHANGES", "Verdict: REJECT")])
@@ -645,11 +645,11 @@ class Converge(CampaignCase):
 
     def test_f2_extend_records_the_architecture_commit_not_plan_ids(self) -> None:
         self.quest_with_criteria()
-        plan = self.home / ".campaign/demo/PLAN.md"
+        plan = self.records / ".campaign/demo/PLAN.md"
         table = "| ID | Date | Decision | By | Why |\n|---|---|---|---|---|\n"
         plan.write_text(plan.read_text().replace(table, f"{table}| D9 | 2026-12-14 | more rounds | owner | close |\n"))
-        self.git(self.home, "add", ".")
-        self.git(self.home, "commit", "-qm", "plan")
+        self.git(self.records, "add", ".")
+        self.git(self.records, "commit", "-qm", "plan")
         self.rounds(["CHANGES"] * 3)
         self.ok(self.home, "converge", "feat", "--extend", "1", "--reason", "D9")
         self.assertNotIn("architecture", self.state()["converge"]["feat"]["decisions"][0])
@@ -755,7 +755,7 @@ class Converge(CampaignCase):
         wt, go, jid = self.ruled_with_a_held_job()
         go2 = self.root / "go2"
         other = self.submit(wt, "--", f"python3 gate.py {go2}")  # a waiter of no quest: no round of feat
-        journal = wt / ".campaign/demo/journal/feat.md"
+        journal = self.record_path(wt, ".campaign/demo/journal/feat.md")
         text = journal.read_text().replace(
             "State: ready for review at", f"State: waiting on jobs {jid} {other}; ready at"
         )

@@ -22,9 +22,9 @@ class FailsWithout(CampaignCase):
     def quest_with_a_test(self) -> Path:
         """Quest `fix` with criterion A1, its fix committed, and its plain test passing at the head."""
         wt = self.started("fix", files="app.py")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(wt, {"app.py": "print(2)\n"})
         self.submit(wt, "--quest", "fix", "--for", "A1", "--", "python3 app.py | grep -q 2")
         self.ok(self.home, "verify", "fix")

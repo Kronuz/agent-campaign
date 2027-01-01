@@ -102,9 +102,9 @@ class RefMutants(CampaignCase):
         super().setUp()
         self.other = self.repo("other", {"t.py": "print('a test')\n"})
         self.work = self.started("fix", files="app.py,lib/**")
-        brief = self.home / ".campaign/demo/quests/fix.md"
+        brief = self.records / ".campaign/demo/quests/fix.md"
         brief.write_text(brief.read_text().replace("None in this test.", "- A1 prints two: a regression test"))
-        self.git(self.home, "commit", "-qam", "criteria")
+        self.git(self.records, "commit", "-qam", "criteria")
         self.commit(self.work, {"app.py": "print(2)\nprint('tail')\n"})
         self.commit(self.work, {"app.py": "print(1)\nprint('tail')\n"}, "mutant: revert the fix")
         self.mutant = self.git(self.work, "rev-parse", "HEAD")

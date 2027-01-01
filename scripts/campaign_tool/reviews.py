@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import os
 import re
@@ -57,11 +56,11 @@ from .repo import (
     has_ref,
     is_meta,
     lead_file,
+    locked,
     main_branch,
     merge_base,
     on_commits,
     rev,
-    same_repo,
 )
 from .reuse import doc_path, job_at, job_with_key
 from .state import criteria_hash, dead_end, lens_floor, outside
@@ -786,7 +785,7 @@ def landing_gap_kinds(
     owned = [x for x in paths if lead_file(x)]
     if owned:
         gaps.append(Gap("files", f"{p['branch']} edits the lead's files: {', '.join(owned)}"))
-    apart = not same_repo(repo, c.home)
+    apart = not c.in_home(repo)
     if apart:
         meta = [x for x in paths if is_meta(x)]
         if meta:
@@ -954,20 +953,10 @@ def review_gaps(c: Campaign, pid: str, target: str, main_head: str) -> list[str]
 @contextlib.contextmanager
 def repo_lock(c: Campaign, repo: Path) -> Generator[None, None, None]:
     """The lock of a repository other than the home: one campaign writes to it at a time."""
-    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    if common == Path(git(c.home, "rev-parse", "--path-format=absolute", "--git-common-dir")):
+    if c.in_home(repo):
         yield
         return
-    deadline = time.time() + float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))
-    with open(common / "campaign.lock", "w") as fh:
-        while True:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.time() > deadline:  # bounded, so two campaigns landing into each other never deadlock
-                    die(f"{repo} is busy: another campaign is writing to it; retry")
-                time.sleep(0.2)
+    with locked(repo, wait=float(os.environ.get("CAMPAIGN_LOCK_WAIT", "120"))):
         yield
 
 

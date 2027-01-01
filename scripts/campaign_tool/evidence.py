@@ -21,10 +21,10 @@ from .core import (
     CI_CHECK,
     CI_CITE,
     FAILED,
-    META,
     TERMINAL,
     CampaignError,
     Json,
+    campaign_dir,
     csv,
     die,
     git,
@@ -77,7 +77,7 @@ from .reuse import (
     standing,
     tested_docs,
 )
-from .state import branches, campaigns, gates
+from .state import branches, gates
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
@@ -107,13 +107,16 @@ def journal_states(c: Campaign, p: Json, name: str, branch: str) -> tuple[str, l
         return "", [], ""  # a quest not started, or its branch gone: no State
     key = (str(repo), str(c.home), path, rev(repo, branch), rev(c.home, branch))
     if key not in _states:
-        _states[key] = read_states(c.home, repo, path, key[3], key[4])
+        _states[key] = read_states(c.home, repo, path, key[3], key[4], mine=c.in_home(repo))
     return _states[key]
 
 
-def read_states(home: Path, repo: Path, path: str, head: str, journal: str) -> tuple[str, list[State], str]:
-    """`journal_states` at the code's HEAD and the journal's JOURNAL commit. In one repository it walks
-    only the commits since the code; across two, the journal's history back to the code's time."""
+def read_states(
+    home: Path, repo: Path, path: str, head: str, journal: str, *, mine: bool
+) -> tuple[str, list[State], str]:
+    """`journal_states` at the code's HEAD and the journal's JOURNAL commit. In one repository (MINE: the
+    code is in the home) it walks only the commits since the code; across two, the journal's history back
+    to the code's time."""
     code = str(
         on_commits(
             ("code-commit", str(repo), head),
@@ -121,7 +124,6 @@ def read_states(home: Path, repo: Path, path: str, head: str, journal: str) -> t
         )
     )
     k, k_at = code.split() if code else ("", "0")
-    mine = same_repo(repo, home)
     base = parent_of(home, k) if mine and k else ""  # the code's parent bounds the walk
     after: list[State] = []
     walk = (f"{base}..{journal}" if base else journal, "--", path)
@@ -201,12 +203,7 @@ def campaign_at(ident: str, c: Campaign | None) -> Campaign | None:
         return c
     if not ident:
         return None
-    where = Path(ident)
-    if where.parent.is_symlink():  # a `.campaign` link names the records' home
-        where = where.parent.resolve() / where.name
-    if not (where / "state.json").exists():  # a campaign that moved keeps its old directory as its ident
-        moved = [e for e in campaigns().values() if e["state"].get("ident") == ident]
-        where = Path(moved[0]["home"]) / META / moved[0]["state"]["campaign"] if moved else where
+    where = campaign_dir(ident)
     now = (0, 0, 0)
     with contextlib.suppress(OSError):
         st = (where / "state.json").stat()
