@@ -154,9 +154,9 @@ def switch(code: Path, c: Campaign, main: str) -> bool:
     completes it. False when $STOP ends the run."""
     mark = c.state["migrated"]
     fresh, stop = mark["step"] == "copied", os.environ.get(STOP)
-    c.point()
-    register(c.name, c.home)
     if fresh:
+        c.point()
+        register(c.name, c.home)
         mark["step"] = "switched"
         c.save(f"campaign: {c.name}'s records are written here from now on")
     flown, live = mark.get("flying", {}), flying(c)
