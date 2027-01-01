@@ -574,10 +574,10 @@ def lead_todo(jobs: list[Json], now: float) -> bool:
     live = [(name, home, lead) for name, home, lead in led if spaces is not None and lead in spaces]
     for name, home, lead in live:  # without a live lead, the items wait for the next one
         try:
-            c = Campaign(home, name)
-        except (CampaignError, OSError):
+            with sending(home, name, 0) as c:  # read under its gate, as every look: a moving one is passed over
+                rec = todo_mail(c).get(c.ident) or {}
+        except (Busy, CampaignError, OSError):
             continue
-        rec = todo_mail(c).get(c.ident) or {}
         looked = max(float(rec.get("looked", float("-inf"))), _failed.get(c.ident, float("-inf")))
         if now - looked >= mail_every():
             due.append((looked, c, spaces[lead] if spaces else ""))

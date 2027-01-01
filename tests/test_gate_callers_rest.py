@@ -228,7 +228,8 @@ def calls(node: ast.AST) -> str:
 def loads_outside_gate(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[int]:
     """The lines of FN (not its nested functions) that load a campaign outside a `with sending(...)`, when FN
     sends."""
-    sends, loads = False, []
+    sends = False
+    loads: list[int] = []
 
     def visit(node: ast.AST, gated: bool) -> None:
         nonlocal sends
@@ -237,7 +238,7 @@ def loads_outside_gate(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[int]:
                 continue
             name = calls(child)
             sends = sends or name in SENDS
-            if name in LOADS and not gated:
+            if isinstance(child, ast.Call) and name in LOADS and not gated:
                 loads.append(child.lineno)
             inner = gated or (
                 isinstance(child, ast.With) and any(calls(x.context_expr) == "sending" for x in child.items)
