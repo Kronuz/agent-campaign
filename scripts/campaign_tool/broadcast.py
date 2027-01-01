@@ -13,7 +13,7 @@ from collections.abc import Collection, Generator
 from pathlib import Path
 from typing import Any
 
-from .campaign import find_campaign, reached, resolved
+from .campaign import placed, resolved
 from .core import (
     SKILL,
     Busy,
@@ -28,7 +28,7 @@ from .core import (
     registered,
     write_json,
 )
-from .mail import inbox, leave_message, peers, send_message
+from .mail import deliver, inbox, peers, push_outbox, put, queue_message, sending
 from .repo import SHA
 from .state import campaigns
 
@@ -221,7 +221,7 @@ def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen:
     """Campaign NAME's lead gets one message per kind whose commit moved since it was last told (a
     campaign never told starts from the commits seen before this change), naming, for a landing, the
     commits its own landings do not contain (none left: nothing is sent); an install names them all.
-    It is read under its move gate (`reached`). False when its records are moving: nothing is recorded
+    It is read under its move gate (`sending`). False when its records are moving: nothing is recorded
     for the kinds left."""
     path = notices() / f"{name}.json"
     record = read_json(path) or {}
@@ -231,16 +231,19 @@ def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen:
         if not head or last == head:
             continue
         key = f"skill {kind} {head}"
+        sent: tuple[Path, Json] | None = None
         try:
-            c = reached(Path(info["home"]), name, 0)
-            held = [*inbox(c, "", settled_too=True), *c.state.get("messages", [])]
-            if not any(m.get("notice") == key for m in held):
-                repo = source if kind == LANDED and source else skill
-                skip = landed_by(info, repo) if kind == LANDED else ()
-                if text := describe(kind, skill, repo, last, head, skip=skip):
-                    leave_message(c, "", text, by, wait=0, notice=key)
+            with sending(Path(info["home"]), name, 0) as c:
+                held = [*inbox(c, "", settled_too=True), *c.state.get("messages", [])]
+                if not any(m.get("notice") == key for m in held):
+                    repo = source if kind == LANDED and source else skill
+                    skip = landed_by(info, repo) if kind == LANDED else ()
+                    if text := describe(kind, skill, repo, last, head, skip=skip):
+                        sent = put(c, "", text, by, notice=key)
         except Busy:
             return False
+        if sent:
+            deliver(c, *sent, "")
         record[kind] = head
         write_json(path, record)
     return True
@@ -253,26 +256,26 @@ def tell_far(registered: Json, senders: list[str], *, skill: Path, source: Path,
     done = True
     for sender in senders:
         try:
-            c = reached(Path(registered[sender]["home"]), sender, 0)
+            with sending(Path(registered[sender]["home"]), sender, 0) as c:
+                queued = False
+                for peer in peers(c):
+                    if peer in registered:
+                        continue  # told here, as a campaign of this machine
+                    path = notices() / "peers" / f"{peer}.json"
+                    record = read_json(path) or {}
+                    last = record.get(LANDED) or seen.get(LANDED) or head
+                    if last == head:
+                        continue
+                    text = describe(LANDED, skill, source, last, head)
+                    queue_message(c, peer, "", text, "campaign", uid=f"{sender}-skill-{LANDED}-{head[:12]}")
+                    queued = True
+                    record[LANDED] = head
+                    write_json(path, record)
         except Busy:
             done = False
             continue
-        for peer in peers(c):
-            if peer in registered:
-                continue  # told here, as a campaign of this machine
-            path = notices() / "peers" / f"{peer}.json"
-            record = read_json(path) or {}
-            last = record.get(LANDED) or seen.get(LANDED) or head
-            if last == head:
-                continue
-            text = describe(LANDED, skill, source, last, head)
-            try:
-                send_message(c, peer, "", text, "campaign", uid=f"{sender}-skill-{LANDED}-{head[:12]}", wait=0)
-            except Busy:
-                done = False
-                break
-            record[LANDED] = head
-            write_json(path, record)
+        if queued:
+            push_outbox(c)
     return done
 
 
@@ -314,25 +317,30 @@ def cmd_broadcast(a: argparse.Namespace) -> int:
         die("--all takes only the message's TEXT: every other campaign's lead receives it")
     text = a.quest
     try:
-        here = find_campaign(Path.cwd())
+        home, me = placed(Path.cwd())  # the sender's own campaign, loaded only under its gate
     except CampaignError as e:
         die(f"{e}; --all sends from a campaign (its checkouts, or --campaign NAME)")
-    by = f"{here.name}: {a.by}"
+    by = f"{me}: {a.by}"
     registered = campaigns()
     sent: list[str] = []
     for name, info in registered.items():
-        if name == here.name:
+        if name == me:
             continue
-        c = reached(Path(info["home"]), name)
-        if any(m["text"] == text and m.get("origin") == here.name for m in inbox(c, "")):
-            print(f"{name}'s lead holds this message open already")
-            continue
-        sent.append(f"{leave_message(c, '', text, by, here.name)} for {name}'s lead")
-    uid = f"{here.name}-all-{hashlib.sha256(text.encode()).hexdigest()[:12]}"  # a resend is a no-op
-    for peer in peers(here):
-        if peer not in registered:
-            sent.append(
-                f"{send_message(here, peer, '', text, a.by, uid=uid)} for {peer}'s lead, in {here.name}'s outbox"
-            )
+        with sending(Path(info["home"]), name) as c:
+            if any(m["text"] == text and m.get("origin") == me for m in inbox(c, "")):
+                print(f"{name}'s lead holds this message open already")
+                continue
+            path, message = put(c, "", text, by, me)
+        deliver(c, path, message, "")
+        sent.append(f"{message['id']} for {name}'s lead")
+    uid = f"{me}-all-{hashlib.sha256(text.encode()).hexdigest()[:12]}"  # a resend is a no-op
+    with sending(home, me) as here:
+        far = [peer for peer in peers(here) if peer not in registered]
+        sent += [
+            f"{queue_message(here, peer, '', text, a.by, uid=uid)} for {peer}'s lead, in {here.name}'s outbox"
+            for peer in far
+        ]
+    if far:
+        push_outbox(here)
     print("\n".join(sent) if sent else "no other campaign's lead to tell, here or among the peers")
     return 0

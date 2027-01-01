@@ -485,7 +485,7 @@ def mail_todo(c: Campaign, jobs: list[Json], now: float, workspace: str) -> bool
     lock is held: a look that read it before another's mail or the lead's close never acts on it. The
     look holds C's move gate (`sending`) from before its record to its message, asked without waiting:
     during `campaign migrate` it raises `Busy` with nothing recorded, and the next one looks again."""
-    with sending(c, 0) as here, open(todo_mail_file(here).with_suffix(".lock"), "w") as lock:
+    with sending(c.home, c.name, 0) as here, open(todo_mail_file(here).with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         pending, sent = mail_pass(Campaign(here.home, here.name), jobs, now, workspace)
     if sent:
