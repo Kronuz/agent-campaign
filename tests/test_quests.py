@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -17,6 +18,31 @@ from harness import CAMPAIGN, CampaignCase, campaign_module
 
 
 class Quests(CampaignCase):
+    def test_a_wait_for_a_writer_says_what_is_held_and_blames_no_other_campaign(self) -> None:
+        """Design re-review D3, correctness N3: a command that waits 5 seconds for its home's writer lock says
+        once what is held; the writer may be its own campaign's, so it names none. A reader and a writer."""
+        self.started("fix", files="app.py")
+        with open(self.records_git(self.home) / "campaign.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # the lead's own landing holds the home
+            waiting = [
+                subprocess.Popen(
+                    [sys.executable, str(CAMPAIGN), *command],
+                    cwd=self.home,
+                    env=self.env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for command in (("wait", "--commits", "--timeout", "1"), ("config", "suite=true"))
+            ]
+            for command in waiting:
+                self.addCleanup(command.kill)
+            with self.assertRaises(subprocess.TimeoutExpired, msg="a command did not wait for the writer"):
+                waiting[1].wait(timeout=9)
+        said = [command.communicate(timeout=60)[1] for command in waiting]
+        notice = f"campaign: waiting for {self.records}: a command is writing its records or its main"
+        self.assertEqual([[line for line in err.splitlines() if "waiting for" in line] for err in said], [[notice]] * 2)
+
     def test_a_start_that_cannot_tell_an_overlapping_campaign_makes_nothing(self) -> None:
         """The move gate's rule at `start`: its notice to another campaign goes before anything is made, so one
         whose `migrate --undo` is under way refuses the start whole, and the start after the undo tells it."""
