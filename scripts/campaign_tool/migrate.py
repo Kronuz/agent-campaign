@@ -181,7 +181,6 @@ def switch(code: Path, c: Campaign, main: str) -> bool:
 
 def sweep(src: Path, c: Campaign) -> None:
     """Moves what campaign C keeps in SRC's common git directory to its home's: machine files and outbox."""
-    move_machine(src, c)
     move_outbox(src, c.home, c.name)
 
 
