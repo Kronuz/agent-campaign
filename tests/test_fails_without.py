@@ -3,14 +3,13 @@ ran and failed."""
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from harness import CampaignCase, campaign_module, scratch
+from harness import CampaignCase, campaign_module, scratch, write_job_state
 
 RUN_PY = Path(__file__).resolve().parent / "run.py"
 BARE_RUN_PY = f"mkdir e && cp {RUN_PY} e/ && env -u CAMPAIGN_RUN_PY python3 e/run.py"  # a copy beside no test
@@ -94,8 +93,9 @@ class FailsWithout(CampaignCase):
         jids = self.mutants(wt, *(["--", cmd] for cmd, _ in cases))
         self.refused(wt, jids, *(f"{none} (exit {code})" for _, code in cases))
         old = jids[0]  # finished "done" by the rule before this one: status re-reads its log
-        path = self.root / "jobs" / old / "state.json"
-        path.write_text(json.dumps({**self.job(old), "state": "done", "note": "the test failed without the fix"}))
+        write_job_state(
+            self.root / "jobs" / old, {**self.job(old), "state": "done", "note": "the test failed without the fix"}
+        )
         self.assertIn(f"{old} done: {none} (exit 2)", self.ok(wt, "brief").out)
         self.assertNotIn("A1  met", self.ok(self.home, "status", "fix").out)
 

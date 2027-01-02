@@ -23,7 +23,7 @@ from unittest import mock
 
 import harness  # first: it puts the tools' directory on sys.path
 import quiet
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 NOW = 1_800_000_000.0
 DAY = 86_400.0
@@ -326,7 +326,7 @@ class WorkerWritesIdleLog(CampaignCase):
         spec: dict[str, Any] = {"cmd": "true", "level": level, "minutes": 10, "repo": str(self.home), "cwd": ""}
         spec.update(campaign="", quest="", submitted=time.time() - 60, after=[], priority=1)
         (d / "spec.json").write_text(json.dumps(spec))
-        (d / "state.json").write_text(json.dumps(st))
+        write_job_state(d, st)
         (d / "heartbeat").touch()
         return d
 

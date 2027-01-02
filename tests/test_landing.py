@@ -6,7 +6,7 @@ import json
 import os
 import time
 
-from harness import CampaignCase
+from harness import CampaignCase, write_job_state
 
 
 class FeatureModel(CampaignCase):
@@ -652,10 +652,9 @@ class Recovery(CampaignCase):
         self.verified("fix")
         self.ok(self.home, "land", "fix", "--keep")
         loose = self.submit(self.home, "--sync", "--", "true loose")
-        state = self.root / "jobs" / loose / "state.json"
-        data = json.loads(state.read_text())
+        data = self.job(loose)
         data["ended"] = time.time() - 30 * 86400
-        state.write_text(json.dumps(data))
+        write_job_state(self.root / "jobs" / loose, data)
         out = self.ok(self.home, "check").out
         self.assertIn("still have worktrees or branches: fix", out)
         self.assertIn("would delete 1 job", out)

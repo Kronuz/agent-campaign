@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from harness import CAMPAIGN, CampaignCase, alive, campaign_module
+from harness import CAMPAIGN, CampaignCase, alive, campaign_module, write_job_state
 from test_traced_parity import STANDIN
 
 # forks twice and leaves the session, so neither its group nor its session is the job's; then it
@@ -352,7 +352,7 @@ class Voids(CampaignCase):
         d = self.root / "jobs" / jid
         d.mkdir(parents=True)
         (d / "spec.json").write_text(json.dumps(spec))
-        (d / "state.json").write_text(json.dumps(state))
+        write_job_state(d, state)
         return {"id": jid, "dir": d, "spec": spec, "state": state}
 
     def saved(self, jid: str) -> dict[str, Any]:

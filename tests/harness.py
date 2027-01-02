@@ -137,6 +137,19 @@ def campaign_module() -> ModuleType:
     return tool_module(CAMPAIGN_CODE)
 
 
+def write_job_state(job: Path, state: dict[str, Any] | str, in_place: bool = False) -> None:
+    """Writes job directory JOB's state.json as the tool does, by rename, so a live worker never reads
+    it half-written: STATE as JSON, or a str as it is (a corrupt record). IN_PLACE keeps its inode, for
+    a reader that must notice an in-place edit. The one way a test writes a job's state."""
+    from campaign_tool.core import atomic_write  # noqa: PLC0415  # the tool's own, once a test writes
+
+    text = state if isinstance(state, str) else json.dumps(state)
+    if in_place:
+        (job / "state.json").write_text(text)
+    else:
+        atomic_write(job / "state.json", text)
+
+
 def alone(test: Callable[..., None]) -> Callable[..., None]:
     """Marks a test that loads the whole machine or times it: run.py runs it with nothing beside it."""
     test.__dict__["alone"] = True

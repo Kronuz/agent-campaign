@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 FAIL_UNTIL_A3 = 'case "$(basename "$JOB_DIR")" in a3) exit 0;; esac; echo "boom in $(basename "$JOB_DIR")"; exit 1'
 
@@ -77,12 +77,12 @@ class Record(unittest.TestCase):
             (d / "spec.json").write_text(
                 json.dumps({"cmd": "false", "level": "none", "retries": 2, "retry_failed": True})
             )
-            (d / "state.json").write_text(json.dumps({"state": "running", "attempt": 1}))
+            write_job_state(d, {"state": "running", "attempt": 1})
             self.assertTrue(module.finish(module.read_job(d), 1, "failed"))
             fresh = module.read_job(d)  # what a restarted worker or a rebooted host reads
             self.assertEqual((fresh["state"]["state"], fresh["state"]["attempt"]), ("queued", 2))
             self.assertEqual(fresh["spec"]["retries"], 2)
-            (d / "state.json").write_text(json.dumps({"state": "running", "attempt": 3}))
+            write_job_state(d, {"state": "running", "attempt": 3})
             module.finish(module.read_job(d), 1, "failed")
             self.assertEqual(module.read_job(d)["state"]["state"], "failed")
 
