@@ -1395,21 +1395,13 @@ def requeue(job: Json, note: str) -> None:
     shutil.rmtree(job["dir"] / "claim", ignore_errors=True)
 
 
-def waiters(jid: str) -> list[str]:
-    """The pending jobs that run after JID, as the store lists them now."""
-    return [
-        w["id"] for w in all_jobs() if jid in w["spec"].get("after", []) and w["state"].get("state") not in TERMINAL
-    ]
-
-
 def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) -> int:
     """Cancels each of JOBS that is `superseded`, its reason its note, and returns how many. VERDICTS
     keeps each queued job's verdict with what it watched (`watched`), so a job is judged again only
     once that moved. A job a kept pending job runs after is kept. A cancel reads the job's askers,
     judges it afresh (Evidence read now), claims it as a skip does and finishes it at once; then reads
     its askers again, and one recorded since returns it to the queue: a submit handed it records its
-    asker, then reads the state (`reuse.handed`), so one of the two sees the other. So does a pending
-    job queued after it since JOBS was listed (`waiters`): the next tick judges that job first."""
+    asker, then reads the state (`reuse.handed`), so one of the two sees the other."""
     quests: dict[Seen, str] = {}
     cited: dict[Asker, set[str]] = {}
     queued = {j["id"]: j for j in jobs if j["state"].get("state") == "queued" and j["spec"].get("quest")}
@@ -1444,10 +1436,8 @@ def cancel_superseded(jobs: list[Json], verdicts: dict[str, tuple[str, str]]) ->
             waited.update(j["spec"].get("after", []))
             continue
         finish(load_job(j["dir"]), -1, "cancelled", note=why)
-        late = waiters(jid)
-        if askers(j) != who or late:  # a submit was handed it, or queued a job after it, since JOBS
-            since = f"{late[0]}, queued since, runs after it" if late else "asked for as it was cancelled"
-            requeue(j, f"kept at {stamp()}: {since} ({why})")
+        if askers(j) != who:  # a submit was handed it meanwhile
+            requeue(j, f"kept at {stamp()}: asked for as it was cancelled ({why})")
             waited.update(j["spec"].get("after", []))
             continue
         cancelled += 1
