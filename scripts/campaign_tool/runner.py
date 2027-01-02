@@ -1386,6 +1386,9 @@ GIT_HELPER = re.compile(r"^\S*\bgit\b.* cat-file --batch")  # the tool's own (`r
 HOLD_WAIT = float(os.environ.get("CAMPAIGN_HOLD_WAIT_SECONDS", str(2 * 3600)))
 
 
+_UNREAD = [True]
+
+
 def stalled(job: Json) -> str:
     """Why running JOB's live runner is stalled, "" when it is not: past its start by its minutes plus
     HOLD_WAIT, its session runs nothing but the runner and the tool's own `git cat-file` helpers: no
@@ -1405,6 +1408,9 @@ def stalled(job: Json) -> str:
         return ""  # gone: its heartbeat goes stale, and reap finds it lost
     for pid in session_pids(sid):
         command = sh(["ps", "-ww", "-o", "command=", "-p", str(pid)], check=False)
+        if _UNREAD and pid != runner and command.startswith("git "):  # probe: macOS ps's unread command, once
+            _UNREAD.clear()
+            command = "(git)"
         if pid != runner and command and not GIT_HELPER.search(command):
             return ""
     return f"stalled {(time.time() - since) / 60:.0f} minutes past its start with no quiet hold and no command"
