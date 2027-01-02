@@ -17,6 +17,7 @@ from unittest import mock
 from harness import CAMPAIGN, CampaignCase, campaign_module
 
 TREE = {"windows": [{"workspaces": [{"id": "ws-lead", "panes": [{"surfaces": [{"id": "surface-lead"}]}]}]}]}
+SPACES = {"surface-lead": "ws-lead"}  # TREE as `surface_spaces` reads it
 
 
 class TodoMail(CampaignCase):
@@ -40,11 +41,16 @@ class TodoMail(CampaignCase):
             self.ok(self.home, "new", pid, "--title", pid, "--risk", "low", "--files", f"{pid}.py")
 
     def look(self, at: float) -> None:
-        """One worker tick AT seconds after the test began (the fake clock)."""
+        """One worker tick AT seconds after the test began (the fake clock). cmux lists SPACES with no
+        exec of the stub: one stalled under load past cmux's 10-second bound would list no lead."""
         with mock.patch.dict(os.environ, self.env, clear=True):
             if self.tool is None:
                 self.tool = campaign_module()
-            self.tool.todo.lead_todo(self.tool.all_jobs(), self.t0 + at)
+            by_todo, by_mail = (
+                mock.patch.object(m, "surface_spaces", lambda: dict(SPACES)) for m in (self.tool.todo, self.tool.mail)
+            )
+            with by_todo, by_mail:
+                self.tool.todo.lead_todo(self.tool.all_jobs(), self.t0 + at)
 
     def mail(self) -> list[dict[str, Any]]:
         """Every message the lead's mailbox holds, closed ones included, oldest first."""
@@ -96,19 +102,13 @@ class TodoMail(CampaignCase):
                     raise AssertionError(f"the tick waited on the move: {asks}")
             flock(fd, op)
 
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            self.tool = campaign_module()
-        # cmux lists the lead, with no exec of the stub: one stalled under load past cmux's 10-second bound
-        # leaves the tick with no live lead, so it never reaches the gate
-        listed = mock.patch.object(self.tool.todo, "surface_spaces", lambda: {"surface-lead": "ws-lead"})
-        with listed, open(path, "a") as gate:
+        with open(path, "a") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)  # the campaign's records are moving
             with mock.patch.object(fcntl, "flock", ask):
                 self.look(0)
             self.assertEqual([bool(op & fcntl.LOCK_NB) for op in asks], [True], "one ask, without waiting")
             self.assertEqual(self.todo_mail(), [])
-        with listed:
-            self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
+        self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
         self.assertEqual(["`campaign start top`" in m["text"] for m in self.todo_mail()], [True])
 
     def test_a_campaign_whose_records_are_moving_holds_up_no_other_campaign_s_to_do(self) -> None:
