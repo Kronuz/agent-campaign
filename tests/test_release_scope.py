@@ -268,7 +268,7 @@ class ReleaseScope(CampaignCase):
         self.assertEqual(unlocked, ["unlocks: g"])
         self.assertEqual(self.scopes()["b"], "after release")
 
-    def test_the_release_line_shows_growth_and_never_refuses_it(self) -> None:
+    def test_the_release_line_shows_growth(self) -> None:
         self.plan("a", "app.py", "R")
         self.plan("a2", "lib/**", "R")
         self.plan("e", "notes/**")
@@ -277,7 +277,7 @@ class ReleaseScope(CampaignCase):
         self.assertEqual(self.state()["release_size"], 2)
         line = self.ok(self.home, "status").out.splitlines()[1]
         self.assertIn("release R: 0 of 2 quests landed; 0 of 0 criteria with evidence", line)
-        self.ok(self.home, "set", "e", "milestone=R")  # free, never refused
+        self.ok(self.home, "set", "e", "milestone=R", "--owner", "e ships with R")  # a join needs a cause
         line = self.ok(self.home, "status").out.splitlines()[1]
         self.assertIn("release R: 0 of 3 quests landed, 2 when set; 0 of 0 criteria with evidence", line)
         self.assertEqual(self.scopes()["e"], "release")

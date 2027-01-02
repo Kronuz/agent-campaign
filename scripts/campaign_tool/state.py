@@ -207,6 +207,7 @@ QUEST_FIELDS: dict[str, type] = {
     "hunt": str,  # the first words of the hunt row it closes when it lands
     "scope": str,  # finishing: in flight with commits ahead of main when the release was set
     "off_release": str,  # why an after-release quest was started anyway
+    "joined": dict,  # why it joined a set release: at, milestone, and job with what, or owner
     "updated": str,
 }
 
@@ -373,11 +374,12 @@ def record_scopes(c: Campaign) -> None:
 
 
 def clear_scopes(c: Campaign) -> None:
-    """Forgets every mark, off-release reason and the release's size: the campaign has no release."""
+    """Forgets every mark, off-release reason, join cause and the release's size: the campaign has no release."""
     c.state.pop("release_size", None)
     for p in c.quests.values():
         p.pop("scope", None)
         p.pop("off_release", None)
+        p.pop("joined", None)
 
 
 def offered(c: Campaign, p: Json) -> bool:
@@ -397,6 +399,13 @@ def off_release(c: Campaign, pid: str, reason: str | None) -> None:
         )
     if reason:
         p["off_release"] = reason
+
+
+def joined_text(cause: Json) -> str:
+    """A recorded join's cause, as status and the to-do say it."""
+    said = [f"blocks the release: job {cause['job']} failed ({cause.get('what', '')})"] if cause.get("job") else []
+    said += [f"the owner: {cause['owner']}"] if cause.get("owner") else []
+    return f"joined {cause['milestone']} {cause['at'][:16]}, " + "; ".join(said)
 
 
 def unstarted_waits(c: Campaign, p: Json) -> list[str]:

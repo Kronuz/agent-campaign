@@ -96,6 +96,16 @@ def message_or_all(a: argparse.Namespace) -> int:
     return cmd_broadcast(a) if a.all else cmd_message(a)
 
 
+def release_causes(p: argparse.ArgumentParser) -> None:
+    """The causes `new` and `set` take for a quest joining a set release, recorded with it."""
+    p.add_argument(
+        "--blocks-release",
+        metavar="JOB",
+        help="with a release set, join it: JOB failed for a quest already in it, or ran campaign-wide",
+    )
+    p.add_argument("--owner", metavar="QUOTE", help="with a release set, join it: the owner's words")
+
+
 def parser() -> argparse.ArgumentParser:
     ap = Parser(
         prog="campaign", description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -180,6 +190,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--consumes", metavar="CONTRACTS", help="APIs, formats or protocols it builds against")
     p.add_argument("--lenses", metavar="LENSES", help="the reviews it needs (default: by risk)")
     p.add_argument("--milestone", metavar="NAME", help="the PLAN milestone it belongs to")
+    release_causes(p)
     p.add_argument(
         "--hunt", metavar="WORDS", help="the first words of the hunt row it fixes; landing marks the row done"
     )
@@ -211,7 +222,7 @@ def parser() -> argparse.ArgumentParser:
     p = command(
         "set",
         "change a quest's fields",
-        "Sets a quest's fields: title, status, risk, reason, until, repo, milestone, scope (after-release, which demotes a finishing quest), needs, after, provides, "
+        "Sets a quest's fields: title, status, risk, reason, until, repo, milestone (into a set release only with a cause), scope (after-release, which demotes a finishing quest), needs, after, provides, "
         "consumes, files, lenses, and with --check or --later its checks by name. A dropped status needs reason=R; a "
         "park, status=blocked, also until=IDS (quests to land, PLAN decision ids, or owner): unmet needs block a "
         "quest without one. "
@@ -250,6 +261,7 @@ def parser() -> argparse.ArgumentParser:
         metavar="REASON",
         help="with a release set, resume an after-release quest anyway (status=active or review on a parked one): recorded",
     )
+    release_causes(p)
     p.set_defaults(fn=cmd_set)
 
     p = command(
