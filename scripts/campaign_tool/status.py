@@ -18,7 +18,7 @@ from style import mark, paint, styled
 
 from .campaign import Campaign, ended_at_head, find_campaign, in_flight, overview, park_met, sidebar, unattended
 from .ci import ci_covers, main_ci_problems, warm_views
-from .core import CI_CHECK, FAILED, FLIGHT, STATUSES, Json, git, jobs_dir, plural
+from .core import CI_CHECK, FAILED, FLIGHT, STATUSES, Json, git, jobs_dir, plural, stamp_time
 from .evidence import criteria, criteria_evidence, evidence_table, replaced_citations, stray_rows
 from .jobs import all_jobs, job_summary, load_job, quest_jobs
 from .journals import (
@@ -910,11 +910,24 @@ def show_status(a: argparse.Namespace, tail: list[str]) -> int:
     return 0
 
 
-def release_line(c: Campaign, views: list[Json]) -> str:
-    """The release first: its quests landed out of all, and its criteria with evidence."""
+DAY = 86400.0
+
+
+def release_line(c: Campaign, views: list[Json], now: float | None = None) -> str:
+    """The release first: its quests landed out of all, its size when set, what joined and landed in
+    the last 24 hours, and its criteria with evidence."""
     release = release_of(c)
     mine = [v for v in views if v["id"] in release_quests(c)]
     landed = sum(1 for v in mine if v["status"] == "landed")
+    since = (time.time() if now is None else now) - DAY
+
+    def lately(at: object) -> bool:
+        return isinstance(at, str) and len(at) >= 19 and stamp_time(at[:19]) >= since
+
+    quests = [c.quests[v["id"]] for v in mine]
+    joined = sum(1 for p in quests if lately((p.get("joined") or {}).get("at")))
+    arrived = sum(1 for p in quests if p["status"] == "landed" and p["landed"] and lately(p["landed"][-1].get("at")))
+    day = f", 24 h: {joined} joined, {arrived} landed" if joined or arrived else ""
     wanted = {v["id"]: len(criteria(c, v["id"])) for v in mine}
     met = sum(
         wanted[v["id"]] if v["status"] == "landed" else len((v.get("progress") or {}).get("met", [])) for v in mine
@@ -922,6 +935,7 @@ def release_line(c: Campaign, views: list[Json]) -> str:
     return (
         f"  {mark('🚢')}{paint('release ' + ', '.join(release), 'bold')}: {landed} of {plural(len(mine), 'quest')} landed"
         + (f", {size} when set" if (size := c.state.get("release_size", len(mine))) != len(mine) else "")
+        + day
         + f"; {met} of {sum(wanted.values())} criteria with evidence"
     )
 

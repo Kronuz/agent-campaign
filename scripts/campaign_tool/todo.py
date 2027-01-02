@@ -49,7 +49,7 @@ from .reviews import (
     ruling_waits,
     task_gaps,
 )
-from .state import branches
+from .state import branches, joined_text, release_of
 from .worker import drains, light_slots, light_weight
 
 KINDS = (
@@ -61,6 +61,7 @@ KINDS = (
     "answer",
     "park",
     "resume",
+    "joined",
     "start",
     "unpark",
     "slots",
@@ -182,6 +183,10 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     o = overview(c)
     doing = activity(c, jobs)
     items: list[Json] = [item("start", k, f"start {k}: launchable", f"campaign start {k}") for k in o["launchable"]]
+    seen = f"campaign config release={','.join(release_of(c))}"  # the lead re-sets the release it saw
+    for k, p in c.quests.items():
+        if (cause := p.get("joined")) and not cause.get("seen") and p["status"] != "dropped":
+            items.append(item("joined", k, f"release grew by {k}: {joined_text(cause)}", seen))
     owner = owner_parks(c)
     for k, p in c.quests.items():
         if met := park_met(c, p):
@@ -409,7 +414,13 @@ def escalate_after() -> float:
 
 
 PARK = "or park it with a reason"
-DEMANDS = {"start": PARK, "unpark": "or park it again with a reason", "resume": PARK, "answer": PARK}
+DEMANDS = {
+    "joined": "or take it out of the release (`campaign set ID milestone=`)",
+    "start": PARK,
+    "unpark": "or park it again with a reason",
+    "resume": PARK,
+    "answer": PARK,
+}
 
 
 def jobs_note(state: str, jobs: list[Json], now: float) -> str:

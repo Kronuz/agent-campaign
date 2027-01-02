@@ -207,7 +207,7 @@ QUEST_FIELDS: dict[str, type] = {
     "hunt": str,  # the first words of the hunt row it closes when it lands
     "scope": str,  # finishing: in flight with commits ahead of main when the release was set
     "off_release": str,  # why an after-release quest was started anyway
-    "joined": dict,  # why it joined a set release: at, milestone, and job with what, or owner
+    "joined": dict,  # why it joined a set release: at, milestone, job and what or owner; seen, once the lead re-set the release
     "updated": str,
 }
 

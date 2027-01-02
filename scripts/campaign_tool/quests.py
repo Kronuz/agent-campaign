@@ -165,6 +165,9 @@ def cmd_config(a: argparse.Namespace) -> int:
                     c.state.pop("release", None)
                     if release:
                         c.state["release"] = release
+                    for p in c.quests.values():  # the lead saw the release as it stands
+                        if p.get("joined"):
+                            p["joined"]["seen"] = stamp()
                     if not release:
                         clear_scopes(c)
                     elif not was:

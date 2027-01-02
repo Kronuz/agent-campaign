@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
 
 from harness import CampaignCase
@@ -87,6 +88,43 @@ class ReleaseHolds(CampaignCase):
         self.assertNotIn("joined", self.quest("c"))
         views = json.loads(self.ok(self.home, "status", "--json").out)["quests"]
         self.assertFalse(any("joined" in v for v in views))
+
+    def todo(self) -> list[dict[str, str]]:
+        items: list[dict[str, str]] = json.loads(self.ok(self.home, "status", "--json").out)["todo"]["items"]
+        return [x for x in items if x["kind"] == "joined"]
+
+    def test_growth_is_a_lead_to_do_once_and_the_release_line_counts_the_day(self) -> None:
+        self.released()
+        self.plan("c", "lib/**", "--milestone", "Later")
+        self.assertEqual(self.todo(), [])
+        line = self.ok(self.home, "status").out.splitlines()[1]
+        self.assertIn("release R: 0 of 1 quest landed; ", line)
+        self.assertNotIn("24 h", line)
+        self.ok(self.home, "set", "b", "milestone=R", "--owner", "ship b with it")
+        (joined,) = self.todo()
+        self.assertEqual(joined["quest"], "b")
+        self.assertIn("release grew by b: joined R ", joined["text"])
+        self.assertIn("the owner: ship b with it", joined["text"])
+        self.assertEqual(joined["cmd"], "campaign config release=R")
+        line = self.ok(self.home, "status").out.splitlines()[1]
+        self.assertIn("release R: 0 of 2 quests landed, 1 when set, 24 h: 1 joined, 0 landed; ", line)
+        # the lead re-sets the release it saw: the to-do names b no more, the day still counts it
+        self.ok(self.home, "config", "release=R")
+        self.assertEqual(self.todo(), [])
+        self.assertTrue(self.quest("b")["joined"]["seen"])
+        self.ok(self.home, "set", "c", "milestone=R", "--owner", "and c")
+        self.assertEqual([x["quest"] for x in self.todo()], ["c"])
+        # a landing today counts; one older than a day does not
+        path = self.records / ".campaign/demo/state.json"
+        data = json.loads(path.read_text())
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        for pid, at in (("a", now), ("b", "2026-12-01T00:00:00")):
+            data["quests"][pid].update(status="landed", landed=[{"commit": "0" * 40, "final": True, "at": at}])
+        data["quests"]["b"]["joined"]["at"] = "2026-12-01T00:00:00"
+        path.write_text(json.dumps(data, indent=2))
+        self.git(self.records, "commit", "-q", "-am", "landed")
+        line = self.ok(self.home, "status").out.splitlines()[1]
+        self.assertIn("release R: 2 of 3 quests landed, 1 when set, 24 h: 1 joined, 1 landed; ", line)
 
 
 if __name__ == "__main__":
