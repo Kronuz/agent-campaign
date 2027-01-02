@@ -40,6 +40,7 @@ from .mail import notify
 from .repo import has_ref, main_branch, main_checkout, merge_base, rev, same_repo, toplevel
 from .reuse import own_blobs
 from .reviews import (
+    RESTORABLE,
     architecture_review,
     blob_id,
     confirmations,
@@ -47,10 +48,12 @@ from .reviews import (
     deferrals,
     drift,
     evidence_rounds,
+    forget_restorable,
     live_task,
     own_diffs,
     plan_decision_rows,
     read_review,
+    restorable,
     review_history,
     review_path,
     ruling_waits,
@@ -468,6 +471,10 @@ def cmd_set(a: argparse.Namespace) -> int:
         after = {k: p[k] for k in before}
         if after != before:
             voided: list[str] = sorted(p.get("accepted", {})) if weakened or p["risk"] != before["risk"] else []
+            only_checks = all(before[k] == after[k] for k in ("risk", "lenses"))
+            if not only_checks and (weakened or p["risk"] != before["risk"]):
+                forget_restorable(p)  # a change of risk, or a weakening of lenses, voids for good the earlier too
+            kept = {x: p["accepted"][x] for x in voided} if only_checks else {}
             if voided:
                 p["accepted"].clear()
             p.setdefault("history", []).append(
@@ -477,6 +484,7 @@ def cmd_set(a: argparse.Namespace) -> int:
                     "weakened": weakened,
                     "reason": a.weaken or "",
                     "voided": voided,
+                    **({RESTORABLE: kept} if kept else {}),
                 }
             )
         elif a.weaken:
@@ -779,7 +787,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
         if not path.exists():
             die(f"no review at {rel}")
         data = path.read_bytes()  # parsed and identified from one read
-        r = read_review(data.decode(errors="replace"))
+        r = read_review(data.decode(errors="replace"), lambda: (repo, commit))
         blocking = [f["id"] for f in r["findings"] if f["blocking"]]
         if r.get("why") and r["verdict"] != "APPROVE":  # an `APPROVE pending J` whose jobs have not all passed
             die(
@@ -804,6 +812,34 @@ def cmd_accept(a: argparse.Namespace) -> int:
             die(
                 f"{a.id}'s converge ruling waits for a design-lens APPROVE reviewed after it: --confirm cannot stand in for it"
             )
+        kept = (
+            None
+            if a.commit
+            else restorable(
+                c, a.id, a.lens, review=blob_id(c.home, data), said=r["verdict"], commit=commit, main_head=main_head
+            )
+        )
+        if kept is not None:  # what a change to checks alone voided comes back as it was, nothing re-confirmed
+            p.setdefault("accepted", {})[a.lens] = kept
+            forget_restorable(p, [a.lens])
+            p["updated"] = stamp()
+            c.save(f"campaign: accept {a.id} {a.lens}: restored as accepted at {kept['commit'][:12]}", (str(rel),))
+            unread = [
+                x
+                for x, v in (
+                    ("--confirm", a.confirm),
+                    ("--deferred", a.deferred),
+                    ("--fix-scope", a.fix_scope),
+                    ("--note", a.note),
+                )
+                if v
+            ]
+            print(
+                f"{a.id}: {a.lens} restored as accepted at {kept['commit'][:12]}: its review and its "
+                f"{len(kept['blobs'])} accepted paths are unchanged since a change to checks alone voided it"
+                + (f" ({', '.join(unread)} not read)" if unread else "")
+            )
+            return 0
         deferred = deferrals(c, a.id, r["findings"], a.deferred) if a.deferred else {}
         seen: dict[str, str] = {}
         docs = c.state.get("tested_docs", [])
@@ -854,6 +890,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
             "diffs": own_diffs(repo, main_head, commit),
             "at": stamp(),
         }
+        forget_restorable(p, [a.lens])
         if a.lens not in p["lenses"]:
             p["lenses"].append(a.lens)
         p["updated"] = stamp()

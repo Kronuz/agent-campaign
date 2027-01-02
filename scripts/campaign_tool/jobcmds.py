@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import sys
+import time
 from pathlib import Path
 
 from style import mark, paint, styled
@@ -40,6 +41,7 @@ from .evidence import (
     job_ok_or_pending,
     outside_roots,
     own_quest,
+    record_rerun,
     rerun_aim,
     rerun_asker,
     rerun_line,
@@ -802,6 +804,7 @@ def rerun_jobs(
             lift_queued(new, int(spec["priority"]))
         for t in found[jid].get("tags", []):  # the rerun proves what the job proved
             tag(new, t["campaign"], t["quest"], t["for"], t["fails_without"])
+        record_rerun(jid, new, time.time())  # a pending review's job reads through it (`settle`)
         renamed[jid] = new
         moved = "".join(
             f", {k} at {r['commit'][:12]}"
