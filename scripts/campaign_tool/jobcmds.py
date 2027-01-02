@@ -64,7 +64,7 @@ from .jobs import (
     slot_of,
     tag,
 )
-from .mail import deliver, inbox, mailbox, peers, push_outbox, put, queue_message, sending
+from .mail import deliver, open_message, peers, push_outbox, put, queue_message, sending
 from .repo import ancestor, changed, ever_on, frozen, is_meta, main_branch, main_checkout, rev, same_repo, toplevel
 from .reuse import enqueue, keyed, raced, reuse, submit
 from .reviews import EVIDENCE_GAPS, Gap, converge_gate, landing_gap_kinds
@@ -466,15 +466,14 @@ def cmd_message(a: argparse.Namespace) -> int:
             if name and name != c.name:
                 die(f"close {name}'s messages from its home ({name}'s main checkout, or -C)")
             record = c.quest(pid) if pid else c.state
-            message = next((m for m in inbox(c, pid) if m["id"] == a.close), None)
-            if message is None:
-                die(f"{whom} has no open message {a.close}")
-            record.setdefault("messages", []).append({**message, "closed": a.reason})
+            message = open_message(c, pid, a.close)
+            left = bool(message.records)  # a close that died before it removed the file: the save finishes it
+            if not left:
+                record.setdefault("messages", []).append({**message.body, "closed": a.reason})
             if pid:
                 record["updated"] = stamp()
-            c.save(f"campaign: close {a.close} for {whom}")
-            (mailbox(c, pid) / f"{a.close}.json").unlink()
-        print(f"{whom}: {a.close} closed")
+            c.save(f"campaign: close {a.close} for {whom}")  # removes the closed message's files (`settle_mail`)
+        print(f"{whom}: {a.close} " + ("was closed already; its file, left behind, is removed" if left else "closed"))
         return 0
     if not a.text:
         die("give the message's text")
