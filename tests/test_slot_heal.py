@@ -6,6 +6,7 @@ lifecycle table is in the slot-heal journal."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -313,3 +315,31 @@ class Heal(CampaignCase):
         self.assertEqual(self.admin(self.slot), admin)
         self.assertFalse((admin / "locked").exists())
         self.assertEqual(json.loads((self.root / "jobs" / jid / "state.json").read_text()).get("attempt", 1), 1)
+
+
+class Polls(CampaignCase):
+    """A poll through the harness reads a job whose state.json submit has not yet written as "not yet"."""
+
+    def test_a1_a_poll_waits_for_a_job_whose_state_is_not_yet_written(self) -> None:
+        job = self.root / "jobs" / "270101-000000-000000"
+        job.mkdir(parents=True)
+        (job / "spec.json").write_text("{}")
+        writes = threading.Timer(1.0, lambda: (job / "state.json").write_text('{"state": "running"}'))
+        writes.start()
+        self.addCleanup(writes.cancel)
+        self.wait_until(lambda: self.job(job.name)["state"] == "running", timeout=10)
+
+    def test_a1_a_poll_whose_error_persists_fails_naming_it(self) -> None:
+        state = self.root / "jobs" / "270101-000000-000001" / "state.json"
+        with self.assertRaises(self.failureException) as caught:
+            self.wait_until(lambda: self.job(state.parent.name)["state"] == "running", timeout=1)
+        self.assertIn("condition not reached in time: last error FileNotFoundError", str(caught.exception))
+        self.assertIn(str(state), str(caught.exception))
+
+    def test_a2_slot_heals_polls_have_no_local_try(self) -> None:
+        """Heal's A2 tests poll a job through wait_until alone: none catches the poll's errors itself."""
+        tests = [getattr(Heal, n) for n in dir(Heal) if n.startswith("test_a2_")]
+        sources = [inspect.getsource(t) for t in tests]
+        self.assertTrue(any("self.wait_until(lambda: bool(mine()) and self.job(mine()[0])" in s for s in sources))
+        for test, source in zip(tests, sources):
+            self.assertNotRegex(source, r"\btry:|\bexcept\b|suppress\(", test.__name__)
