@@ -248,8 +248,11 @@ class Stalls(CampaignCase):
                         "boot": tool.boot_id(),
                     },
                 }
-                why = tool.stalled(job)
-                self.assertEqual(bool(why), stalled, why)
+                if stalled:  # asked again as reap does each tick: macOS `ps` now and then prints a live
+                    # process's command unread, as "(git)", and stalled reads that as a sign of life
+                    self.wait_until(lambda: tool.stalled(job))  # noqa: B023
+                else:
+                    self.assertEqual(tool.stalled(job), "")
                 for waiting in ("build", "built"):  # waiting for admission to its hold: CAMPAIGN_WAIT_MAX's
                     self.assertEqual(tool.stalled({**job, "state": {**job["state"], "phase": waiting}}), "")
                 job["state"]["started"] = time.time() - 60  # within its bound: never stalled
