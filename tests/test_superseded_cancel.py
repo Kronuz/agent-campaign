@@ -19,7 +19,7 @@ from typing import Any
 from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase, Result, campaign_module
+from harness import CampaignCase, Result, campaign_module, write_job_state
 
 
 @contextlib.contextmanager
@@ -287,7 +287,7 @@ class Superseded(CampaignCase):
                 "submitted": spec["submitted"] + later,
             }
             (d / "spec.json").write_text(json.dumps({**spec, **own}))
-            (d / "state.json").write_text(json.dumps({"state": "queued", "attempt": 1}))
+            write_job_state(d, {"state": "queued", "attempt": 1})
         c2 = self.commit(self.fix, {"app.py": "print(22)\n"})
         journal = self.record_path(self.fix, ".campaign/demo/journal/fix.md")
         judged: list[str] = []
@@ -441,9 +441,7 @@ class Superseded(CampaignCase):
         self.stop_worker()
         d = self.root / "jobs" / t
         (d / "spec.json").write_text(json.dumps({**json.loads((d / "spec.json").read_text()), "fails_without": 1}))
-        (d / "state.json").write_text(
-            json.dumps({**json.loads((d / "state.json").read_text()), "state": "done", "exit": 1})
-        )
+        write_job_state(d, {**json.loads((d / "state.json").read_text()), "state": "done", "exit": 1})
         c2 = self.commit(self.fix, {"app.py": "print(22)\n"}, "round 2: changes what the mutant reverts")
         with self.tool() as (tool, c):
             ev, job, p = tool.evidence, tool.jobs.load_job(d), c.quests["fix"]

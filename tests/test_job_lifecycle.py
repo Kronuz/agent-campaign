@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from harness import CampaignCase, alive, campaign_module, session_members
+from harness import CampaignCase, alive, campaign_module, session_members, write_job_state
 
 
 class Races(unittest.TestCase):
@@ -133,7 +133,7 @@ class Crashes(CampaignCase):
         jid = self.submit(self.home, "--retries", "1", "--", "sleep 2")
         self.wait_until(lambda: self.job(jid)["state"] == "running" and "pgid" in self.job(jid))
         state = self.job(jid)
-        (self.root / "jobs" / jid / "state.json").write_text(json.dumps({**state, "attempt": 7}))
+        write_job_state(self.root / "jobs" / jid, {**state, "attempt": 7})
         self.wait_until(lambda: not alive(state["runner"]), timeout=30)
         self.assertEqual(self.job(jid)["attempt"], 7)
         self.assertNotEqual(self.job(jid)["state"], "done")
@@ -149,7 +149,7 @@ class Crashes(CampaignCase):
             )
             boot = campaign_module().boot_id()
             state = {"state": "running", "attempt": 1, "sid": bystander.pid, "boot": boot, "runner": bystander.pid}
-            (d / "state.json").write_text(json.dumps(state))
+            write_job_state(d, state)
             (d / "heartbeat").touch()
             os.utime(d / "heartbeat", (0, 0))
             (d / "a1").mkdir()
@@ -172,9 +172,7 @@ class Crashes(CampaignCase):
             subprocess.check_output(["sysctl", "-n", "kern.boottime"], text=True).split("sec = ")[1].split(",")[0]
         )
         boot = f"{{ sec = {sec - 7}, usec = 205523 }}"
-        (d / "state.json").write_text(
-            json.dumps({"state": "running", "attempt": 1, "sid": 0, "boot": boot, "runner": 0})
-        )
+        write_job_state(d, {"state": "running", "attempt": 1, "sid": 0, "boot": boot, "runner": 0})
         (d / "a1" / "exit").write_text("0")
         (d / "heartbeat").touch()
         os.utime(d / "heartbeat", (0, 0))
@@ -183,7 +181,7 @@ class Crashes(CampaignCase):
 
     def test_waiting_on_a_corrupt_job_ends(self) -> None:
         jid = self.submit(self.home, "--sync", "--", "true")
-        (self.root / "jobs" / jid / "state.json").write_text("{not json")
+        write_job_state(self.root / "jobs" / jid, "{not json")
         r = self.run_cli(self.home, "wait", jid, "--timeout", "20")
         self.assertEqual(r.code, 1)
         self.assertIn("corrupt", r.out)
@@ -191,10 +189,9 @@ class Crashes(CampaignCase):
 
 class Prune(CampaignCase):
     def age(self, jid: str, days: float) -> None:
-        state = self.root / "jobs" / jid / "state.json"
-        data = json.loads(state.read_text())
+        data = self.job(jid)
         data["ended"] = time.time() - days * 86400
-        state.write_text(json.dumps(data))
+        write_job_state(self.root / "jobs" / jid, data)  # a worker may be reading it
 
     def test_prune_keeps_what_open_quests_and_landings_need(self) -> None:
         wt = self.started("open", files="app.py", check="unit=true")

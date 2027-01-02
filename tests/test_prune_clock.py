@@ -4,6 +4,7 @@ build directory or the jobs it runs --after."""
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
@@ -27,6 +28,55 @@ while not stop.exists():
         torn += 1
 print(reads, torn)
 """
+
+
+WRITERS = ("write_text", "write_bytes", "atomic_write", "write_json", "open")
+CAMPAIGN_STATE = (".campaign", "META", "records")  # a campaign's state.json, not a job's
+
+
+def resolve(bound: dict[str, ast.expr], e: ast.expr) -> ast.expr:
+    """E, or the expression its name is bound to in the scope BOUND maps."""
+    return bound.get(e.id, e) if isinstance(e, ast.Name) else e
+
+
+def hand_written_job_states(source: str) -> list[int]:
+    """The lines of SOURCE that write a job's state.json other than through harness.write_job_state:
+    a write whose path is DIR / "state.json" for a DIR that is a job's, judged by its place: not a
+    campaign's records, and, when a name in the same function binds it, under the job store ("jobs")."""
+    found: list[int] = []
+    for scope in ast.walk(ast.parse(source)):
+        if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.Lambda)):
+            continue
+        bound = {
+            t.id: n.value
+            for n in ast.walk(scope)
+            if isinstance(n, ast.Assign)
+            for t in n.targets
+            if isinstance(t, ast.Name)
+        }
+
+        for call in (n for n in ast.walk(scope) if isinstance(n, ast.Call)):
+            f = call.func
+            name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+            if name not in WRITERS:
+                continue
+            on_path = isinstance(f, ast.Attribute) and name in ("write_text", "write_bytes", "open")  # Path's own
+            target = f.value if on_path else call.args[0] if call.args else None
+            mode = call.args[0:1] if on_path else call.args[1:2]
+            if name == "open" and not any(isinstance(a, ast.Constant) and "w" in str(a.value) for a in mode):
+                continue
+            path = resolve(bound, target) if target is not None else None
+            if not (isinstance(path, ast.BinOp) and isinstance(path.right, ast.Constant)):
+                continue
+            if path.right.value != "state.json":
+                continue
+            where = ast.unparse(resolve(bound, path.left))
+            if any(c in where for c in CAMPAIGN_STATE) or (
+                isinstance(path.left, ast.Name) and path.left.id in bound and "jobs" not in where
+            ):
+                continue
+            found.append(call.lineno)
+    return sorted(set(found))
 
 
 class PruneClock(CampaignCase):
@@ -123,6 +173,35 @@ class PruneClock(CampaignCase):
         reads, torn = map(int, out.split())
         self.assertGreater(reads, 100, "the reader never overlapped the writes")
         self.assertEqual(torn, 0, f"{torn} of {reads} reads saw a half-written state.json")
+
+    def test_a3_c_no_test_writes_a_jobs_state_by_hand(self) -> None:
+        """Every test writes a job's state.json through harness.write_job_state, atomic unless asked."""
+        by_hand = """
+def age(self, jid):
+    state = self.root / "jobs" / jid / "state.json"
+    state.write_text(json.dumps(data))
+def make(self, d):
+    (d / "state.json").write_text("{}")
+    with open(d / "state.json", "w") as f:
+        f.write("{}")
+    with (d / "state.json").open("w") as f:
+        f.write("{}")
+    (d / "state.json").open().read()
+def campaigns(self, state):
+    landed = self.root / "landed"
+    (landed / "state.json").write_text("{}")
+    (self.records / ".campaign/demo/state.json").write_text("{}")
+    write_job_state(self.root / "jobs" / "x", {})
+"""
+        self.assertEqual(hand_written_job_states(by_hand), [4, 6, 7, 9], "the guard misjudges a write")
+        tests = Path(__file__).parent
+        found = {
+            f"{p.name}:{line}"
+            for p in sorted(tests.glob("*.py"))
+            if p.name != "harness.py"
+            for line in hand_written_job_states(p.read_text())
+        }
+        self.assertEqual(found, set(), "a test writes a job's state.json by hand: use harness.write_job_state")
 
     def test_a3_a_prune_mid_queue_keeps_pending_jobs_their_slots_and_afters(self) -> None:
         jobs = self.root / "jobs"

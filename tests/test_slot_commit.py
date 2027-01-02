@@ -17,7 +17,7 @@ from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 C, C2, C3 = "c" * 40, "d" * 40, "e" * 40  # the build's commit and others (a mutant's, another head's)
 NOW = 1_800_000_000.0
@@ -357,7 +357,7 @@ class Stamp(Slot):
         (d / "spec.json").write_text(json.dumps(spec))
         state: dict[str, Any] = {"state": "running", "attempt": 1, "boot": module.boot_id(), "sid": 0, "runner": 999999}
         state.update(claimed=time.time() - 3600, started=time.time() - 3600)
-        (d / "state.json").write_text(json.dumps(state))
+        write_job_state(d, state)
         (d / "a1" / "log").write_text("campaign: slot s stamped at x by y (1 kept)\ncampaign: slot moved: ...\n")
         (d / "heartbeat").touch()
         os.utime(d / "heartbeat", (time.time() - 3600, time.time() - 3600))

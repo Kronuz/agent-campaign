@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from harness import FAILS, CampaignCase, campaign_module, failed_job, failing
+from harness import FAILS, CampaignCase, campaign_module, failed_job, failing, write_job_state
 from test_evidence_once import CHECK
 
 
@@ -811,7 +811,7 @@ class GuardRounds(CampaignCase):
             spec = {"cmd": "true", "quest": "fix", "campaign": campaign, "submitted": submitted, "level": "light"}
             spec |= {"commit": commit, "repo": str(self.home), "fails_without": 2}
             (d / "spec.json").write_text(json.dumps(spec))
-            (d / "state.json").write_text(json.dumps({"state": "cancelled", "ended": submitted + 3600}))
+            write_job_state(d, {"state": "cancelled", "ended": submitted + 3600})
             tags = [{"campaign": campaign, "quest": "fix", "fails_without": True, "for": ["A1"]}]
             (d / "for.json").write_text(json.dumps({"tags": tags}))
         self.assertNotIn("fix queued evidence", self.run_cli(self.home, "status").out)

@@ -7,14 +7,13 @@ the slot-truth journal)."""
 from __future__ import annotations
 
 import importlib
-import json
 import os
 import subprocess
 from typing import Any
 from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase, Result, campaign_module
+from harness import CampaignCase, Result, campaign_module, write_job_state
 from test_slot_stamp import CHECK, NINJA, build, read
 
 # a build the grammar cannot read: it makes the directory it is given, as a CMake build would
@@ -359,9 +358,8 @@ class Truth(CampaignCase):
         b = self.built(self.c)
         reader = self.passed(self.run_in(self.c, read(), "--after", b))
         failed, new, b2 = self.built(self.c), self.built(self.c), self.built(self.c2)
-        state = self.root / "jobs" / failed / "state.json"
-        data = json.loads(state.read_text())
-        state.write_text(json.dumps({**data, "build": {**(data.get("build") or {}), "exit": 1}}))
+        data = self.job(failed)
+        write_job_state(self.root / "jobs" / failed, {**data, "build": {**(data.get("build") or {}), "exit": 1}})
         (self.slot / "build-make").mkdir()
         (self.slot / "build-make" / "Makefile").write_text("all: FORCE\n\t@true\nFORCE:\n")
         whole = self.tool()  # by module: the package has more than one Line
