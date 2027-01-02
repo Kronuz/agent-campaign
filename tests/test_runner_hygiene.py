@@ -47,6 +47,13 @@ def kill(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
 
 
+def command(pid: int) -> str:
+    """PID's command line as `ps` shows it, as `stalled` reads it; "" once it is gone."""
+    return subprocess.run(
+        ["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+
+
 class Daemons(CampaignCase):
     """A1: every process a job started dies with it, one that called setsid and daemonized included."""
 
@@ -227,6 +234,8 @@ class Stalls(CampaignCase):
                 d.mkdir(parents=True)
                 p, child = self.session(script, d)
                 self.wait_until(lambda: os.getsid(child) == p.pid)  # noqa: B023 - waited for here
+                # the child is its command: forked and not yet exec'd, it is a bash, a sign of life
+                self.wait_until(lambda: command(child).split()[:1] == shlex.split(script)[:1])  # noqa: B023
                 job: dict[str, Any] = {
                     "dir": d,
                     "spec": {"minutes": 10},

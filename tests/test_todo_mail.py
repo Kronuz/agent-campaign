@@ -85,11 +85,22 @@ class TodoMail(CampaignCase):
     def test_a_look_during_a_move_is_left_to_the_next_scan(self) -> None:
         """Re-review D2: the worker's tick neither waits on `campaign migrate` nor counts the look as failed."""
         self.new("top")
-        with open(self.records_git(self.home) / "campaign-move.lock", "a") as gate:
+        path = self.records_git(self.home) / "campaign-move.lock"
+        asks: list[int] = []  # the tick's asks for the move gate, by their flock operation
+        flock = fcntl.flock
+
+        def ask(fd: Any, op: int) -> None:
+            if os.path.samestat(os.fstat(fd if isinstance(fd, int) else fd.fileno()), os.stat(path)):
+                asks.append(op)
+                if not op & fcntl.LOCK_NB or len(asks) > 1:  # a wait: refused here, never blocking the test
+                    raise AssertionError(f"the tick waited on the move: {asks}")
+            flock(fd, op)
+
+        with open(path, "a") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)  # the campaign's records are moving
-            began = time.time()
-            self.look(0)
-            self.assertLess(time.time() - began, 10, "the tick waited on the move")
+            with mock.patch.object(fcntl, "flock", ask):
+                self.look(0)
+            self.assertEqual([bool(op & fcntl.LOCK_NB) for op in asks], [True], "one ask, without waiting")
             self.assertEqual(self.todo_mail(), [])
         self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
         self.assertEqual(["`campaign start top`" in m["text"] for m in self.todo_mail()], [True])
