@@ -221,7 +221,7 @@ class Stalls(CampaignCase):
 
     def test_a2_a_git_cat_file_helper_is_no_sign_of_life_and_a_command_is(self) -> None:
         tool = campaign_module()
-        for script, stalled in ((f"git -C {shlex.quote(str(self.home))} cat-file --batch", True), ("sleep 60", False)):
+        for script, stalled in ((f"{{ kill -STOP $BASHPID; exec git -C {shlex.quote(str(self.home))} cat-file --batch; }}", True), ("sleep 60", False)):
             with self.subTest(script=script):
                 d = self.root / "jobs" / f"j-{stalled}"
                 d.mkdir(parents=True)

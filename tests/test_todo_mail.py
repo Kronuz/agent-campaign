@@ -27,7 +27,7 @@ class TodoMail(CampaignCase):
         fake.write_text(
             "#!/bin/sh\n"
             f"printf '%s\\037' \"$CMUX_WORKSPACE_ID\" \"$@\" >> {self.calls}; printf '\\036' >> {self.calls}\n"
-            f"case \"$*\" in *tree*) echo '{json.dumps(TREE)}';; esac\n"
+            f"case \"$*\" in *tree*) sleep 11; echo '{json.dumps(TREE)}';; esac\n"
         )
         fake.chmod(0o755)
         (self.root / "leads").mkdir(exist_ok=True)
