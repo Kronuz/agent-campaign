@@ -155,8 +155,10 @@ class LeadBroadcasts(CampaignCase):
         mail = self.all_mail()
         self.assertEqual(len(mail["demo"]), 1, mail)  # it landed the commit; the install is news to it
         for name in self.others:
-            self.assertEqual(len(mail[name]), 2, mail)
-        for name, text in {"demo": mail["demo"][0], **{n: mail[n][1] for n in self.others}}.items():
+            self.assertEqual(len(mail[name]), 1, mail)  # the install rides the landing's open notice
+            self.assertIn("not installed here yet", mail[name][0])
+            self.assertEqual([m["id"] for m in self.lead_mail(self.others[name], name)], ["msg-1"])
+        for name, text in {"demo": mail["demo"][0], **{n: mail[n][0] for n in self.others}}.items():
             self.assertIn(
                 f"campaign skill: agent-campaign:{short} installed here, 1 commit: agent-campaign:{short}", text, name
             )
@@ -186,7 +188,9 @@ class LeadBroadcasts(CampaignCase):
         self.land("Second change")
         killed_then_rerun(3, [2, 2], 2)  # both told, two not recorded
         self.install()
-        killed_then_rerun(2, [3, 2], 3, demo=(1, 1))  # the install: demo is told too, first
+        killed_then_rerun(2, [2, 2], 2, demo=(1, 1))  # the install: demo is told too, first; it rides the others' msg-1
+        installs = {n: [t for t in self.all_mail()[n] if "installed here, 2 commits" in t] for n in ("one", "two")}
+        self.assertEqual([len(t) for t in installs.values()], [1, 1], installs)  # once each, never twice
 
     def test_a_closed_notice_is_not_sent_again(self) -> None:
         self.ok(self.home, "status")
@@ -270,7 +274,7 @@ class LeadBroadcasts(CampaignCase):
         files = self.git(self.root, "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "refs/campaign/outbox/demo")
         self.assertEqual(len(files.split()), 1, files)  # far: the landing; its own machine announces its install
         self.assertTrue(files.startswith("far/demo-skill-landed-"), files)
-        self.assertEqual(len(self.all_mail()["one"]), 2)
+        self.assertEqual(len(self.all_mail()["one"]), 1)  # its landing's notice carries its install
 
 
 class Broadcast(CampaignCase):

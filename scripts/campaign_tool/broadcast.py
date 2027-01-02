@@ -7,18 +7,21 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import json
 import os
+import re
 import shutil
 from collections.abc import Collection, Generator
 from pathlib import Path
 from typing import Any
 
-from .campaign import placed, resolved
+from .campaign import Campaign, placed, resolved
 from .core import (
     SKILL,
     Busy,
     CampaignError,
     Json,
+    atomic_write,
     die,
     git,
     git_ok,
@@ -28,7 +31,7 @@ from .core import (
     registered,
     write_json,
 )
-from .mail import deliver, inbox, peers, push_outbox, put, queue_message, sending
+from .mail import deliver, inbox, mailbox, peers, push_outbox, put, queue_message, sending
 from .repo import SHA
 from .state import campaigns
 
@@ -218,35 +221,85 @@ def landed_by(info: Json, repo: Path) -> set[str]:
 
 
 def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen: Json, now: Json, by: str) -> bool:
-    """Campaign NAME's lead gets one message per kind whose commit moved since it was last told (a
-    campaign never told starts from the commits seen before this change), naming, for a landing, the
-    commits its own landings do not contain (none left: nothing is sent); an install names them all.
-    It is read under its move gate (`sending`). False when its records are moving: nothing is recorded
-    for the kinds left."""
+    """Campaign NAME's lead gets one notice for the kinds whose commit moved since it was last told (a
+    campaign never told starts from the commits seen before this change): for a landing, the commits its
+    own landings do not contain (none left: nothing is sent); for an install, all of them, unless the
+    landing's notice already says each is installed here. An open message that `carries` one of them
+    takes it instead (`ride`). It is read under its move gate (`sending`). False when its records are moving:
+    nothing is recorded."""
     path = notices() / f"{name}.json"
     record = read_json(path) or {}
-    for kind in KINDS:
-        head = now[kind]
-        last = record.get(kind) or seen.get(kind) or head
-        if not head or last == head:
-            continue
-        key = f"skill {kind} {head}"
-        sent: tuple[Path, Json] | None = None
-        try:
-            with sending(Path(info["home"]), name, 0) as c:
-                held = [*inbox(c, "", settled_too=True), *c.state.get("messages", [])]
-                if not any(m.get("notice") == key for m in held):
+    moved = {k: (record.get(k) or seen.get(k) or now[k], now[k]) for k in KINDS if now[k]}
+    moved = {k: (last, head) for k, (last, head) in moved.items() if last != head}
+    if not moved:
+        return True
+    sent: tuple[Path, Json] | None = None
+    try:
+        with sending(Path(info["home"]), name, 0) as c:
+            held = set().union(*(noticed(m) for m in [*inbox(c, "", settled_too=True), *c.state.get("messages", [])]))
+            keys = {k: f"skill {k} {head}" for k, (_, head) in moved.items()}
+            keys = {k: key for k, key in keys.items() if key not in held}  # sent, then killed before the record
+            if keys:
+                notes: dict[str, tuple[str, list[str]]] = {}
+                for kind in keys:
+                    last, head = moved[kind]
                     repo = source if kind == LANDED and source else skill
-                    skip = landed_by(info, repo) if kind == LANDED else ()
-                    if text := describe(kind, skill, repo, last, head, skip=skip):
-                        sent = put(c, "", text, by, notice=key)
-        except Busy:
-            return False
-        if sent:
-            deliver(c, *sent, "")
-        record[kind] = head
-        write_json(path, record)
+                    skip = landed_by(info, repo) if kind == LANDED else set()
+                    text = describe(kind, skill, repo, last, head, skip=skip)
+                    listed = git(repo, "rev-list", "--first-parent", f"{last}..{head}", check=False).split()
+                    notes[kind] = (text, [x for x in listed if x not in skip] or [head])
+                if LANDED in notes and INSTALLED in notes and notes[LANDED][0]:
+                    installed = git_ok(skill, "merge-base", "--is-ancestor", moved[LANDED][1], "HEAD")
+                    if installed and set(notes[INSTALLED][1]) <= set(notes[LANDED][1]):
+                        del notes[INSTALLED]  # the landing's notice says it: installed here
+                text = " | ".join(t for t, _ in notes.values() if t)
+                commits = list(dict.fromkeys(x for _, named in notes.values() for x in named))
+                if text:
+                    carrier = next((m for m in inbox(c, "") if carries(m, commits)), None)
+                    if carrier is not None:
+                        sent = ride(c, carrier, by, text, keys=keys.values(), commits=commits)
+                    sent = sent or put(c, "", text, by, notice=sorted(keys.values()), commits=commits)
+    except Busy:
+        return False
+    if sent:
+        deliver(c, *sent, "")
+    write_json(path, {**record, **{k: head for k, (_, head) in moved.items()}})
     return True
+
+
+HASH = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def noticed(m: Json) -> set[str]:
+    """The keys of what message M announces: each notice it carries (one key, or a list once folded)."""
+    keys = m.get("notice") or []
+    return {keys} if isinstance(keys, str) else set(keys)
+
+
+def names(text: str, commits: Collection[str]) -> bool:
+    """Whether TEXT names one of COMMITS (full hashes) by a hash of 7 or more of its first digits."""
+    return any(c.startswith(h) for h in HASH.findall(text.lower()) for c in commits)
+
+
+def carries(m: Json, commits: Collection[str]) -> bool:
+    """Whether open message M takes a notice of COMMITS: a notice of one of them (a landing's, for its
+    install seen in a later look), or a broadcast (a message with an `origin`) whose text names one."""
+    return bool(set(m.get("commits") or ()) & set(commits)) or bool(m.get("origin") and names(m["text"], commits))
+
+
+def ride(
+    c: Campaign, m: Json, by: str, text: str, *, keys: Collection[str], commits: Collection[str]
+) -> tuple[Path, Json] | None:
+    """Folds a notice into M, an open message for C's lead: TEXT from BY after M's text, and KEYS and
+    COMMITS with M's own, in the file under M's id; the file and the message, for `deliver`. None once M
+    is closed (its file gone): the caller sends its own."""
+    path = mailbox(c, "") / f"{m['id']}.json"
+    if not path.exists():
+        return None
+    folded = {**m, "text": f"{m['text']} | {by}: {text}", "notice": sorted(noticed(m) | set(keys))}
+    folded["commits"] = list(dict.fromkeys([*m.get("commits", []), *commits]))
+    atomic_write(path, json.dumps(folded, indent=2) + "\n")  # a close that wins the race: the save drops it
+    return path, folded
 
 
 def tell_far(registered: Json, senders: list[str], *, skill: Path, source: Path, seen: Json, head: str) -> bool:
@@ -321,19 +374,22 @@ def cmd_broadcast(a: argparse.Namespace) -> int:
     except CampaignError as e:
         die(f"{e}; --all sends from a campaign (its checkouts, or --campaign NAME)")
     by = f"{me}: {a.by}"
+    uid = f"{me}-all-{hashlib.sha256(text.encode()).hexdigest()[:12]}"  # a resend is a no-op
     registered = campaigns()
     sent: list[str] = []
     for name, info in registered.items():
         if name == me:
             continue
         with sending(Path(info["home"]), name) as c:
-            if any(m["text"] == text and m.get("origin") == me for m in inbox(c, "")):
+            held = inbox(c, "")
+            if any(uid in noticed(m) or (m["text"] == text and m.get("origin") == me) for m in held):
                 print(f"{name}'s lead holds this message open already")
                 continue
-            path, message = put(c, "", text, by, me)
+            notice = next((m for m in held if m.get("commits") and names(text, m["commits"])), None)
+            rode = ride(c, notice, by, text, keys=[uid], commits=[]) if notice else None  # the notice of its commit
+            path, message = rode or put(c, "", text, by, me, notice=[uid])
         deliver(c, path, message, "")
-        sent.append(f"{message['id']} for {name}'s lead")
-    uid = f"{me}-all-{hashlib.sha256(text.encode()).hexdigest()[:12]}"  # a resend is a no-op
+        sent.append(f"{message['id']} for {name}'s lead" + (", with the skill's notice of its commit" if rode else ""))
     with sending(home, me) as here:
         far = [peer for peer in peers(here) if peer not in registered]
         sent += [
