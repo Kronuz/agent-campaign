@@ -79,7 +79,8 @@ A superseded job is cancelled in one step of the worker's tick, never judged whi
    process can take it meanwhile) and finished "cancelled" with its reason at once.
 3. Its askers are read again. One recorded since step 1 returns it to the queue: the queued state it
    had, the claim removed, a note "kept at T: asked for as it was cancelled". The next tick judges
-   it with that asker.
+   it with that asker. So does a pending job queued after it since the tick listed the jobs
+   (`waiters`), with the note "kept at T: W, queued since, runs after it"; the next tick judges W first.
 
 The cancels take the jobs newest submission first, so a waiter comes before the jobs it runs
 after (`--after`), and a waiter kept at step 1 or 3 keeps them queued. A reuse (`reuse.handed`) writes its asker

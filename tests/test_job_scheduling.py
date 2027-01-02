@@ -21,6 +21,7 @@ import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
 from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
 from test_slot_stamp import stub_ninja
+from test_superseded_cancel import in_process
 
 # the staged replay by tick (s), unrounded: base's makespan and total light wait (minutes) at
 # agent-campaign:2f50e15 (job 261208-032903-56bfc9), and the longest a due exclusive drain waits past
@@ -543,6 +544,38 @@ class Scheduling(CampaignCase):
         self.assertEqual(self.job(third)["state"], "queued", f"{waiter} waits on it")
         go.touch()
         self.ok(self.home, "wait", "--quest", "fix", "--timeout", "60")
+
+    def test_a_cancel_keeps_a_job_that_one_queued_after_the_ticks_listing_waits_on(self) -> None:
+        """A job queued after P once the tick listed the store (a rerun's second job) keeps P queued
+        for the next tick, which judges that waiter first: both end cancelled, the waiter never skipped."""
+        wt = self.started("fix", files="app.py")
+        self.commit(wt, {"app.py": "print(0)\n"})
+        go = self.root / "go"
+        gate = self.submit(wt, "--", f"while [ ! -e {go} ]; do sleep 0.1; done")
+        self.wait_until(lambda: self.job(gate)["state"] == "running")
+        p = self.submit(wt, "--quest", "fix", "--after", gate, "--", "python3 app.py")
+        home = self.root / "jobs" / ".worker"  # the test drives the tick's cancels from here on
+        os.kill(int((home / "pid").read_text()), signal.SIGTERM)
+        self.wait_until(lambda: not home.exists())
+        c2 = self.commit(wt, {"app.py": "print(2)\n"}, after=self.submitted(p))
+        with in_process(self) as (tool, _c):
+            listed = tool.jobs.all_jobs()
+            spec = json.loads((self.root / "jobs" / p / "spec.json").read_text())
+            w = p[:14] + ("000000" if p[14:] != "000000" else "ffffff")
+            (self.root / "jobs" / w).mkdir()
+            at = (spec["submitted"] + int(spec["submitted"]) + 1) / 2  # after P, in P's second: before c2
+            waiter = {**spec, "cmd": "python3 app.py again", "after": [p], "submitted": at}
+            (self.root / "jobs" / w / "spec.json").write_text(json.dumps(waiter))
+            (self.root / "jobs" / w / "state.json").write_text(json.dumps({"state": "queued", "attempt": 1}))
+            verdicts: dict[str, tuple[str, str]] = {}
+            self.assertEqual(tool.worker.cancel_superseded(listed, verdicts), 0)
+            self.assertEqual(self.job(p)["state"], "queued", self.job(p).get("note"))
+            self.assertRegex(self.job(p)["note"], rf"^kept at \S+: {w}, queued since, runs after it \(")
+            self.assertEqual(tool.worker.cancel_superseded(tool.jobs.all_jobs(), verdicts), 2)
+        for jid in (w, p):
+            self.assertEqual(
+                (self.job(jid)["state"], self.job(jid)["note"]), ("cancelled", f"fix's head moved to {c2[:12]}")
+            )
 
     def test_a_rerun_requeues_a_predecessor_that_ended_unpassed(self) -> None:
         """A job skipped because the job it ran after failed reruns after that job's own rerun."""
