@@ -18,7 +18,9 @@ class PruneClock(CampaignCase):
         state = self.root / "jobs" / jid / "state.json"
         data = json.loads(state.read_text())
         data["ended"] = time.time() - days * 86400
-        state.write_text(json.dumps(data))
+        tmp = state.with_name(".state.json.tmp")  # atomic, as the tool writes it: a worker may read it now
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, state)
 
     def pruned_hours_ago(self, hours: float) -> Path:
         mark = self.root / "jobs" / ".pruned"
