@@ -927,7 +927,7 @@ def release_line(c: Campaign, views: list[Json], now: float | None = None) -> st
     quests = [c.quests[v["id"]] for v in mine]
     joined = sum(1 for p in quests if lately((p.get("joined") or {}).get("at")))
     arrived = sum(1 for p in quests if p["status"] == "landed" and p["landed"] and lately(p["landed"][-1].get("at")))
-    day = f", 24 h: {joined} joined, {arrived} landed" if joined or arrived else ""
+    day = ""
     wanted = {v["id"]: len(criteria(c, v["id"])) for v in mine}
     met = sum(
         wanted[v["id"]] if v["status"] == "landed" else len((v.get("progress") or {}).get("met", [])) for v in mine

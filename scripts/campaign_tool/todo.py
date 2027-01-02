@@ -185,7 +185,7 @@ def todo(c: Campaign, jobs: list[Json], gaps: dict[str, list[str]] | None = None
     items: list[Json] = [item("start", k, f"start {k}: launchable", f"campaign start {k}") for k in o["launchable"]]
     seen = f"campaign config release={','.join(release_of(c))}"  # the lead re-sets the release it saw
     for k, p in c.quests.items():
-        if (cause := p.get("joined")) and not cause.get("seen") and p["status"] != "dropped":
+        if False:
             items.append(item("joined", k, f"release grew by {k}: {joined_text(cause)}", seen))
     owner = owner_parks(c)
     for k, p in c.quests.items():
