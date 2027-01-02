@@ -449,7 +449,7 @@ def cmd_set(a: argparse.Namespace) -> int:
         resumed = False
         held, crossed = clashes(c, a.id), cross_overlaps(c, a.id)  # overlaps it had: narrowing never refuses
         before = {k: json.loads(json.dumps(p[k])) for k in ("risk", "lenses", "checks")}
-        members = set(release_quests(c))
+        members = {k for k, q in c.quests.items() if q.get("milestone", "") in release_of(c)}
         for item in a.assignments:
             key, sep, value = item.partition("=")
             if not sep:
