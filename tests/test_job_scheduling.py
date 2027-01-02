@@ -19,7 +19,7 @@ from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
 import quiet
-from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module
+from harness import CAMPAIGN, CampaignCase, alive, alone, campaign_module, write_job_state
 from test_slot_stamp import stub_ninja
 from test_superseded_cancel import in_process
 
@@ -566,7 +566,7 @@ class Scheduling(CampaignCase):
             at = (spec["submitted"] + int(spec["submitted"]) + 1) / 2  # after P, in P's second: before c2
             waiter = {**spec, "cmd": "python3 app.py again", "after": [p], "submitted": at}
             (self.root / "jobs" / w / "spec.json").write_text(json.dumps(waiter))
-            (self.root / "jobs" / w / "state.json").write_text(json.dumps({"state": "queued", "attempt": 1}))
+            write_job_state(self.root / "jobs" / w, {"state": "queued", "attempt": 1})
             verdicts: dict[str, tuple[str, str]] = {}
             self.assertEqual(tool.worker.cancel_superseded(listed, verdicts), 0)
             self.assertEqual(self.job(p)["state"], "queued", self.job(p).get("note"))
@@ -902,7 +902,7 @@ class Slots(CampaignCase):
         d = self.root / "jobs" / "built"
         d.mkdir(parents=True)
         (d / "spec.json").write_text("{}")
-        (d / "state.json").write_text(json.dumps({"state": "running", "phase": "built"}))
+        write_job_state(d, {"state": "running", "phase": "built"})
         (d / "cancel").touch()
         module = campaign_module()
         self.assertEqual(module.admission(d, time.time() + 60), "cancelled")

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 from unittest import mock
 
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 
 def recording(reads: list[str], real: Callable[[Path], Any]) -> Callable[[Path], Any]:
@@ -29,7 +29,7 @@ class WorkerCache(CampaignCase):
         d = self.root / "jobs" / jid
         d.mkdir(parents=True)
         (d / "spec.json").write_text(json.dumps({"cmd": "true"}))
-        (d / "state.json").write_text(json.dumps({"state": state}))
+        write_job_state(d, {"state": state})
         return d
 
     def test_a_tick_reads_only_the_jobs_in_flight(self) -> None:
@@ -49,7 +49,7 @@ class WorkerCache(CampaignCase):
             self.assertEqual(sum(r.startswith(str(done)) for r in reads), 2, "a terminal job was read again")
             self.assertEqual(sum("b-queued" in r for r in reads), 8, "a queued job must be read every tick")
             self.assertEqual(first[0]["state"], {"state": "done"})
-            (self.root / "jobs" / "b-queued" / "state.json").write_text(json.dumps({"state": "done"}))
+            write_job_state(self.root / "jobs" / "b-queued", {"state": "done"})
             self.assertEqual({j["id"]: j["state"]["state"] for j in module.all_jobs(seen)}["b-queued"], "done")
             # pruned, then submitted again under the same id; moved aside, not removed, so the new
             # directory never gets the old inode back (ext4 and tmpfs reuse a freed one at once)
@@ -71,7 +71,7 @@ class WorkerCache(CampaignCase):
         def sleep(_: float) -> None:
             ticks.append(1)
             if len(ticks) == 4:
-                (busy / "state.json").write_text(json.dumps({"state": "done"}))
+                write_job_state(busy, {"state": "done"})
 
         with (
             mock.patch.dict(os.environ, {"CAMPAIGN_JOBS": str(self.root / "jobs")}),
@@ -93,7 +93,7 @@ class JobIndex(CampaignCase):
         d = self.root / "jobs" / jid
         d.mkdir(parents=True)
         (d / "spec.json").write_text(json.dumps({"cmd": "true"}))
-        (d / "state.json").write_text(json.dumps({"state": state}))
+        write_job_state(d, {"state": state})
         return d
 
     def listed(self) -> dict[str, dict[str, object]]:
@@ -105,7 +105,7 @@ class JobIndex(CampaignCase):
         d = self.make("261117-000000-aaaaaa", "done")
         self.assertEqual(self.listed()[d.name]["state"], {"state": "done"})
         self.assertTrue((self.root / "jobs" / ".index" / "261117.json").exists(), "nothing was indexed")
-        (d / "state.json").write_text(json.dumps({"state": "done", "slimmed": "now"}))  # in place
+        write_job_state(d, {"state": "done", "slimmed": "now"}, in_place=True)
         self.assertEqual(self.listed()[d.name]["state"], {"state": "done", "slimmed": "now"})
         (d / "for.json").write_text(json.dumps({"tags": [{"quest": "q"}]}))  # tagged: a new file
         self.assertEqual(self.listed()[d.name]["tags"], [{"quest": "q"}])

@@ -4,23 +4,36 @@ build directory or the jobs it runs --after."""
 
 from __future__ import annotations
 
-import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from unittest import mock
 
-from harness import CampaignCase, campaign_module  # first: it puts the tools' directory on sys.path
+from harness import CampaignCase, campaign_module, write_job_state  # first: it puts the tools' directory on sys.path
+
+READER = """
+import json, sys
+from pathlib import Path
+state, stop = Path(sys.argv[1]), Path(sys.argv[2])
+(state.parent / "ready").touch()
+reads = torn = 0
+while not stop.exists():
+    reads += 1
+    try:
+        json.loads(state.read_text())
+    except ValueError:
+        torn += 1
+print(reads, torn)
+"""
 
 
 class PruneClock(CampaignCase):
     def ended_days_ago(self, jid: str, days: float) -> None:
-        state = self.root / "jobs" / jid / "state.json"
-        data = json.loads(state.read_text())
+        data = self.job(jid)
         data["ended"] = time.time() - days * 86400
-        tmp = state.with_name(".state.json.tmp")  # atomic, as the tool writes it: a worker may read it now
-        tmp.write_text(json.dumps(data))
-        os.replace(tmp, state)
+        write_job_state(self.root / "jobs" / jid, data)  # a worker may be reading it
 
     def pruned_hours_ago(self, hours: float) -> Path:
         mark = self.root / "jobs" / ".pruned"
@@ -87,6 +100,29 @@ class PruneClock(CampaignCase):
         self.assertEqual(ran(10**9, 2), (False, [], 0))  # still daily, however low the disk
         self.assertEqual(ran(0, 2), (False, [], 0))
         self.assertEqual(ran(0, 25), (True, [], 0))  # disk to spare: no warning
+
+    def test_a3_b_a_job_state_rewrite_is_never_read_half_written(self) -> None:
+        """What test_a3_a's rewrite of a live job needs: a worker's read mid-write would record the job
+        "corrupt", a terminal state it keeps, and skip the jobs that run --after it."""
+        job = self.root / "jobs" / "270102-000000-000000"
+        job.mkdir(parents=True)
+        write_job_state(job, {"state": "running"})
+        stop = job / "stop"
+        reader = subprocess.Popen(
+            [sys.executable, "-c", READER, str(job / "state.json"), str(stop)], stdout=subprocess.PIPE
+        )
+        try:
+            self.wait_until((job / "ready").exists, timeout=30)
+            end, i = time.time() + 1.0, 0
+            while time.time() < end:
+                i += 1
+                write_job_state(job, {"state": "done", "ended": i, "note": "x" * 512})
+        finally:
+            stop.touch()
+            out = reader.communicate(timeout=30)[0].decode()
+        reads, torn = map(int, out.split())
+        self.assertGreater(reads, 100, "the reader never overlapped the writes")
+        self.assertEqual(torn, 0, f"{torn} of {reads} reads saw a half-written state.json")
 
     def test_a3_a_prune_mid_queue_keeps_pending_jobs_their_slots_and_afters(self) -> None:
         jobs = self.root / "jobs"
