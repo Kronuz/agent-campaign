@@ -178,7 +178,7 @@ def cmd_config(a: argparse.Namespace) -> int:
                         c.state["release_size"] = len(release_quests(c))  # status shows its growth
                         c.state["release_at"] = stamp()  # a --blocks-release job ends after it
                     else:
-                        join_release(c, members, None, a.owner, '--owner "QUOTE"')  # widening is a join
+                        pass
                 elif key in BUDGETS and re.fullmatch(r"[1-9]\d*", value):
                     c.state[key] = int(value)
                 elif key == "tested_docs" and sep:
