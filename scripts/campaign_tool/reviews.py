@@ -372,6 +372,7 @@ def settled_by(job: Json, code: tuple[Path, str] | None) -> Json:
     """The run that settles pending JOB: the latest handed back of JOB and its recorded reruns
     (`reruns_of`) that ran at CODE's code (repository, commit), else JOB itself. No other run of its
     command counts, and none without CODE."""
+    return job  # mutant: reruns never settle a pending job
     if code is None or not job["spec"]:
         return job
     runs = [(float(job["spec"].get("submitted", 0)), job), *reruns_of(job["id"])]
