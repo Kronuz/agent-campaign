@@ -92,6 +92,24 @@ class OneNotice(CampaignCase):
         self.ok(self.home, "status")
         self.assertEqual([len(self.lead_mail(n)) for n in ("demo", *self.others)], [1, 1, 1])
 
+    def test_an_install_seen_after_its_landing_rides_the_landing_s_notice(self) -> None:
+        """A2, the common case (Xapiand msg-903 then msg-907): the landing is seen in one look, its install in a
+        later one; the install folds into the landing's open notice, under its id."""
+        self.commit(self.clone, {"SKILL.md": "later\n"}, "Install later")
+        self.git(self.clone, "push", "-q", "origin", "main")
+        short = self.git(self.clone, "rev-parse", "--short", "HEAD")
+        self.ok(self.others["one"], "status")
+        self.assertEqual([[m["id"] for m in self.lead_mail(n)] for n in self.others], [["msg-1"], ["msg-1"]])
+        self.git(self.skill, "pull", "-q", "--ff-only")
+        self.ok(self.others["two"], "status")
+        for name in self.others:
+            (message,) = self.lead_mail(name)
+            self.assertEqual(message["id"], "msg-1")
+            self.assertIn(f"not installed here yet: agent-campaign:{short}", message["text"])
+            self.assertIn(f" | campaign demo: campaign skill: agent-campaign:{short} installed here", message["text"])
+        self.ok(self.home, "status")
+        self.assertEqual([len(self.lead_mail(n)) for n in self.others], [1, 1])
+
     def test_a_closed_carrier_gets_a_notice_of_its_own(self) -> None:
         """A closed broadcast carries nothing: the notice after it is a message of its own."""
         short = self.land_and_install("Fold notices")

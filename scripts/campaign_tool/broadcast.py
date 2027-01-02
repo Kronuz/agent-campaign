@@ -224,8 +224,8 @@ def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen:
     """Campaign NAME's lead gets one notice for the kinds whose commit moved since it was last told (a
     campaign never told starts from the commits seen before this change): for a landing, the commits its
     own landings do not contain (none left: nothing is sent); for an install, all of them, unless the
-    landing's notice already says each is installed here. An open broadcast naming one of them carries
-    it instead (`ride`). It is read under its move gate (`sending`). False when its records are moving:
+    landing's notice already says each is installed here. An open message that `carries` one of them
+    takes it instead (`ride`). It is read under its move gate (`sending`). False when its records are moving:
     nothing is recorded."""
     path = notices() / f"{name}.json"
     record = read_json(path) or {}
@@ -255,7 +255,7 @@ def tell_local(name: str, info: Json, *, skill: Path, source: Path | None, seen:
                 text = " | ".join(t for t, _ in notes.values() if t)
                 commits = list(dict.fromkeys(x for _, named in notes.values() for x in named))
                 if text:
-                    carrier = next((m for m in inbox(c, "") if m.get("origin") and names(m["text"], commits)), None)
+                    carrier = next((m for m in inbox(c, "") if carries(m, commits)), None)
                     if carrier is not None:
                         sent = ride(c, carrier, by, text, keys=keys.values(), commits=commits)
                     sent = sent or put(c, "", text, by, notice=sorted(keys.values()), commits=commits)
@@ -279,6 +279,12 @@ def noticed(m: Json) -> set[str]:
 def names(text: str, commits: Collection[str]) -> bool:
     """Whether TEXT names one of COMMITS (full hashes) by a hash of 7 or more of its first digits."""
     return any(c.startswith(h) for h in HASH.findall(text.lower()) for c in commits)
+
+
+def carries(m: Json, commits: Collection[str]) -> bool:
+    """Whether open message M takes a notice of COMMITS: a notice of one of them (a landing's, for its
+    install seen in a later look), or a broadcast (a message with an `origin`) whose text names one."""
+    return bool(set(m.get("commits") or ()) & set(commits)) or bool(m.get("origin") and names(m["text"], commits))
 
 
 def ride(
