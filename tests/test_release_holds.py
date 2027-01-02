@@ -58,14 +58,71 @@ class ReleaseHolds(CampaignCase):
         self.released()
         passed = self.ran("true", "--quest", "a")
         self.fails(self.home, "set", "b", "milestone=R", "--blocks-release", passed, match="it did not fail")
-        outside = self.ran("false", "--quest", "b")  # b is after the release
-        self.fails(self.home, "set", "b", "milestone=R", "--blocks-release", outside, match="not a job of a quest")
+        own = self.ran("false", "--quest", "b")  # the joining quest's own job
+        self.fails(self.home, "set", "b", "milestone=R", "--blocks-release", own, match="not a job of a quest")
+        self.plan("c", "lib/**", "--milestone", "Later")
+        other = self.ran("exit 2", "--quest", "c")  # another quest after the release
+        self.fails(self.home, "set", "b", "milestone=R", "--blocks-release", other, match="not a job of a quest")
         self.fails(self.home, "set", "b", "milestone=R", "--blocks-release", "270101-000000-abcdef", match="no job")
         self.assertEqual(self.quest("b")["milestone"], "Later")
         self.assertNotIn("joined", self.quest("b"))
         wide = self.ran("exit 3")  # a campaign-wide run, as a release gate is
         self.ok(self.home, "set", "b", "milestone=R", "--blocks-release", wide)
         self.assertEqual(self.quest("b")["joined"]["job"], wide)
+
+    def test_a_cause_ended_after_the_release_was_set(self) -> None:
+        self.plan("a", "app.py", "--milestone", "R")
+        self.plan("b", "docs/**", "--milestone", "Later")
+        old = self.ran("false", "--quest", "a")
+        time.sleep(1.1)  # stamps are whole seconds
+        self.ok(self.home, "config", "release=R")
+        self.assertTrue(self.state()["release_at"])
+        self.fails(self.home, "set", "b", "milestone=R", "--blocks-release", old, match="ended before the release")
+        self.assertNotIn("joined", self.quest("b"))
+        fresh = self.ran("exit 4", "--quest", "a")
+        self.ok(self.home, "set", "b", "milestone=R", "--blocks-release", fresh)
+        self.assertEqual(self.quest("b")["joined"]["job"], fresh)
+        self.ok(self.home, "config", "release=")
+        self.assertNotIn("release_at", self.state())
+
+    def test_a_revived_quest_rejoins_only_with_a_cause(self) -> None:
+        self.plan("a", "app.py", "--milestone", "R")
+        self.plan("d", "lib/**", "--milestone", "R")
+        self.ok(self.home, "set", "d", "status=dropped", "reason=not now")
+        self.ok(self.home, "config", "release=R")
+        self.fails(self.home, "set", "d", "status=planned", match="d would join the release (R)")
+        self.assertEqual(self.quest("d")["status"], "dropped")
+        self.ok(self.home, "set", "d", "status=planned", "--owner", "d is back")
+        self.assertEqual(self.quest("d")["joined"]["owner"], "d is back")
+        self.assertIn("24 h: 1 joined", self.ok(self.home, "status").out.splitlines()[1])
+        # a quest that ends dropped joins nothing, and forgets its cause
+        self.plan("e", "docs/**", "--milestone", "Later")
+        self.ok(self.home, "set", "e", "milestone=R", "status=dropped", "reason=gone")
+        self.ok(self.home, "set", "d", "status=dropped", "reason=gone again")
+        self.assertNotIn("joined", self.quest("d"))
+
+    def test_widening_a_set_release_needs_the_owner(self) -> None:
+        self.released()
+        self.plan("c", "lib/**", "--milestone", "Later")
+        self.ok(self.home, "config", "release=R")  # a re-set of the same set is free
+        r = self.fails(self.home, "config", "release=R,Later")
+        self.assertIn("b, c would join the release (R, Later)", r.text)
+        self.assertIn('--owner "QUOTE"', r.text)
+        self.assertNotIn("--blocks-release", r.text)
+        self.assertEqual(self.state()["release"], ["R"])
+        self.fails(self.home, "config", "ci=", "--owner", "x", match="give release=")
+        self.ok(self.home, "config", "release=R,Later", "--owner", "Later ships with R")
+        self.assertEqual(
+            {k: self.quest(k)["joined"].get("owner") for k in "bc"},
+            {"b": "Later ships with R", "c": "Later ships with R"},
+        )
+        self.assertEqual([x["quest"] for x in self.todo()], ["b", "c"])
+        self.assertIn("24 h: 2 joined", self.ok(self.home, "status").out.splitlines()[1])
+        self.assertIn("the owner: Later ships with R", self.ok(self.home, "status", "b").out)
+        # narrowing is free and forgets the causes of what left
+        self.ok(self.home, "config", "release=R")
+        self.assertNotIn("joined", self.quest("b"))
+        self.fails(self.home, "config", "release=R", "--owner", "x", match="nothing here joins it")
 
     def test_outside_a_set_release_nothing_changes(self) -> None:
         self.plan("a", "app.py", "--milestone", "R")

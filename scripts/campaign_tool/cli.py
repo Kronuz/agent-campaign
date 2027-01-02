@@ -150,9 +150,10 @@ def parser() -> argparse.ArgumentParser:
         "(default origin). disk_warn=GIB is the free disk under which `check` warns (default 100). "
         "release=MILESTONE,... names the release: `status` leads with it, a quest in flight with commits when it is "
         "first set finishes, and `start` refuses any other quest outside the release milestones without --off-release "
-        "REASON (release= clears it).",
+        "REASON (release= clears it). Widening a set release brings quests in: it needs --owner QUOTE.",
     )
     p.add_argument("assignments", nargs="*", metavar="KEY[=VALUE]", help="settings to read or set")
+    p.add_argument("--owner", metavar="QUOTE", help="widen a set release: the owner's words, recorded on each quest")
     p.set_defaults(fn=cmd_config)
 
     p = command(

@@ -28,6 +28,7 @@ from .core import (
     git_ok,
     jobs_dir,
     stamp,
+    stamp_time,
     template,
     write_json,
 )
@@ -132,6 +133,8 @@ def cmd_config(a: argparse.Namespace) -> int:
     unknown = [k for k in keys if k not in READABLE and not k.startswith(("suite.", "pin_check."))]
     if unknown:
         die(f"no setting {', '.join(unknown)}; the settings are {', '.join(READABLE)}")
+    if a.owner and not any(x.startswith("release=") for x in a.assignments):
+        die("--owner says why a widened release takes its new quests: give release=MILESTONE,...")
     if not a.assignments or keys:
         c = find_campaign(Path.cwd())
     else:
@@ -161,7 +164,7 @@ def cmd_config(a: argparse.Namespace) -> int:
                     }
                     if missing := [m for m in release if m not in known]:
                         die(f"release={','.join(missing)}: no such milestone in PLAN.md or any quest's milestone")
-                    was = release_of(c)
+                    was, members = release_of(c), set(release_quests(c))
                     c.state.pop("release", None)
                     if release:
                         c.state["release"] = release
@@ -173,6 +176,9 @@ def cmd_config(a: argparse.Namespace) -> int:
                     elif not was:
                         record_scopes(c)  # the quests in flight now finish; only a lead narrows that
                         c.state["release_size"] = len(release_quests(c))  # status shows its growth
+                        c.state["release_at"] = stamp()  # a --blocks-release job ends after it
+                    else:
+                        join_release(c, members, None, a.owner, '--owner "QUOTE"')  # widening is a join
                 elif key in BUDGETS and re.fullmatch(r"[1-9]\d*", value):
                     c.state[key] = int(value)
                 elif key == "tested_docs" and sep:
@@ -208,36 +214,46 @@ def cmd_config(a: argparse.Namespace) -> int:
 FINDING = ("failed", "timeout")  # a job that ran and did not pass: a finding, not a choice or a host fault
 
 
-def join_release(c: Campaign, pid: str, was: str, job: str | None, owner: str | None) -> None:
-    """Refuses quest PID's milestone into the release from WAS (outside it) without a cause: JOB, a
-    failed job of a quest already in the release or a campaign-wide run, or OWNER, the owner's words.
-    Records the cause on the quest (`joined`); a quest that leaves the release forgets it."""
-    p, release = c.quests[pid], release_of(c)
-    if p.get("milestone", "") not in release:
-        p.pop("joined", None)
-    if not release or p.get("milestone", "") not in release or was in release:
+CAUSES = '--blocks-release JOB (a failed job of a release quest or a campaign-wide run) or --owner "QUOTE"'
+
+
+def join_release(c: Campaign, before: set[str], job: str | None, owner: str | None, causes: str = CAUSES) -> None:
+    """Refuses the quests a write put into the release (in `release_quests` now, not in BEFORE)
+    without a cause: JOB, a failed job of a quest in BEFORE or a campaign-wide run, ended after the
+    release was set, or OWNER, the owner's words. Records it on each (`joined`); a quest out of the
+    release forgets its cause."""
+    now = set(release_quests(c))
+    for k, p in c.quests.items():
+        if k not in now:
+            p.pop("joined", None)
+    joining = [k for k in c.quests if k in now and k not in before]
+    if not joining:
         if job or owner:
             die("--blocks-release and --owner say why a quest joins the release: nothing here joins it")
         return
     if not job and not owner:
         die(
-            f"{pid} would join the release ({', '.join(release)}), which holds its scope: a finding of a "
-            "feature's gate is a task of that feature's quest (`campaign start QUEST --task T`), new work "
-            "goes after the release (another milestone); to join it anyway, --blocks-release JOB (a failed "
-            'job of a release quest or a campaign-wide run) or --owner "QUOTE" (the owner\'s words)'
+            f"{', '.join(joining)} would join the release ({', '.join(release_of(c))}), which holds its "
+            "scope: a finding of a feature's gate is a task of that feature's quest (`campaign start QUEST "
+            f"--task T`), new work goes after the release (another milestone); to join anyway, {causes} "
+            "(the owner's words)"
         )
-    cause: Json = {"at": stamp(), "milestone": p["milestone"]}
+    cause: Json = {"at": stamp()}
     if job:
-        spec, state = (j := resolve_job(job))["spec"], j["state"].get("state")
+        spec, state = (j := resolve_job(job))["spec"], j["state"]
         of = spec.get("quest") or ""
-        if spec.get("campaign") != c.ident or (of and (of == pid or of not in release_quests(c))):
+        if spec.get("campaign") != c.ident or (of and of not in before):
             die(f"--blocks-release {job}: not a job of a quest in the release or a campaign-wide run of {c.name}")
-        if state not in FINDING:
-            die(f"--blocks-release {job}: the job {state or 'has no state'}, it did not fail")
+        if state.get("state") not in FINDING:
+            die(f"--blocks-release {job}: the job {state.get('state') or 'has no state'}, it did not fail")
+        since = c.state.setdefault("release_at", stamp())  # a release set before the field: from now
+        if float(state.get("ended") or 0) < stamp_time(since):
+            die(f"--blocks-release {job}: it ended before the release was set ({since}): rerun it")
         cause.update(job=j["id"], what=f"{of + ': ' if of else ''}{spec.get('what') or spec.get('cmd', '')}")
     if owner:
         cause["owner"] = owner
-    p["joined"] = cause
+    for k in joining:
+        c.quests[k]["joined"] = {**cause, "milestone": c.quests[k]["milestone"]}
 
 
 def cmd_new(a: argparse.Namespace) -> int:
@@ -267,6 +283,7 @@ def cmd_new(a: argparse.Namespace) -> int:
         if local := ci_owned(checks, repo):
             die(f"{a.id}: {'; '.join(local)}; to keep it local, add it by `campaign set --check` with --weaken REASON")
         refuse_dead(c, csv(a.needs) + csv(a.after))
+        before = set(release_quests(c))
         c.quests[a.id] = {
             "title": a.title,
             "status": "planned",
@@ -285,7 +302,7 @@ def cmd_new(a: argparse.Namespace) -> int:
             "landed": [],
             "updated": stamp(),
         }
-        join_release(c, a.id, "", a.blocks_release, a.owner)
+        join_release(c, before, a.blocks_release, a.owner)
         declare_inputs(c.quests[a.id], a.id, a.inputs)
         declare_builds(c.quests[a.id], a.id, a.build)
         brief = f"{c.meta}/quests/{a.id}.md"
@@ -432,7 +449,7 @@ def cmd_set(a: argparse.Namespace) -> int:
         resumed = False
         held, crossed = clashes(c, a.id), cross_overlaps(c, a.id)  # overlaps it had: narrowing never refuses
         before = {k: json.loads(json.dumps(p[k])) for k in ("risk", "lenses", "checks")}
-        milestone = p.get("milestone", "")
+        members = set(release_quests(c))
         for item in a.assignments:
             key, sep, value = item.partition("=")
             if not sep:
@@ -530,7 +547,7 @@ def cmd_set(a: argparse.Namespace) -> int:
             )
         elif a.weaken:
             die("--weaken: nothing here weakens the quest")
-        join_release(c, a.id, milestone, a.blocks_release, a.owner)
+        join_release(c, members, a.blocks_release, a.owner)
         if a.off_release and not resumed:
             die("--off-release: nothing here resumes a quest (status=active or status=review on a parked one)")
         if p.get("into") and p["status"] != "dropped":

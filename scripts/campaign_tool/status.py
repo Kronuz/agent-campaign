@@ -380,12 +380,12 @@ def quest_view(c: Campaign, pid: str, jobs: list[Json], brief: bool = False, tab
     unmet = unstarted_waits(c, p)
     clash: list[str] = clashes(c, pid) if p["status"] == "planned" and not unmet else []
     view["launchable"] = p["status"] == "planned" and not unmet and not clash
+    if p.get("joined"):
+        view["joined"] = joined_text(p["joined"])
     if scope := scope_of(c, p):
         view["scope"] = scope
         if p.get("off_release"):
             view["off_release"] = p["off_release"]
-        if p.get("joined"):
-            view["joined"] = joined_text(p["joined"])
         if scope == "after release" and view["launchable"] and not p.get("off_release"):
             view["launchable"] = False
             view["missing"] = [
@@ -583,8 +583,9 @@ def print_quest(v: Json, full: bool) -> None:
         )
     if scope := v.get("scope"):
         why = f": started anyway, {v['off_release']}" if v.get("off_release") else ""
-        why += f": {v['joined']}" if v.get("joined") else ""
         print(f"  {mark('🚢')}scope: " + paint(scope, "yellow" if scope == "after release" else "dim") + why)
+    if joined := v.get("joined"):
+        print(f"  {mark('🚢')}" + paint(joined, "dim"))
     g = v.get("progress")
     if g and (g["criteria"] or g["tasks"]):
         tasks = f"{g['tasks_done']} of {plural(g['tasks'], 'task')} complete" if g["tasks"] else ""

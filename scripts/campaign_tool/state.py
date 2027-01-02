@@ -233,6 +233,8 @@ def validate(data: Json) -> list[str]:
             errors.append(f"{key} must be a path")
     if not isinstance(data.get("migrated", {}), dict):
         errors.append("migrated must be the migration's record: from, main, tree")
+    if not isinstance(data.get("release_at", ""), str):
+        errors.append("release_at must be the stamp the release was first set at")
     if not isinstance(data.get("release_size", 0), int):
         errors.append("release_size must be the number of quests in the release when it was set")
     quests = data.get("quests")
@@ -374,8 +376,9 @@ def record_scopes(c: Campaign) -> None:
 
 
 def clear_scopes(c: Campaign) -> None:
-    """Forgets every mark, off-release reason, join cause and the release's size: the campaign has no release."""
+    """Forgets every mark, off-release reason, join cause and the release's size and set time: the campaign has no release."""
     c.state.pop("release_size", None)
+    c.state.pop("release_at", None)
     for p in c.quests.values():
         p.pop("scope", None)
         p.pop("off_release", None)

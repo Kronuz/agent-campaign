@@ -193,7 +193,7 @@ class ReleaseScope(CampaignCase):
         self.assertEqual(self.quest("c")["off_release"], "the lead decided")
         # a re-set keeps the demotion and promotes nothing: d gains commits after the first set
         self.commit(self.wt("d"), {"extra/x.py": "X = 1\n"})
-        self.ok(self.home, "config", "release=R,Later")
+        self.ok(self.home, "config", "release=R,Later", "--owner", "Later ships too")  # widening is a join
         self.assertEqual(self.scopes()["c"], "after release")
         self.assertEqual(self.scopes()["d"], "after release")
         self.assertEqual(self.scopes()["b"], "release")  # Later is in the release now
@@ -279,11 +279,15 @@ class ReleaseScope(CampaignCase):
         self.assertIn("release R: 0 of 2 quests landed; 0 of 0 criteria with evidence", line)
         self.ok(self.home, "set", "e", "milestone=R", "--owner", "e ships with R")  # a join needs a cause
         line = self.ok(self.home, "status").out.splitlines()[1]
-        self.assertIn("release R: 0 of 3 quests landed, 2 when set, 24 h: 1 joined, 0 landed; 0 of 0 criteria with evidence", line)
+        self.assertIn(
+            "release R: 0 of 3 quests landed, 2 when set, 24 h: 1 joined, 0 landed; 0 of 0 criteria with evidence", line
+        )
         self.assertEqual(self.scopes()["e"], "release")
-        self.ok(self.home, "config", "release=R,Later")  # a re-set keeps the size recorded
+        self.ok(self.home, "config", "release=R,Later", "--owner", "g too")  # a widening keeps the size
         self.assertEqual(self.state()["release_size"], 2)
-        self.assertIn("0 of 4 quests landed, 2 when set, 24 h: 1 joined", self.ok(self.home, "status").out.splitlines()[1])
+        self.assertIn(
+            "0 of 4 quests landed, 2 when set, 24 h: 2 joined", self.ok(self.home, "status").out.splitlines()[1]
+        )
         self.ok(self.home, "config", "release=")
         self.assertNotIn("release_size", self.state())
         self.ok(self.home, "config", "release=R")  # a new release records its own size
