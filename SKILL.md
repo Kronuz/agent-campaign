@@ -281,7 +281,8 @@ The targets live in the **hunt list**, `.campaign/<campaign>/hunt.md` (the lead'
 - **What a quest must pass changes only on the record:** `set ID --check NAME=CMD` (`--later`)
   edits NAME alone, `NAME=` drops it; `--weaken REASON` lowers the risk, removes a lens, or drops
   (naming it), changes, defers or scopes a check; `campaign status ID` shows it, and it voids the
-  acceptances. The review a risk needs (code at high and critical, design at critical) stays.
+  acceptances (one to checks alone `accept` restores: references/review.md). The review a risk
+  needs (code at high and critical, design at critical) stays.
 - **System review on events, not on a calendar:** when `campaign check` reports two quests
   changing one file or one contract, ask one reviewer (lens `system`) that specific question.
 

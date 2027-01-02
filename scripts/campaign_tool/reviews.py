@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -41,7 +41,9 @@ from .evidence import (
     job_problem,
     journal_of,
     own_quest,
+    ran_at_code,
     rerun_hold,
+    reruns_of,
     unmet_why,
     verify_hold,
 )
@@ -62,11 +64,13 @@ from .repo import (
     on_commits,
     rev,
 )
-from .reuse import doc_path, job_at, job_with_key
+from .reuse import doc_path, job_at, job_with_key, raced
 from .state import criteria_hash, dead_end, lens_floor, outside
 
 if TYPE_CHECKING:  # annotations only: they import this module, so importing them here is a cycle
     from .campaign import Campaign
+
+    Code = Callable[[], tuple[Path, str] | None]  # the quest's code (repository, commit), read when asked
 
 
 def own_diffs(repo: Path, main_head: str, commit: str) -> dict[str, str]:
@@ -296,7 +300,8 @@ def read_review(text: str) -> Json:
     """A review file's verdict, the commit it reviewed, and its findings table: ID, blocking, kind, and
     by its header Introduced and Class. An appended re-check counts: the newest round is read (see
     newest_round). A nit or a row Introduced on main never blocks, and a CHANGES whose findings all do
-    not block is an APPROVE. `APPROVE pending J1 J2` is settled by its jobs (`settle`)."""
+    not block is an APPROVE. `APPROVE pending J1 J2` is settled by its jobs (`settle`; at the quest's
+    code, `settled_at`), which "pending" lists."""
     text = newest_round(text)
     verdict, reviewed = VERDICT.search(text), REVIEWED.search(text) or HEADED.search(text)
     findings: list[Json] = []
@@ -331,24 +336,59 @@ def read_review(text: str) -> Json:
         "not_run": section(text, "Not run"),
     }
     jids = JOB_ID.findall(pending.group(1)) if pending else []
-    return {**out, **settle(jids)} if jids else out
+    return {**out, "pending": jids, **settle(jids)} if jids else out
+
+
+def settled_at(r: Json, code: Code) -> Json:
+    """Review reading R with its pending jobs (`read_review`) settled at the quest's CODE, read only then."""
+    return {**r, **settle(r["pending"], code())} if r.get("pending") else r
 
 
 PENDING = re.compile(r"\**APPROVE\**\s+pending\b(.*)", re.I)  # `APPROVE pending J1 J2`
 
 
-def settle(jids: list[str]) -> Json:
-    """An `APPROVE pending JIDS` verdict as its jobs settle it: CHANGES naming the first that ended
-    without passing (a fails-without job without its failure), "pending" while any is queued or
-    running, else APPROVE; `why` says which jobs."""
-    jobs = [load_job(jobs_dir() / jid) for jid in jids]
-    states = [j["state"].get("state") for j in jobs]
-    for j, state in zip(jobs, states):
+def settle(jids: list[str], code: tuple[Path, str] | None = None) -> Json:
+    """An `APPROVE pending JIDS` verdict as its jobs settle it, each by its run that settles it
+    (`settled_by`, at CODE): CHANGES naming the first that ended without passing (a fails-without job
+    without its failure, or a raced pass), "pending" while any is queued or running, else APPROVE; `why`
+    says which jobs."""
+    runs = [(jid, settled_by(load_job(jobs_dir() / jid), code)) for jid in jids]
+
+    def name(jid: str, j: Json) -> str:
+        return jid if j["id"] == jid else f"{jid}'s rerun {j['id']}"
+
+    for jid, j in runs:
+        state = j["state"].get("state")
         missed = j["spec"].get("fails_without") and not fails_without_met(j)
         if state not in ("queued", "running") and (state != "done" or missed):
-            return {"verdict": "CHANGES", "why": f"pending job {j['id']} {state or 'not found'}"}
-    live = [j["id"] for j, state in zip(jobs, states) if state in ("queued", "running")]
+            return {"verdict": "CHANGES", "why": f"pending job {name(jid, j)} {state or 'not found'}"}
+        if raced(j):  # a slot pass another job's code raced is no result
+            return {"verdict": "CHANGES", "why": f"pending job {name(jid, j)} raced: {raced(j)}"}
+    live = [j["id"] for _, j in runs if j["state"].get("state") in ("queued", "running")]
     return {"verdict": "pending", "why": f"on {' '.join(live)}"} if live else {"verdict": "APPROVE"}
+
+
+def settled_by(job: Json, code: tuple[Path, str] | None) -> Json:
+    """The run that settles pending JOB: the latest handed back of JOB and its recorded reruns
+    (`reruns_of`) that ran at CODE's code (repository, commit), else JOB itself. No other run of its
+    command counts, and none without CODE."""
+    if code is None or not job["spec"]:
+        return job
+    runs = [(float(job["spec"].get("submitted", 0)), job), *reruns_of(job["id"])]
+    here = [(t, j) for t, j in runs if ran_at_code(j, *code)]
+    return max(here, key=lambda x: x[0])[1] if here else job
+
+
+def quest_code(c: Campaign, pid: str) -> Code:
+    """The quest's code `settle` reads a pending review at: its repository and branch head."""
+
+    def code() -> tuple[Path, str] | None:
+        p = c.quests[pid]
+        with contextlib.suppress(CampaignError):
+            return (c.repo(p), rev(c.repo(p), p["branch"])) if p.get("branch") else None
+        return None
+
+    return code
 
 
 ROUND_BUDGET = 3  # review rounds on one lens that end CHANGES or REJECT before the converge item opens
@@ -397,7 +437,7 @@ def review_reads(c: Campaign, pid: str, lens: str) -> list[Json]:
             if re.search(r"(?m)^\W*Verdict:", head):  # a template round 1 above the first `## Round` heading
                 parts = [head, *parts]
             for j, part in enumerate(parts or [text]):
-                info = read_review(part)
+                info = settled_at(read_review(part), quest_code(c, pid))
                 key = commit_key(repo, info["commit"]) if info["commit"] else f"position {j}"
                 rounds.append((key, info))
     keys = [k for k, _ in rounds]
@@ -414,7 +454,7 @@ def approved_since(c: Campaign, pid: str, lens: str, at: float) -> bool:
     for when, text in review_revisions(c, pid, lens):
         if when >= int(at):
             with contextlib.suppress(CampaignError):
-                if read_review(text)["verdict"] == "APPROVE":
+                if settled_at(read_review(text), quest_code(c, pid))["verdict"] == "APPROVE":
                     return True
     return False
 
@@ -673,13 +713,50 @@ def review_identity(c: Campaign, pid: str, lens: str) -> str:
     return blob_id(c.home, path.read_bytes()) if path.exists() else ""
 
 
+RESTORABLE = "restorable"  # in a history entry: by lens, the acceptances its change to checks alone voided
+
+
+def forget_restorable(p: Json, lenses: Collection[str] | None = None) -> None:
+    """Drops the voided acceptances of LENSES (every lens with None) that quest P's history keeps to
+    restore: a new acceptance replaces one, and a change of risk, or a weakening beyond checks, voids
+    them for good."""
+    for h in p.get("history", []):
+        kept = h.get(RESTORABLE, {})
+        for lens in list(kept) if lenses is None else lenses:
+            kept.pop(lens, None)
+        if RESTORABLE in h and not kept:
+            del h[RESTORABLE]
+
+
+def restorable(c: Campaign, pid: str, lens: str, *, review: str, said: str, commit: str, main_head: str) -> Json | None:
+    """The acceptance of LENS a change to checks alone voided, as it was, when nothing it accepted has
+    changed: the review file is the accepted blob (REVIEW) and reads the same verdict (SAID), the
+    criteria are the same, no risk change came after, and at COMMIT every accepted path holds its
+    accepted blob and the quest changes no other code (`drift` by blobs). Else None."""
+    p = c.quests[pid]
+    history = p.get("history", [])
+    at = next((i for i in reversed(range(len(history))) if lens in history[i].get(RESTORABLE, {})), None)
+    if at is None or any("risk" in h for h in history[at + 1 :]):
+        return None
+    kept: Json = history[at][RESTORABLE][lens]
+    if (kept.get("review"), kept.get("verdict"), kept.get("criteria")) != (review, said, criteria_hash(c, pid)):
+        return None
+    repo, accepted = c.repo(p), kept.get("blobs", {})
+    with contextlib.suppress(CampaignError):
+        if blobs(repo, commit, list(accepted)) != accepted:
+            return None
+        tested = c.state.get("tested_docs", [])
+        return None if drift(repo, main_head, commit, accepted, since=kept["commit"], tested=tested) else dict(kept)
+    return None
+
+
 def verdict(c: Campaign, pid: str, lens: str) -> str:
     """A reviewer's verdict on the quest; "none yet" without a review file."""
     review = review_path(c, pid, lens)
     if not review.exists():
         return "none yet"
     try:
-        r = read_review(review.read_text())
+        r = settled_at(read_review(review.read_text()), quest_code(c, pid))
     except CampaignError:
         return "rounds out of order"
     return f"{r['verdict']} ({r['why']})" if r.get("why") else r["verdict"] or "no verdict"
@@ -689,7 +766,7 @@ def newest_read(c: Campaign, pid: str, lens: str) -> Json | None:
     """The lens's review as `read_review` reads its newest round; None without one, or out of order."""
     path = review_path(c, pid, lens)
     with contextlib.suppress(CampaignError, OSError):
-        return read_review(path.read_text())
+        return settled_at(read_review(path.read_text()), quest_code(c, pid))
     return None
 
 

@@ -62,8 +62,15 @@ The reviewer carries every question the lead names; the lens decides the emphasi
    of the quest has ended ("review waits on N jobs" until then). `campaign status <ID>` lists each
    criterion with its tagged jobs. Do not rebuild what they or CI prove. A job still running is never
    a gap: write `Verdict: APPROVE pending J1 J2`, which the tool settles to APPROVE when they pass and
-   to CHANGES naming the job when one does not; the lens reads pending until then. The last round's
+   to CHANGES naming the job when one does not; the lens reads pending until then. Each id is settled
+   through its recorded reruns (`job rerun`): the latest that ran at the quest's code decides, else the
+   job itself; no other run of its command counts, and a raced pass settles nothing. The last round's
    "Not run" is this round's required probes; the to-do names them.
+   **An acceptance a check-only `--weaken` voided** is kept, and `campaign accept ID LENS` restores it
+   as it was, with no re-confirm, while the review file, its verdict, the criteria and the accepted
+   paths' content are unchanged, the quest changes no other code, and no risk change came after.
+   `accept --commit` never restores, and a later change of risk or weakening of lenses voids the kept
+   acceptance for good; otherwise accept it anew.
 2. **Probe the rest.** One probe per suspicion, as a job, from a script kept under
    `.scratch/<campaign>/review-<ID>-<lens>/` (a one-line `.purpose`) in the home checkout. Each blocking finding names the test its
    fix must add; the suite passing it confirms the fix, with no second review.

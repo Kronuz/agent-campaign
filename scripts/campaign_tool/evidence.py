@@ -37,9 +37,11 @@ from .jobs import (
     FAILS_WITHOUT,
     NO_RUN,
     all_jobs,
+    at_code,
     attempt_dir,
     derived,
     fails_without_miss,
+    job_of,
     job_reads,
     load_job,
     names_path,
@@ -416,6 +418,36 @@ def rerun_hold(c: Campaign, job: Json, at: str | None) -> tuple[str, str]:
     runs for `rerun_asker`. The hints of `status`, `land` and a task's line ask it."""
     spec = rerun_aim(c, job["spec"], at, {job["id"]})[0]
     return evidence_hold(c, spec, holders_of(job, c), job)
+
+
+RERUNS = "reruns"  # in a job's directory: "ID TIME" per job `job rerun` of it handed back
+
+
+def record_rerun(jid: str, new: str, at: float) -> None:
+    """Records that `job rerun` of job JID handed back job NEW at time AT (`reruns_of` reads it)."""
+    if new != jid:
+        with open(jobs_dir() / jid / RERUNS, "a") as f:
+            f.write(f"{new} {at}\n")
+
+
+def reruns_of(jid: str) -> list[tuple[float, Json]]:
+    """The recorded reruns of job JID, and theirs in turn, that the store still holds, each with when
+    it was handed back (its latest record)."""
+    when: dict[str, float] = {}
+    queue = [jid]
+    while queue:
+        with contextlib.suppress(OSError, ValueError):
+            for line in (jobs_dir() / queue.pop(0) / RERUNS).read_text().splitlines():
+                new, _, at = line.partition(" ")
+                if new and new != jid:
+                    queue += [] if new in when else [new]
+                    when[new] = max(when.get(new, 0.0), float(at or 0))
+    return [(t, j) for x, t in when.items() if (j := job_of(x)) is not None]
+
+
+def ran_at_code(job: Json, repo: Path, commit: str) -> bool:
+    """Whether JOB ran at COMMIT's code in REPO (`at_code`, through `code_views`)."""
+    return any(at_code(v["spec"], {**v["spec"], "commit": commit}) for v in code_views(job, repo))
 
 
 def verify_spec(c: Campaign, qid: str, check: Json, commit: str) -> Json:
