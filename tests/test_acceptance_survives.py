@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from typing import Any
 from unittest import mock
 
 from harness import CampaignCase, campaign_module
@@ -80,10 +81,14 @@ class PendingReruns(CampaignCase):
         self.flag.touch()
         rerun = self.rerun(self.pending)
         code = (self.home, self.git(self.work, "rev-parse", "HEAD"))
+
+        def raced(j: dict[str, Any]) -> str:
+            return "X ran in its slot" if j["id"] == rerun else ""
+
         with mock.patch.dict(os.environ, self.env, clear=True):
             tool = campaign_module()
             self.assertEqual(tool.settle([self.pending], code), {"verdict": "APPROVE"})
-            with mock.patch.object(tool.reviews, "raced", lambda j: "X ran in its slot" if j["id"] == rerun else ""):
+            with mock.patch.object(tool.reviews, "raced", raced):
                 said = tool.settle([self.pending], code)
         why = f"pending job {self.pending}'s rerun {rerun} raced: X ran in its slot"
         self.assertEqual(said, {"verdict": "CHANGES", "why": why})

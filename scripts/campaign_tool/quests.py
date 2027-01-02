@@ -57,6 +57,7 @@ from .reviews import (
     review_history,
     review_path,
     ruling_waits,
+    settled_at,
 )
 from .state import (
     campaigns,
@@ -787,7 +788,7 @@ def cmd_accept(a: argparse.Namespace) -> int:
         if not path.exists():
             die(f"no review at {rel}")
         data = path.read_bytes()  # parsed and identified from one read
-        r = read_review(data.decode(errors="replace"), lambda: (repo, commit))
+        r = settled_at(read_review(data.decode(errors="replace")), lambda: (repo, commit))
         blocking = [f["id"] for f in r["findings"] if f["blocking"]]
         if r.get("why") and r["verdict"] != "APPROVE":  # an `APPROVE pending J` whose jobs have not all passed
             die(

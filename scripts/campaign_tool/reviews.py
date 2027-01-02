@@ -296,11 +296,12 @@ def newest_round(text: str) -> str:
     return found[-1] if found else text
 
 
-def read_review(text: str, code: Code | None = None) -> Json:
+def read_review(text: str) -> Json:
     """A review file's verdict, the commit it reviewed, and its findings table: ID, blocking, kind, and
     by its header Introduced and Class. An appended re-check counts: the newest round is read (see
     newest_round). A nit or a row Introduced on main never blocks, and a CHANGES whose findings all do
-    not block is an APPROVE. `APPROVE pending J1 J2` is settled by its jobs at the quest's CODE (`settle`)."""
+    not block is an APPROVE. `APPROVE pending J1 J2` is settled by its jobs (`settle`; at the quest's
+    code, `settled_at`), which "pending" lists."""
     text = newest_round(text)
     verdict, reviewed = VERDICT.search(text), REVIEWED.search(text) or HEADED.search(text)
     findings: list[Json] = []
@@ -335,7 +336,12 @@ def read_review(text: str, code: Code | None = None) -> Json:
         "not_run": section(text, "Not run"),
     }
     jids = JOB_ID.findall(pending.group(1)) if pending else []
-    return {**out, **settle(jids, code() if code else None)} if jids else out
+    return {**out, "pending": jids, **settle(jids)} if jids else out
+
+
+def settled_at(r: Json, code: Code) -> Json:
+    """Review reading R with its pending jobs (`read_review`) settled at the quest's CODE, read only then."""
+    return {**r, **settle(r["pending"], code())} if r.get("pending") else r
 
 
 PENDING = re.compile(r"\**APPROVE\**\s+pending\b(.*)", re.I)  # `APPROVE pending J1 J2`
@@ -431,7 +437,7 @@ def review_reads(c: Campaign, pid: str, lens: str) -> list[Json]:
             if re.search(r"(?m)^\W*Verdict:", head):  # a template round 1 above the first `## Round` heading
                 parts = [head, *parts]
             for j, part in enumerate(parts or [text]):
-                info = read_review(part, quest_code(c, pid))
+                info = settled_at(read_review(part), quest_code(c, pid))
                 key = commit_key(repo, info["commit"]) if info["commit"] else f"position {j}"
                 rounds.append((key, info))
     keys = [k for k, _ in rounds]
@@ -448,7 +454,7 @@ def approved_since(c: Campaign, pid: str, lens: str, at: float) -> bool:
     for when, text in review_revisions(c, pid, lens):
         if when >= int(at):
             with contextlib.suppress(CampaignError):
-                if read_review(text, quest_code(c, pid))["verdict"] == "APPROVE":
+                if settled_at(read_review(text), quest_code(c, pid))["verdict"] == "APPROVE":
                     return True
     return False
 
@@ -750,7 +756,7 @@ def verdict(c: Campaign, pid: str, lens: str) -> str:
     if not review.exists():
         return "none yet"
     try:
-        r = read_review(review.read_text(), quest_code(c, pid))
+        r = settled_at(read_review(review.read_text()), quest_code(c, pid))
     except CampaignError:
         return "rounds out of order"
     return f"{r['verdict']} ({r['why']})" if r.get("why") else r["verdict"] or "no verdict"
@@ -760,7 +766,7 @@ def newest_read(c: Campaign, pid: str, lens: str) -> Json | None:
     """The lens's review as `read_review` reads its newest round; None without one, or out of order."""
     path = review_path(c, pid, lens)
     with contextlib.suppress(CampaignError, OSError):
-        return read_review(path.read_text(), quest_code(c, pid))
+        return settled_at(read_review(path.read_text()), quest_code(c, pid))
     return None
 
 
