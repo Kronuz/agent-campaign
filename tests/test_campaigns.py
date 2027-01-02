@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from harness import CampaignCase, scratch
+from harness import CampaignCase, scratch, write_job_state
 
 
 class Campaigns(CampaignCase):
@@ -641,7 +641,7 @@ class QueueHealth(CampaignCase):
         d.mkdir(parents=True)
         base = {"cmd": "true", "level": level, "minutes": 10, "submitted": submitted, "repo": "", "commit": ""}
         (d / "spec.json").write_text(json.dumps({**base, "after": [], "campaign": "", "quest": "", **(spec or {})}))
-        (d / "state.json").write_text(json.dumps({"state": state, **times}))
+        write_job_state(d, {"state": state, **times})
         return jid
 
     def test_status_shows_host_use_and_waste_and_check_warns_of_a_stall(self) -> None:

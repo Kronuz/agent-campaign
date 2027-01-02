@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from harness import CAMPAIGN, CampaignCase, failing
+from harness import CAMPAIGN, CampaignCase, failing, write_job_state
 
 TEST = failing("python3 app.py | grep -q 2")
 
@@ -1030,7 +1030,7 @@ class Guard(CampaignCase):
                     st["started"] = submitted + 3600
                 (d / "heartbeat").write_text("")  # a running one's: fresh, so no reaper ends it
                 (d / "spec.json").write_text(json.dumps(spec))
-                (d / "state.json").write_text(json.dumps(st))
+                write_job_state(d, st)
                 if tag:
                     tags = [{"campaign": campaign, "quest": pid, "fails_without": mutant, "for": [tag]}]
                     (d / "for.json").write_text(json.dumps({"tags": tags}))

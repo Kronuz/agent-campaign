@@ -19,7 +19,7 @@ from typing import Any
 from unittest import mock
 
 import harness  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 GO_WAIT = "while [ ! -e {go} ]; do sleep 0.1; done"
 
@@ -241,7 +241,7 @@ class SlotDeadlock(CampaignCase):
         spec: dict[str, Any] = {"cmd": "true", "level": "light", "minutes": 1, "slot": slot, "commit": self.c}
         spec.update(repo=str(self.home), cwd="", campaign="", quest="", submitted=time.time(), after=[], priority=1)
         (d / "spec.json").write_text(json.dumps(spec))
-        (d / "state.json").write_text(json.dumps({"state": state, **st}))
+        write_job_state(d, {"state": state, **st})
         with self.jobs_env():
             job: dict[str, Any] = self.module.load_job(d)
         return job
@@ -257,7 +257,7 @@ class SlotDeadlock(CampaignCase):
             self.assertEqual(self.job(light["id"])["state"], "queued")
             self.assertFalse((light["dir"] / "claim").exists())
             self.assertTrue(self.module.slot_claim(other))  # another slot's job starts
-            (drain["dir"] / "state.json").write_text(json.dumps({"state": "done", "exit": 0}))
+            write_job_state(drain["dir"], {"state": "done", "exit": 0})
             self.assertTrue(self.module.slot_claim(light))
         self.assertEqual(self.job(light["id"])["state"], "running")
 
@@ -355,7 +355,7 @@ class SlotDeadlock(CampaignCase):
         (self.jobs / jid / "spec.json").write_text(json.dumps(spec))
         st = json.loads((self.jobs / jid / "state.json").read_text())
         st.update(host=self.module.HOST, boot=boot)
-        (self.jobs / jid / "state.json").write_text(json.dumps(st))
+        write_job_state(self.jobs / jid, st)
         (self.jobs / jid / "heartbeat").touch()
 
     def test_a4_status_and_brief_flag_a_runner_with_no_child_past_its_minutes(self) -> None:

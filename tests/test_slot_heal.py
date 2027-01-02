@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 import harness  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 
 class Heal(CampaignCase):
@@ -324,7 +324,7 @@ class Polls(CampaignCase):
         job = self.root / "jobs" / "270101-000000-000000"
         job.mkdir(parents=True)
         (job / "spec.json").write_text("{}")
-        writes = threading.Timer(1.0, lambda: (job / "state.json").write_text('{"state": "running"}'))
+        writes = threading.Timer(1.0, lambda: write_job_state(job, {"state": "running"}))
         writes.start()
         self.addCleanup(writes.cancel)
         self.wait_until(lambda: self.job(job.name)["state"] == "running", timeout=10)

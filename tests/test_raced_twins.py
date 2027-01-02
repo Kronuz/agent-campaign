@@ -13,7 +13,7 @@ from typing import Any
 from unittest import mock
 
 import harness  # noqa: F401  # first: it puts the tools' directory on sys.path
-from harness import CampaignCase, campaign_module
+from harness import CampaignCase, campaign_module, write_job_state
 
 
 class Raced(CampaignCase):
@@ -76,14 +76,13 @@ class Raced(CampaignCase):
         (d / "spec.json").write_text(
             json.dumps({"refs": {}, "env": {}, "level": "light", **spec, "after": list(after)})
         )
-        (d / "state.json").write_text(json.dumps(state))
+        write_job_state(d, state)
         if exit_code:  # its log shows the test that failed, as a fails-without counts it
             (d / "a1").mkdir()
             (d / "a1" / "log").write_text("FAIL: the check\n")
 
     def edit_state(self, jid: str, **fields: Any) -> None:
-        path = self.root / "jobs" / jid / "state.json"
-        path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+        write_job_state(self.root / "jobs" / jid, {**self.job(jid), **fields})
 
 
 class Reuse(Raced):

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from harness import CampaignCase, campaign_module, failing
+from harness import CampaignCase, campaign_module, failing, write_job_state
 
 TEST = failing("python3 app.py | grep -q 2")
 ID = r"\d{6}-\d{6}-[0-9a-f]{6}"
@@ -144,7 +144,7 @@ class RoundState(CampaignCase):
             spec = {"cmd": "true", "quest": "spin", "campaign": campaign, "submitted": submitted}
             spec |= {"level": "light", "commit": f"{i + 1:040x}", "repo": str(self.home)}
             (d / "spec.json").write_text(json.dumps(spec))
-            (d / "state.json").write_text(json.dumps({"state": "cancelled", "ended": submitted + 7200}))
+            write_job_state(d, {"state": "cancelled", "ended": submitted + 7200})
             (d / "for.json").write_text(
                 json.dumps({"tags": [{"campaign": campaign, "quest": "spin", "fails_without": False, "for": ["A1"]}]})
             )
