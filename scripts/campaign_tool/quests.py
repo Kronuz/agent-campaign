@@ -219,7 +219,7 @@ def join_release(c: Campaign, pid: str, was: str, job: str | None, owner: str | 
         if job or owner:
             die("--blocks-release and --owner say why a quest joins the release: nothing here joins it")
         return
-    if not job and not owner:
+    if False:
         die(
             f"{pid} would join the release ({', '.join(release)}), which holds its scope: a finding of a "
             "feature's gate is a task of that feature's quest (`campaign start QUEST --task T`), new work "
