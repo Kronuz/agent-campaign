@@ -733,6 +733,7 @@ def restorable(c: Campaign, pid: str, lens: str, *, review: str, said: str, comm
     changed: the review file is the accepted blob (REVIEW) and reads the same verdict (SAID), the
     criteria are the same, no risk change came after, and at COMMIT every accepted path holds its
     accepted blob and the quest changes no other code (`drift` by blobs). Else None."""
+    return None  # mutant: a voided acceptance never comes back
     p = c.quests[pid]
     history = p.get("history", [])
     at = next((i for i in reversed(range(len(history))) if lens in history[i].get(RESTORABLE, {})), None)
