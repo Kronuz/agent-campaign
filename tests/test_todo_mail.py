@@ -96,13 +96,19 @@ class TodoMail(CampaignCase):
                     raise AssertionError(f"the tick waited on the move: {asks}")
             flock(fd, op)
 
-        with open(path, "a") as gate:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.tool = campaign_module()
+        # cmux lists the lead, with no exec of the stub: one stalled under load past cmux's 10-second bound
+        # leaves the tick with no live lead, so it never reaches the gate
+        listed = mock.patch.object(self.tool.todo, "surface_spaces", lambda: {"surface-lead": "ws-lead"})
+        with listed, open(path, "a") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)  # the campaign's records are moving
             with mock.patch.object(fcntl, "flock", ask):
                 self.look(0)
             self.assertEqual([bool(op & fcntl.LOCK_NB) for op in asks], [True], "one ask, without waiting")
             self.assertEqual(self.todo_mail(), [])
-        self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
+        with listed:
+            self.look(31)  # the next scan, well before a failed look's wait ($CAMPAIGN_TODO_MAIL, 300)
         self.assertEqual(["`campaign start top`" in m["text"] for m in self.todo_mail()], [True])
 
     def test_a_campaign_whose_records_are_moving_holds_up_no_other_campaign_s_to_do(self) -> None:
