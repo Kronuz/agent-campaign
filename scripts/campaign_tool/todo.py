@@ -574,7 +574,7 @@ def lead_todo(jobs: list[Json], now: float) -> bool:
     live = [(name, home, lead) for name, home, lead in led if spaces is not None and lead in spaces]
     for name, home, lead in live:  # without a live lead, the items wait for the next one
         try:
-            with sending(home, name, 0) as c:  # read under its gate, as every look: a moving one is passed over
+            with sending(home, name) as c:  # read under its gate, as every look: a moving one is passed over
                 rec = todo_mail(c).get(c.ident) or {}
         except (Busy, CampaignError, OSError):
             continue
