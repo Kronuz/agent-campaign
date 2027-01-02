@@ -105,7 +105,12 @@ shrink a review or check, or trim a criterion to save quota.
 ## Quests
 
 - **Size:** a whole feature, built on its quest branch. Split quests only into features that ship
-  alone; split the work inside one into tasks.
+  alone; split the work inside one into tasks. A finding of a feature's gate (its suite, a
+  sanitizer, its review, a release gate) is a task of that feature's quest, gated by its own jobs;
+  the suite and the review run once, on the finished feature. A new quest is a new feature. A set
+  release (`config release=M`) holds its scope: a quest joins it only with `--blocks-release JOB`
+  (a failed job of a quest in it, or a campaign-wide run) or `--owner "QUOTE"`, recorded and a
+  lead to-do until the lead re-sets the release.
 - **Quick fixes** skip the quest: an obvious cause, tens of lines outside the high and critical
   areas, and a test failing without it. The lead or one economical agent commits fix and test to
   `main`, pushes, and fixes forward on red CI; the commit message is the record. A design choice
