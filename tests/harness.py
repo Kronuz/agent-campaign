@@ -488,13 +488,21 @@ class CampaignCase(unittest.TestCase):
             text = re.sub(r"^State:.*\n", "", text, flags=re.M)
             self.commit(journal.parents[3], {rel: f"State: ready for review at {code}\n{text}"})
 
-    def wait_until(self, predicate: Any, timeout: float = 30) -> None:
+    def wait_until(self, predicate: Callable[[], object], timeout: float = 30) -> None:
+        """Polls PREDICATE until it is true. A read that fails (OSError, ValueError: a job whose state.json
+        submit has not yet written, or is writing) is "not yet"; the timeout's failure names the last one."""
         end = time.time() + timeout
+        last: Exception | None = None
         while time.time() < end:
-            if predicate():
-                return
+            try:
+                if predicate():
+                    return
+            except (OSError, ValueError) as e:
+                last = e
             time.sleep(0.2)
-        self.fail("condition not reached in time")
+        raise self.failureException(
+            "condition not reached in time" + (f": last error {type(last).__name__}: {last}" if last else "")
+        ) from last
 
     def worker_ticked(self) -> None:
         """Waits until the worker ran a whole tick that began after now: its heartbeat, touched as each
