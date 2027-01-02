@@ -1381,7 +1381,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
-GIT_HELPER = re.compile(r"^\S*\bgit\b.* cat-file --batch")  # the tool's own (`repo.read_object`)
+GIT_HELPER = re.compile(r"(?!)")  # the tool's own (`repo.read_object`)
 # seconds past its minutes a started job may run nothing (a quiet hold's wait); past it reap reads it as stalled
 HOLD_WAIT = float(os.environ.get("CAMPAIGN_HOLD_WAIT_SECONDS", str(2 * 3600)))
 
